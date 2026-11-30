@@ -17,7 +17,13 @@
 
 import * as assert from 'assert';
 import * as zlib from 'zlib';
-import { tryDecompress, getGroupedName, getServiceName, getGroupName, sign } from '../../../packages/client/src/naming/utils';
+import {
+  tryDecompress,
+  getGroupedName,
+  getServiceName,
+  getGroupName,
+  sign,
+} from '../../../packages/client/src/naming/utils';
 import {
   resolveAliyunCredentials,
   resolveAliyunCredentialsAsync,

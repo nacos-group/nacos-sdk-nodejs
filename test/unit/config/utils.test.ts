@@ -26,56 +26,68 @@ import * as crypto from 'crypto';
 
 const assert = require('assert');
 
-describe('test/utils.test.ts', function() {
-  it('should getMD5String ok', function() {
-    const str = '172.24.13.28:5198#172.24.30.28:5198#172.23.13.10:5198#172.23.14.46:5198#group3#100#Mon Mar 20 13:32:49 CST 2010#online';
+describe('test/utils.test.ts', function () {
+  it('should getMD5String ok', function () {
+    const str =
+      '172.24.13.28:5198#172.24.30.28:5198#172.23.13.10:5198#172.23.14.46:5198#group3#100#Mon Mar 20 13:32:49 CST 2010#online';
     assert(getMD5String(str) === '3001aeb96c243fa3302e42ab2c1a16ad');
   });
 
-  it('should getMD5String ok with 中文', function() {
-    const str = 'cashier.function.switcher.status=on\ncashier.function.switcher.whiteListStrategy.tbNickPattern=临观|lichen6928|fangyuct01|朱琳1219|xiaoyin1916|简单de老公|奚薇0716|安桔熟了|七空八档|lichen6928|蝶羽轻尘|漂亮一下吧11|xupingan126|qqk2006|tb5808466|江南好吃|zhang_junlong|ct测试账号002|cguo82|';
+  it('should getMD5String ok with 中文', function () {
+    const str =
+      'cashier.function.switcher.status=on\ncashier.function.switcher.whiteListStrategy.tbNickPattern=临观|lichen6928|fangyuct01|朱琳1219|xiaoyin1916|简单de老公|奚薇0716|安桔熟了|七空八档|lichen6928|蝶羽轻尘|漂亮一下吧11|xupingan126|qqk2006|tb5808466|江南好吃|zhang_junlong|ct测试账号002|cguo82|';
     assert(getMD5String(str, 'gbk') === 'f7c5371396b7e7c2777a43590d4c5be2');
   });
 
-  it('should build aliyun config auth headers with legacy credentials', function() {
+  it('should build aliyun config auth headers with legacy credentials', function () {
     const configuration = createDefaultConfiguration({
       accessKey: 'accessKey',
       secretKey: 'secretKey',
     });
     const credentials = resolveAliyunCredentials(configuration);
-    const headers = buildConfigAuthHeaders({
-      tenant: 'tenant',
-      group: 'group',
-    }, credentials, '1234567890');
+    const headers = buildConfigAuthHeaders(
+      {
+        tenant: 'tenant',
+        group: 'group',
+      },
+      credentials,
+      '1234567890',
+    );
 
-    const signature = crypto.createHmac('sha1', 'secretKey')
-      .update('tenant+group+1234567890').digest()
+    const signature = crypto
+      .createHmac('sha1', 'secretKey')
+      .update('tenant+group+1234567890')
+      .digest()
       .toString('base64');
-    assert(headers[ 'Spas-AccessKey' ] === 'accessKey');
+    assert(headers['Spas-AccessKey'] === 'accessKey');
     assert(headers.timeStamp === '1234567890');
-    assert(headers[ 'Spas-Signature' ] === signature);
+    assert(headers['Spas-Signature'] === signature);
   });
 
-  it('should resolve aliyun config auth headers with static sts credentials', function() {
+  it('should resolve aliyun config auth headers with static sts credentials', function () {
     const configuration = createDefaultConfiguration({
       alibabaCloudAccessKeyId: 'stsAccessKey',
       alibabaCloudAccessKeySecret: 'stsSecretKey',
       alibabaCloudSecurityToken: 'stsToken',
     });
     const credentials = resolveAliyunCredentials(configuration);
-    const headers = buildConfigAuthHeaders({
-      tenant: 'tenant',
-      group: 'group',
-    }, credentials, '1234567890');
+    const headers = buildConfigAuthHeaders(
+      {
+        tenant: 'tenant',
+        group: 'group',
+      },
+      credentials,
+      '1234567890',
+    );
 
     assert(credentials.accessKeyId === 'stsAccessKey');
     assert(credentials.accessKeySecret === 'stsSecretKey');
     assert(credentials.securityToken === 'stsToken');
-    assert(headers[ 'Spas-AccessKey' ] === 'stsAccessKey');
-    assert(headers[ 'Spas-SecurityToken' ] === 'stsToken');
+    assert(headers['Spas-AccessKey'] === 'stsAccessKey');
+    assert(headers['Spas-SecurityToken'] === 'stsToken');
   });
 
-  it('should resolve aliyun config credentials from env without overriding legacy token behavior', function() {
+  it('should resolve aliyun config credentials from env without overriding legacy token behavior', function () {
     const oldAccessKeyId = process.env.ALIBABA_CLOUD_ACCESS_KEY_ID;
     const oldAccessKeySecret = process.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET;
     const oldSecurityToken = process.env.ALIBABA_CLOUD_SECURITY_TOKEN;
@@ -92,10 +104,12 @@ describe('test/utils.test.ts', function() {
       assert(credentials.securityToken === 'envToken');
       assert(credentials.signatureRegionId === 'cn-hangzhou');
 
-      credentials = resolveAliyunCredentials(createDefaultConfiguration({
-        accessKey: 'legacyAccessKey',
-        secretKey: 'legacySecretKey',
-      }));
+      credentials = resolveAliyunCredentials(
+        createDefaultConfiguration({
+          accessKey: 'legacyAccessKey',
+          secretKey: 'legacySecretKey',
+        }),
+      );
       assert(credentials.accessKeyId === 'legacyAccessKey');
       assert(credentials.accessKeySecret === 'legacySecretKey');
       assert(!credentials.securityToken);
@@ -124,33 +138,44 @@ describe('test/utils.test.ts', function() {
     }
   });
 
-  it('should build aliyun config auth headers with v4 signature', function() {
-    assert(calculateV4SigningKey('secretKey', 'cn-hangzhou', '20260102') === '6qedNinbBK9xTBPtLzmqJMJTlAPB8WaXt3IKrbcu31I=');
+  it('should build aliyun config auth headers with v4 signature', function () {
+    assert(
+      calculateV4SigningKey('secretKey', 'cn-hangzhou', '20260102') ===
+        '6qedNinbBK9xTBPtLzmqJMJTlAPB8WaXt3IKrbcu31I=',
+    );
 
-    const credentials = resolveAliyunCredentials(createDefaultConfiguration({
-      accessKey: 'accessKey',
-      secretKey: 'secretKey',
-      signatureRegionId: 'cn-hangzhou',
-    }));
-    const headers = buildConfigAuthHeaders({
-      tenant: 'tenant',
-      group: 'group',
-    }, credentials, '1234567890');
+    const credentials = resolveAliyunCredentials(
+      createDefaultConfiguration({
+        accessKey: 'accessKey',
+        secretKey: 'secretKey',
+        signatureRegionId: 'cn-hangzhou',
+      }),
+    );
+    const headers = buildConfigAuthHeaders(
+      {
+        tenant: 'tenant',
+        group: 'group',
+      },
+      credentials,
+      '1234567890',
+    );
     const signatureKey = calculateV4SigningKey('secretKey', 'cn-hangzhou');
-    const signature = crypto.createHmac('sha1', signatureKey)
-      .update('tenant+group+1234567890').digest()
+    const signature = crypto
+      .createHmac('sha1', signatureKey)
+      .update('tenant+group+1234567890')
+      .digest()
       .toString('base64');
 
     assert(headers.signatureVersion === 'v4');
-    assert(headers[ 'Spas-Signature' ] === signature);
+    assert(headers['Spas-Signature'] === signature);
   });
 
-  it('should resolve aliyun config credentials from credentials uri with cache', async function() {
+  it('should resolve aliyun config credentials from credentials uri with cache', async function () {
     let count = 0;
     const configuration = createDefaultConfiguration({
       alibabaCloudCredentialsUri: 'http://credentials.local',
       httpclient: {
-        request: async url => {
+        request: async (url) => {
           count++;
           assert(url === 'http://credentials.local');
           return {
@@ -176,7 +201,7 @@ describe('test/utils.test.ts', function() {
     assert(count === 1);
   });
 
-  it('should resolve aliyun config credentials from java style security credentials', async function() {
+  it('should resolve aliyun config credentials from java style security credentials', async function () {
     const configuration = createDefaultConfiguration({
       'security.credentials': JSON.stringify({
         AccessKeyId: 'securityAccessKey',
@@ -191,7 +216,7 @@ describe('test/utils.test.ts', function() {
     assert(credentials.securityToken === 'securityToken');
   });
 
-  it('should resolve aliyun config credentials from custom provider', async function() {
+  it('should resolve aliyun config credentials from custom provider', async function () {
     const configuration = createDefaultConfiguration({
       signatureRegionId: 'cn-hangzhou',
       aliyunCredentialsProvider: async () => {

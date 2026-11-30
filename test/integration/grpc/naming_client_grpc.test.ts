@@ -33,17 +33,21 @@ function uniqueServiceName(prefix: string): string {
   return `nodejs.${prefix}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 }
 
-async function waitUntil(check: () => Promise<boolean> | boolean, timeout = 20000, interval = 200): Promise<void> {
+async function waitUntil(
+  check: () => Promise<boolean> | boolean,
+  timeout = 20000,
+  interval = 200,
+): Promise<void> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, interval));
+    await new Promise((resolve) => setTimeout(resolve, interval));
   }
   throw new Error(`condition not met within ${timeout}ms`);
 }
 
 function hasHost(hosts: any[], ip: string): boolean {
-  return (hosts || []).some(host => host.ip === ip);
+  return (hosts || []).some((host) => host.ip === ip);
 }
 
 describe('test/naming/client_grpc.test.ts', () => {
@@ -65,7 +69,7 @@ describe('test/naming/client_grpc.test.ts', () => {
     }
   });
 
-  it('[NAM-01][NAM-02][NAM-03] should discover, select and subscribe with default parameters over gRPC', async function() {
+  it('[NAM-01][NAM-02][NAM-03] should discover, select and subscribe with default parameters over gRPC', async function () {
     this.timeout(60000);
     const serviceName = uniqueServiceName('grpc.discover');
     const first = { ip: '10.0.0.1', port: 8848 };
@@ -76,18 +80,27 @@ describe('test/naming/client_grpc.test.ts', () => {
         hosts = await client.getAllInstances(serviceName);
         return hasHost(hosts, first.ip);
       });
-      assert(hasHost(hosts, first.ip), `getAllInstances should return the instance, got: ${JSON.stringify(hosts)}`);
+      assert(
+        hasHost(hosts, first.ip),
+        `getAllInstances should return the instance, got: ${JSON.stringify(hosts)}`,
+      );
 
       const selected = await client.selectInstances(serviceName);
-      assert(hasHost(selected, first.ip), `selectInstances should return the instance, got: ${JSON.stringify(selected)}`);
+      assert(
+        hasHost(selected, first.ip),
+        `selectInstances should return the instance, got: ${JSON.stringify(selected)}`,
+      );
 
       const one = await client.selectOneHealthyInstance(serviceName);
-      assert(one && one.ip === first.ip, `selectOneHealthyInstance should return the instance, got: ${JSON.stringify(one)}`);
+      assert(
+        one && one.ip === first.ip,
+        `selectOneHealthyInstance should return the instance, got: ${JSON.stringify(one)}`,
+      );
 
       const deliveries: any[][] = [];
       try {
-        client.subscribe(serviceName, delivered => deliveries.push(delivered));
-        await waitUntil(() => deliveries.some(delivered => hasHost(delivered, first.ip)));
+        client.subscribe(serviceName, (delivered) => deliveries.push(delivered));
+        await waitUntil(() => deliveries.some((delivered) => hasHost(delivered, first.ip)));
       } finally {
         client.unSubscribe(serviceName);
       }
@@ -96,17 +109,21 @@ describe('test/naming/client_grpc.test.ts', () => {
     }
   });
 
-  it('[NAM-01] should keep groups apart', async function() {
+  it('[NAM-01] should keep groups apart', async function () {
     this.timeout(60000);
     const serviceName = uniqueServiceName('grpc.grouped');
     const instance = { ip: '10.0.0.2', port: 8848 };
     await client.registerInstance(serviceName, instance, 'GROUP_A');
     try {
-      await waitUntil(async () => hasHost(await client.getAllInstances(serviceName, 'GROUP_A'), instance.ip));
+      await waitUntil(async () =>
+        hasHost(await client.getAllInstances(serviceName, 'GROUP_A'), instance.ip),
+      );
 
       const defaultGroupHosts = await client.getAllInstances(serviceName);
-      assert(!hasHost(defaultGroupHosts, instance.ip),
-        `the default group must not return the GROUP_A instance, got: ${JSON.stringify(defaultGroupHosts)}`);
+      assert(
+        !hasHost(defaultGroupHosts, instance.ip),
+        `the default group must not return the GROUP_A instance, got: ${JSON.stringify(defaultGroupHosts)}`,
+      );
     } finally {
       await client.deregisterInstance(serviceName, instance, 'GROUP_A');
     }

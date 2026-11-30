@@ -27,7 +27,6 @@ interface Subscriber {
   (content: any): void;
 }
 
-
 /**
  * @description common options
  */
@@ -80,7 +79,6 @@ export interface BaseClient extends IClientWorker {
    * @returns {Promise<boolean>} true | false
    */
   removeToAllUnit(dataId: string, group: string): Promise<boolean>;
-
 }
 
 /**
@@ -107,7 +105,12 @@ export interface IClientWorker {
    *   - {String} type - config type, e.g., 'text', 'json', 'xml', 'html', 'properties', 'yaml', etc.
    * @returns {Promise<boolean>} true | false
    */
-  publishSingle(dataId: string, group: string, content: string, options?: UnitOptions): Promise<boolean>;
+  publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean>;
 
   /**
    * @description 以 CAS 方式发布配置，仅当服务端当前配置的 md5 与 casMd5 一致时才发布成功
@@ -120,7 +123,13 @@ export interface IClientWorker {
    *   - {String} type - config type, e.g., 'text', 'json', 'xml', 'html', 'properties', 'yaml', etc.
    * @returns {Promise<boolean>} true | false
    */
-  publishConfigCas(dataId: string, group: string, content: string, casMd5: string, options?: UnitOptions): Promise<boolean>;
+  publishConfigCas(
+    dataId: string,
+    group: string,
+    content: string,
+    casMd5: string,
+    options?: UnitOptions,
+  ): Promise<boolean>;
 
   /**
    * @description 删除配置
@@ -143,7 +152,13 @@ export interface IClientWorker {
    * @returns {Promise<boolean>} true | false
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  publishAggr(dataId: string, group: string, datumId: string, content: string, options?: UnitOptions): Promise<boolean>;
+  publishAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean>;
 
   /**
    * @description 删除聚合数据
@@ -155,7 +170,12 @@ export interface IClientWorker {
    * @returns {Promise<boolean>} true | false
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  removeAggr(dataId: string, group: string, datumId: string, options?: UnitOptions): Promise<boolean>;
+  removeAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    options?: UnitOptions,
+  ): Promise<boolean>;
 
   /**
    * @description 批量获取配置
@@ -400,7 +420,7 @@ export enum ClientOptionKeys {
   IDENTITY_KEY = 'identityKey',
   IDENTITY_VALUE = 'identityValue',
   DECODE_RES = 'decodeRes',
-  ENDPOINT_QUERY_PARAMS = 'endpointQueryParams'
+  ENDPOINT_QUERY_PARAMS = 'endpointQueryParams',
 }
 
 export interface IConfiguration {

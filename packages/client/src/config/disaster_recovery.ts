@@ -13,7 +13,11 @@ const snapshotLock = new KeyedAsyncQueue();
  * 在共享快照锁内执行 task。lockKey = cacheDir + snapshotKey，保证同一客户端目录下
  * 同一缓存 key 的 get / remove 串行，而不同 cacheDir（不同客户端）互不影响。
  */
-export function withSnapshotLock<T>(snapshot: ISnapshot, snapshotKey: string, task: () => Promise<T>): Promise<T> {
+export function withSnapshotLock<T>(
+  snapshot: ISnapshot,
+  snapshotKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
   const lockKey = `${snapshot.cacheDir}::${snapshotKey}`;
   return snapshotLock.run(lockKey, task);
 }

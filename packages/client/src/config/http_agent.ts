@@ -22,7 +22,6 @@ import * as dns from 'dns';
 import { buildConfigAuthHeaders, resolveAliyunCredentialsAsync } from '../auth/config_auth';
 
 export class HttpAgent {
-
   options;
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
@@ -92,13 +91,12 @@ export class HttpAgent {
   }
 
   get endpointQueryParams() {
-    return this.configuration.get(ClientOptionKeys.ENDPOINT_QUERY_PARAMS)
+    return this.configuration.get(ClientOptionKeys.ENDPOINT_QUERY_PARAMS);
   }
 
   get decodeRes() {
     return this.configuration.get(ClientOptionKeys.DECODE_RES);
   }
-
 
   /**
    * 请求
@@ -106,25 +104,37 @@ export class HttpAgent {
    * @param {Object} [options] - 参数
    * @return {String} value
    */
-  async request(path, options: {
-    encode?: boolean;
-    method?: string;
-    data?: any;
-    timeout?: number;
-    headers?: any;
-    unit?: string;
-    dataAsQueryString?: boolean;
-  } = {}) {
+  async request(
+    path,
+    options: {
+      encode?: boolean;
+      method?: string;
+      data?: any;
+      timeout?: number;
+      headers?: any;
+      unit?: string;
+      dataAsQueryString?: boolean;
+    } = {},
+  ) {
     // 默认为当前单元
     const unit = options.unit || this.unit;
     const ts = String(Date.now());
-    const { encode = false, method = 'GET', data, timeout = this.requestTimeout, headers = {}, dataAsQueryString = false } = options;
+    const {
+      encode = false,
+      method = 'GET',
+      data,
+      timeout = this.requestTimeout,
+      headers = {},
+      dataAsQueryString = false,
+    } = options;
 
     const endTime = Date.now() + timeout;
     let lastErr;
 
-    if (this.options?.configuration?.innerConfig?.username &&
-        this.options?.configuration?.innerConfig?.password) {
+    if (
+      this.options?.configuration?.innerConfig?.username &&
+      this.options?.configuration?.innerConfig?.password
+    ) {
       data.username = this.options.configuration.innerConfig.username;
       data.password = this.options.configuration.innerConfig.password;
     }
@@ -136,7 +146,7 @@ export class HttpAgent {
       'Content-Type': 'application/x-www-form-urlencoded; charset=utf8',
       exConfigInfo: 'true',
       ...buildConfigAuthHeaders(data, credentials, ts),
-      ...this.identityKey ? {[this.identityKey]: this.identityValue} : {}
+      ...(this.identityKey ? { [this.identityKey]: this.identityValue } : {}),
     });
 
     let requestData = data;
@@ -165,19 +175,23 @@ export class HttpAgent {
         switch (res.status) {
           case HTTP_OK:
             if (this.decodeRes) {
-              return this.decodeRes(res, method, this.defaultEncoding)
+              return this.decodeRes(res, method, this.defaultEncoding);
             }
             return this.decodeResData(res, method);
           case HTTP_NOT_FOUND:
             return null;
           case HTTP_CONFLICT:
             // JAVA 在外面业务类处理的这个逻辑，应该是需要重试的
-            lastErr = new Error(`[Client Worker] ${this.loggerDomain} server config being modified concurrently, data: ${JSON.stringify(data)}`);
+            lastErr = new Error(
+              `[Client Worker] ${this.loggerDomain} server config being modified concurrently, data: ${JSON.stringify(data)}`,
+            );
             lastErr.name = `${this.loggerDomain}ServerConflictError`;
             break;
           default:
             // JAVA 还有一个针对 HTTP_FORBIDDEN 的处理，不过合并到 default 应该也没问题
-            lastErr = new Error(`${this.loggerDomain} Server Error Status: ${res.status}, url: ${url}, data: ${JSON.stringify(data)}`);
+            lastErr = new Error(
+              `${this.loggerDomain} Server Error Status: ${res.status}, url: ${url}, data: ${JSON.stringify(data)}`,
+            );
             lastErr.name = `${this.loggerDomain}ServerResponseError`;
             lastErr.body = res.data;
             break;
@@ -193,7 +207,6 @@ export class HttpAgent {
       }
 
       await this.serverListMgr.updateCurrentServer(unit);
-
     } while (Date.now() < endTime);
 
     throw lastErr;
@@ -217,7 +230,11 @@ export class HttpAgent {
   }
 
   decodeResData(res, method = 'GET') {
-    if (method === 'GET' && /charset=GBK/.test(res.headers[ 'content-type' ]) && this.defaultEncoding === 'utf8') {
+    if (
+      method === 'GET' &&
+      /charset=GBK/.test(res.headers['content-type']) &&
+      this.defaultEncoding === 'utf8'
+    ) {
       try {
         return transformGBKToUTF8(res.data);
       } catch (err) {
@@ -228,5 +245,4 @@ export class HttpAgent {
       return res.data;
     }
   }
-
 }

@@ -13,9 +13,9 @@ const { NacosConfigClient } = require('@nacos-group/client/config');
 
 The package root re-exports both clients. Subpaths:
 
-| Entry | Exports |
-| --- | --- |
-| `@nacos-group/client` | All stable public exports. |
+| Entry                        | Exports                                |
+| ---------------------------- | -------------------------------------- |
+| `@nacos-group/client`        | All stable public exports.             |
 | `@nacos-group/client/naming` | `NacosNamingClient` and naming models. |
 | `@nacos-group/client/config` | `NacosConfigClient` and config models. |
 

@@ -62,19 +62,30 @@ export function isValid(val) {
 // --------------------
 export function checkParameters(dataIds, group, datumId?) {
   if (Array.isArray(dataIds)) {
-    const invalidDataIds = dataIds.filter(function(dataId) {
+    const invalidDataIds = dataIds.filter(function (dataId) {
       return !exports.isValid(dataId);
     });
-    assert(invalidDataIds.length === 0, `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${invalidDataIds}`);
+    assert(
+      invalidDataIds.length === 0,
+      `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${invalidDataIds}`,
+    );
   } else {
-    assert(dataIds && exports.isValid(dataIds), `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${dataIds}`);
+    assert(
+      dataIds && exports.isValid(dataIds),
+      `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${dataIds}`,
+    );
   }
-  assert(group && exports.isValid(group), `[group] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${group}`);
+  assert(
+    group && exports.isValid(group),
+    `[group] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${group}`,
+  );
   if (datumId) {
-    assert(exports.isValid(datumId), `[datumId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${datumId}`);
+    assert(
+      exports.isValid(datumId),
+      `[datumId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${datumId}`,
+    );
   }
 }
-
 
 export function transformGBKToUTF8(text) {
   return iconv.decode(iconv.encode(text, 'gbk'), 'utf8');

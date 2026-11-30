@@ -11,7 +11,6 @@
  * 消除在途异步操作交错导致的快照复活 / 旧值覆盖新值等竞态。
  */
 export class KeyedAsyncQueue {
-
   // key -> 队尾 Promise。队尾始终为“已吞掉异常”的 Promise，保证串行链不会因单个失败而断裂。
   private tails: Map<string, Promise<void>> = new Map();
 
@@ -25,7 +24,10 @@ export class KeyedAsyncQueue {
     // prev 永不 reject（见下方 tail），故只需 onFulfilled；失败隔离由 tail 承担
     const result: Promise<T> = prev.then(() => task());
     // 队尾吞掉异常，确保下一个同 key 任务无论前者成败都会执行
-    const tail: Promise<void> = result.then(() => undefined, () => undefined);
+    const tail: Promise<void> = result.then(
+      () => undefined,
+      () => undefined,
+    );
     this.tails.set(key, tail);
     // 排空后清理：仅当当前队尾仍是自己时删除，避免误删后续追加的新队尾
     tail.then(() => {

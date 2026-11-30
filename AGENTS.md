@@ -37,12 +37,12 @@ This repository contains the Node.js Client SDK for [Nacos](https://github.com/a
 The 3.x work is tracked in [#162](https://github.com/nacos-group/nacos-sdk-nodejs/issues/162).
 The layout is the single `@nacos-group/client` package ([#168](https://github.com/nacos-group/nacos-sdk-nodejs/issues/168)):
 
-| Package | Role |
-| --- | --- |
-| `packages/client` | The SDK. `@nacos-group/client` plus `/naming` and `/config` subpaths. |
-| `packages/nacos` | Bridge package that re-exports `@nacos-group/client`. |
-| `packages/nacos-naming` | Bridge package for the naming entry. |
-| `packages/nacos-config` | Bridge package for the config entry. |
+| Package                 | Role                                                                  |
+| ----------------------- | --------------------------------------------------------------------- |
+| `packages/client`       | The SDK. `@nacos-group/client` plus `/naming` and `/config` subpaths. |
+| `packages/nacos`        | Bridge package that re-exports `@nacos-group/client`.                 |
+| `packages/nacos-naming` | Bridge package for the naming entry.                                  |
+| `packages/nacos-config` | Bridge package for the config entry.                                  |
 
 **Main Branch**: `master` | **Node.js**: CI runs 18, 20, 22, 24 | **Package manager**: pnpm 10
 

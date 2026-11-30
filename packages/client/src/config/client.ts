@@ -58,7 +58,6 @@ interface GrpcFailoverState {
 }
 
 export class DataClient extends Base implements BaseClient {
-
   private clients: Map<string, IClientWorker>;
   private configuration: IConfiguration;
   protected snapshot: ISnapshot;
@@ -76,14 +75,14 @@ export class DataClient extends Base implements BaseClient {
   private _failoverChecking: boolean;
 
   constructor(options: ClientOptions) {
-    if(!options.endpoint && !options.serverAddr) {
+    if (!options.endpoint && !options.serverAddr) {
       assert(options.endpoint, '[Client] options.endpoint or options.serverAddr is required');
     }
 
     options = Object.assign({}, DEFAULT_OPTIONS, options);
     super(options);
     this.configuration = this.options.configuration = new Configuration(options);
-    this._transport = (options.transport === 'http') ? 'http' : 'grpc';
+    this._transport = options.transport === 'http' ? 'http' : 'grpc';
     this._grpcConnection = null;
     this._grpcTransportClient = null;
     this._grpcConfigProxy = null;
@@ -95,7 +94,7 @@ export class DataClient extends Base implements BaseClient {
     this._failoverChecking = false;
 
     this.snapshot = this.getSnapshot();
-    (<any>this.snapshot).on('error', err => this.throwError(err));
+    (<any>this.snapshot).on('error', (err) => this.throwError(err));
 
     if (this._transport === 'grpc') {
       // gRPC mode: skip ServerListManager and HttpAgent; set up gRPC stack
@@ -112,9 +111,9 @@ export class DataClient extends Base implements BaseClient {
       if (Array.isArray(rawAddr)) {
         serverList = rawAddr;
       } else if (rawAddr) {
-        serverList = [ rawAddr ];
+        serverList = [rawAddr];
       } else {
-        serverList = [ `${options.endpoint || 'localhost'}:8848` ];
+        serverList = [`${options.endpoint || 'localhost'}:8848`];
       }
 
       const logger = (this.options as any).logger || console;
@@ -147,10 +146,12 @@ export class DataClient extends Base implements BaseClient {
     } else {
       // HTTP mode: original initialization
       this.serverMgr = this.getServerListManager();
-      (<any>this.serverMgr).on('error', err => this.throwError(err));
+      (<any>this.serverMgr).on('error', (err) => this.throwError(err));
 
       const CustomHttpAgent = this.configuration.get(ClientOptionKeys.HTTP_AGENT);
-      this.httpAgent = CustomHttpAgent ? new CustomHttpAgent({ configuration: this.configuration }) : new HttpAgent({ configuration: this.configuration });
+      this.httpAgent = CustomHttpAgent
+        ? new CustomHttpAgent({ configuration: this.configuration })
+        : new HttpAgent({ configuration: this.configuration });
 
       this.configuration.merge({
         snapshot: this.snapshot,
@@ -162,12 +163,14 @@ export class DataClient extends Base implements BaseClient {
     this.clients = new Map();
 
     if (this._transport === 'grpc') {
-      this._grpcConnection!.connect().then(() => {
-        this.ready(true);
-      }).catch(err => {
-        this.throwError(err);
-        this.ready(true);
-      });
+      this._grpcConnection!.connect()
+        .then(() => {
+          this.ready(true);
+        })
+        .catch((err) => {
+          this.throwError(err);
+          this.ready(true);
+        });
     } else {
       this.ready(true);
     }
@@ -239,13 +242,23 @@ export class DataClient extends Base implements BaseClient {
         // listenerMd5 初始置空串（''）而非 null：空 md5 是 Nacos 监听注册的合法语义（本地无内容），
         // 使初始 fetch 失败（服务端异常且无快照、未走到 addListener）时 watcher 仍能据此重试注册，
         // 服务端恢复后即可收到变更推送；初始 fetch 成功后再替换为服务端原文计算的真实 md5。
-        this._grpcFailoverState.set(key, { dataId, group, useFailover: false, failoverVersion: null, content: null, listenerRegistered: false, listenerMd5: '' });
+        this._grpcFailoverState.set(key, {
+          dataId,
+          group,
+          useFailover: false,
+          failoverVersion: null,
+          content: null,
+          listenerRegistered: false,
+          listenerMd5: '',
+        });
       }
       this._startFailoverWatcher();
       // 初始化订阅（带容灾拉取 + 单飞注册远端监听）全程走 per-key operation queue，
       // await 后校验状态身份与监听器，退订 / 关闭后不回调、不残留远端监听
       const state = this._grpcFailoverState.get(key)!;
-      this._grpcOpQueue!.run(key, () => this._initGrpcSubscription(key, state, listener)).catch(() => {});
+      this._grpcOpQueue!.run(key, () => this._initGrpcSubscription(key, state, listener)).catch(
+        () => {},
+      );
       return this;
     }
 
@@ -267,18 +280,26 @@ export class DataClient extends Base implements BaseClient {
           if (idx >= 0) listeners.splice(idx, 1);
           if (listeners.length === 0) {
             this._grpcSubscribers.delete(key);
-            if (this._grpcFailoverState) { this._grpcFailoverState.delete(key); }
+            if (this._grpcFailoverState) {
+              this._grpcFailoverState.delete(key);
+            }
             // 同步失活已完成；远端 remove 入队，排在旧 init 的 add 之后、新 subscribe 的 init 之前
             if (this._grpcOpQueue) {
-              this._grpcOpQueue.run(key, () => this._grpcConfigProxy!.removeListener(dataId, group)).catch(() => {});
+              this._grpcOpQueue
+                .run(key, () => this._grpcConfigProxy!.removeListener(dataId, group))
+                .catch(() => {});
             }
           }
         } else {
           this._grpcSubscribers.delete(key);
-          if (this._grpcFailoverState) { this._grpcFailoverState.delete(key); }
+          if (this._grpcFailoverState) {
+            this._grpcFailoverState.delete(key);
+          }
           // 远端 remove 入队，保持同 key add/remove FIFO 顺序
           if (this._grpcOpQueue) {
-            this._grpcOpQueue.run(key, () => this._grpcConfigProxy!.removeListener(dataId, group)).catch(() => {});
+            this._grpcOpQueue
+              .run(key, () => this._grpcConfigProxy!.removeListener(dataId, group))
+              .catch(() => {});
           }
         }
         // 没有订阅项后停止 failover 文件轮询
@@ -306,7 +327,11 @@ export class DataClient extends Base implements BaseClient {
     checkParameters(dataId, group);
     if (this._grpcConfigProxy) {
       // 带本地容灾读取：failover > 服务端 > 快照（对齐 Java SDK 读优先级）
-      const result = await this._getConfigWithCache(dataId, group, this.configuration.get(ClientOptionKeys.NAMESPACE));
+      const result = await this._getConfigWithCache(
+        dataId,
+        group,
+        this.configuration.get(ClientOptionKeys.NAMESPACE),
+      );
       return result.content === null ? '' : result.content;
     }
     const client = this.getClient(options);
@@ -322,7 +347,6 @@ export class DataClient extends Base implements BaseClient {
     return await client.getConfigs();
   }
 
-
   /**
    * 发布配置
    * @param {String} dataId - id of the data
@@ -337,10 +361,11 @@ export class DataClient extends Base implements BaseClient {
     checkParameters(dataId, group);
     if (this._grpcConfigProxy) {
       return await this._grpcConfigProxy.publishSingle(
-        dataId, group,
+        dataId,
+        group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
         content,
-        options && options.type
+        options && options.type,
       );
     }
     const client = this.getClient(options);
@@ -361,15 +386,18 @@ export class DataClient extends Base implements BaseClient {
   async publishConfigCas(dataId, group, content, casMd5, options?: UnitOptions) {
     checkParameters(dataId, group);
     if (!casMd5) {
-      throw new Error('[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5');
+      throw new Error(
+        '[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5',
+      );
     }
     if (this._grpcConfigProxy) {
       return await this._grpcConfigProxy.publishSingle(
-        dataId, group,
+        dataId,
+        group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
         content,
         options && options.type,
-        casMd5
+        casMd5,
       );
     }
     const client = this.getClient(options);
@@ -390,7 +418,11 @@ export class DataClient extends Base implements BaseClient {
       const key = this._getSnapshotKey(dataId, group);
       // 与 getConfig 共用快照锁：远端 remove + 本地清理串行，避免在途 get 晚到后复活快照
       return await withSnapshotLock(this.snapshot, key, async () => {
-        const removed = await this._grpcConfigProxy!.remove(dataId, group, this.configuration.get(ClientOptionKeys.NAMESPACE));
+        const removed = await this._grpcConfigProxy!.remove(
+          dataId,
+          group,
+          this.configuration.get(ClientOptionKeys.NAMESPACE),
+        );
         // 仅当服务端确认删除成功（true）才清理本地快照；失败（false）保留快照，避免误删本地容灾数据
         if (removed !== true) {
           return false;
@@ -447,7 +479,7 @@ export class DataClient extends Base implements BaseClient {
   async publishToAllUnit(dataId, group, content) {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await units.map(unit => this.getClient({ unit }).publishSingle(dataId, group, content));
+    await units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content));
     return true;
   }
 
@@ -460,7 +492,7 @@ export class DataClient extends Base implements BaseClient {
   async removeToAllUnit(dataId, group) {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await units.map(unit => this.getClient({ unit }).remove(dataId, group));
+    await units.map((unit) => this.getClient({ unit }).remove(dataId, group));
     return true;
   }
 
@@ -516,10 +548,15 @@ export class DataClient extends Base implements BaseClient {
     const { unit } = options;
     let client = this.clients.get(unit);
     if (!client) {
-      client = this.getClientWorker(Object.assign({}, {
-        configuration: this.configuration.attach({ unit })
-      }));
-      client.on('error', err => {
+      client = this.getClientWorker(
+        Object.assign(
+          {},
+          {
+            configuration: this.configuration.attach({ unit }),
+          },
+        ),
+      );
+      client.on('error', (err) => {
         this.throwError(err);
       });
       this.clients.set(unit, client);
@@ -590,7 +627,7 @@ export class DataClient extends Base implements BaseClient {
       encodeURIComponent(unit),
       encodeURIComponent(tenant),
       encodeURIComponent(group),
-      encodeURIComponent(dataId)
+      encodeURIComponent(dataId),
     );
   }
 
@@ -600,14 +637,18 @@ export class DataClient extends Base implements BaseClient {
    * - 否则查询服务端，成功后落快照（空/缺失内容由 Snapshot.save 统一按删除处理，等价 Java saveSnapshot(null)）；
    * - 服务端异常时回退本地快照，快照也没有才抛错。
    */
-  private async _getConfigWithCache(dataId: string, group: string, tenant?: string): Promise<ConfigReadResult> {
+  private async _getConfigWithCache(
+    dataId: string,
+    group: string,
+    tenant?: string,
+  ): Promise<ConfigReadResult> {
     const key = this._getSnapshotKey(dataId, group);
     return await readConfigWithFailover({
       snapshotKey: key,
       snapshot: this.snapshot,
       fetchFromServer: () => this._grpcConfigProxy!.getConfig(dataId, group, tenant),
       readSnapshotFallback: () => this.snapshot.get(key),
-      onServerError: err => this.throwError(err),
+      onServerError: (err) => this.throwError(err),
       clearSnapshot: () => this.snapshot.delete(key),
     });
   }
@@ -621,35 +662,37 @@ export class DataClient extends Base implements BaseClient {
     if (!this._grpcOpQueue) {
       return;
     }
-    this._grpcOpQueue.run(key, async () => {
-      const state = this._grpcFailoverState ? this._grpcFailoverState.get(key) : undefined;
-      const listeners = this._grpcSubscribers ? this._grpcSubscribers.get(key) : undefined;
-      if (this._closed || !state || !listeners || listeners.length === 0) {
-        return;
-      }
-      // 本地容灾模式下忽略服务端推送（local config wins）
-      if (state.useFailover) {
-        return;
-      }
-      let result: ConfigReadResult;
-      try {
-        result = await this._getConfigWithCache(evt.dataId, evt.group);
-      } catch (err) {
-        this.throwError(err);
-        return;
-      }
-      // await 期间可能已关闭 / 退订 / 切入 failover：重新校验后再提交
-      if (!this._isGrpcStateActive(key, state) || state.useFailover) {
-        return;
-      }
-      const current = this._grpcSubscribers ? this._grpcSubscribers.get(key) : undefined;
-      if (!current || current.length === 0) {
-        return;
-      }
-      const content = result.content === null ? '' : result.content;
-      state.content = content;
-      this._notifyGrpcListeners(current, content);
-    }).catch(() => {});
+    this._grpcOpQueue
+      .run(key, async () => {
+        const state = this._grpcFailoverState ? this._grpcFailoverState.get(key) : undefined;
+        const listeners = this._grpcSubscribers ? this._grpcSubscribers.get(key) : undefined;
+        if (this._closed || !state || !listeners || listeners.length === 0) {
+          return;
+        }
+        // 本地容灾模式下忽略服务端推送（local config wins）
+        if (state.useFailover) {
+          return;
+        }
+        let result: ConfigReadResult;
+        try {
+          result = await this._getConfigWithCache(evt.dataId, evt.group);
+        } catch (err) {
+          this.throwError(err);
+          return;
+        }
+        // await 期间可能已关闭 / 退订 / 切入 failover：重新校验后再提交
+        if (!this._isGrpcStateActive(key, state) || state.useFailover) {
+          return;
+        }
+        const current = this._grpcSubscribers ? this._grpcSubscribers.get(key) : undefined;
+        if (!current || current.length === 0) {
+          return;
+        }
+        const content = result.content === null ? '' : result.content;
+        state.content = content;
+        this._notifyGrpcListeners(current, content);
+      })
+      .catch(() => {});
   }
 
   /**
@@ -657,7 +700,11 @@ export class DataClient extends Base implements BaseClient {
    * 全程在 per-key operation queue 内执行，await 后校验状态身份与监听器是否仍注册；
    * 关闭或退订后不得回调，远端 add/remove 也按同 key FIFO 串行。
    */
-  private async _initGrpcSubscription(key: string, state: GrpcFailoverState, listener: ConfigListener): Promise<void> {
+  private async _initGrpcSubscription(
+    key: string,
+    state: GrpcFailoverState,
+    listener: ConfigListener,
+  ): Promise<void> {
     if (!this._isGrpcStateActive(key, state) || !this._hasGrpcListener(key, listener)) {
       return;
     }
@@ -674,7 +721,7 @@ export class DataClient extends Base implements BaseClient {
     const content = result.content === null ? '' : result.content;
     if (content) {
       state.content = content;
-      this._notifyGrpcListeners([ listener ], content);
+      this._notifyGrpcListeners([listener], content);
     }
     // 存在容灾文件则读取其内容并进入 failover 模式；仅当与已读内容不同才再次通知（去重）
     const snapshotKey = this._getSnapshotKey(state.dataId, state.group);
@@ -692,7 +739,7 @@ export class DataClient extends Base implements BaseClient {
         state.failoverVersion = mtime;
         if (failoverContent !== state.content) {
           state.content = failoverContent;
-          this._notifyGrpcListeners([ listener ], failoverContent);
+          this._notifyGrpcListeners([listener], failoverContent);
         }
       }
     }
@@ -836,7 +883,7 @@ export class DataClient extends Base implements BaseClient {
       return;
     }
     this._failoverWatcher = setInterval(() => {
-      this._checkGrpcLocalFailover().catch(err => this.throwError(err));
+      this._checkGrpcLocalFailover().catch((err) => this.throwError(err));
     }, FAILOVER_CHECK_INTERVAL);
     // 不阻止进程正常退出
     if (this._failoverWatcher.unref) {
@@ -850,5 +897,4 @@ export class DataClient extends Base implements BaseClient {
       this._failoverWatcher = null;
     }
   }
-
 }

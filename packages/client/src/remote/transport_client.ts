@@ -46,38 +46,60 @@ export class GrpcTransportClient {
     this.pending.delete(requestId);
 
     if (decoded.type === 'ErrorResponse') {
-      pending.reject(new Error(
-        `ErrorResponse: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`
-      ));
+      pending.reject(
+        new Error(
+          `ErrorResponse: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`,
+        ),
+      );
     } else {
       pending.resolve(body);
     }
   }
 
-  async request<Res = any>(message: any, requestType: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<Res> {
+  async request<Res = any>(
+    message: any,
+    requestType: string,
+    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  ): Promise<Res> {
     const requestId = generateRequestId();
-    const payload = this.codec.encode({ ...message, requestId }, requestType, this.connection.getAuthHeaders());
+    const payload = this.codec.encode(
+      { ...message, requestId },
+      requestType,
+      this.connection.getAuthHeaders(),
+    );
 
     const responsePayload = await this.connection.request(payload);
     const decoded = this.codec.decode(responsePayload);
 
     if (decoded.type === 'ErrorResponse') {
       throw new Error(
-        `ErrorResponse: errorCode=${decoded.body.errorCode}, resultCode=${decoded.body.resultCode}, message=${decoded.body.message || ''}`
+        `ErrorResponse: errorCode=${decoded.body.errorCode}, resultCode=${decoded.body.resultCode}, message=${decoded.body.message || ''}`,
       );
     }
 
     return decoded.body as Res;
   }
 
-  async streamRequest<Res = any>(message: any, requestType: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<Res> {
+  async streamRequest<Res = any>(
+    message: any,
+    requestType: string,
+    timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  ): Promise<Res> {
     const requestId = generateRequestId();
-    const payload = this.codec.encode({ ...message, requestId }, requestType, this.connection.getAuthHeaders());
+    const payload = this.codec.encode(
+      { ...message, requestId },
+      requestType,
+      this.connection.getAuthHeaders(),
+    );
 
     return new Promise<Res>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        reject(new Error(`streamRequest timed out after ${timeoutMs}ms for type=${requestType}, requestId=${requestId}`));
+        reject(
+          new Error(
+            `streamRequest timed out after ${timeoutMs}ms for type=${requestType}, requestId=${requestId}`,
+          ),
+        );
       }, timeoutMs);
 
       this.pending.set(requestId, { resolve, reject, timer });

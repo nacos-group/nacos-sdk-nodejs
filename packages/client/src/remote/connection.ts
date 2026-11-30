@@ -16,7 +16,7 @@ const REQUEST_TIMEOUT_MS = 3000;
 const MAX_BACKOFF_MS = 60000;
 
 function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function generateRequestId(): string {
@@ -57,7 +57,10 @@ export class GrpcConnection extends EventEmitter {
   private reconnectBackoff: number = 1000;
 
   private serverPushHandlers: Map<string, (request: any) => any> = new Map();
-  private pendingRequests: Map<string, { resolve: (v: Payload) => void; reject: (e: Error) => void; timer: NodeJS.Timer }> = new Map();
+  private pendingRequests: Map<
+    string,
+    { resolve: (v: Payload) => void; reject: (e: Error) => void; timer: NodeJS.Timer }
+  > = new Map();
 
   private grpcDefinition: any = null;
 
@@ -71,36 +74,42 @@ export class GrpcConnection extends EventEmitter {
     const { username, password } = this.options;
     if (!username || !password) return;
 
-    const serverAddr = this.options.serverList[this.currentServerIndex % this.options.serverList.length];
+    const serverAddr =
+      this.options.serverList[this.currentServerIndex % this.options.serverList.length];
     const { host, port } = parseServerAddress(serverAddr);
     const postData = `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
     const protocol = this.options.ssl ? https : http;
 
     return new Promise<void>((resolve, reject) => {
-      const req = protocol.request({
-        hostname: host,
-        port,
-        path: '/nacos/v1/auth/login',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(postData),
+      const req = protocol.request(
+        {
+          hostname: host,
+          port,
+          path: '/nacos/v1/auth/login',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': Buffer.byteLength(postData),
+          },
         },
-      }, (res) => {
-        let data = '';
-        res.on('data', chunk => { data += chunk; });
-        res.on('end', () => {
-          try {
-            const json = JSON.parse(data);
-            this.accessToken = json.accessToken || '';
-            this.options.logger.info('[GrpcConnection] Login succeeded, got accessToken');
-            resolve();
-          } catch (e) {
-            this.options.logger.warn('[GrpcConnection] Login response parse failed: %s', data);
-            resolve();
-          }
-        });
-      });
+        (res) => {
+          let data = '';
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            try {
+              const json = JSON.parse(data);
+              this.accessToken = json.accessToken || '';
+              this.options.logger.info('[GrpcConnection] Login succeeded, got accessToken');
+              resolve();
+            } catch (e) {
+              this.options.logger.warn('[GrpcConnection] Login response parse failed: %s', data);
+              resolve();
+            }
+          });
+        },
+      );
       req.on('error', (e) => {
         this.options.logger.warn('[GrpcConnection] Login request failed: %s', e.message);
         resolve();
@@ -132,7 +141,8 @@ export class GrpcConnection extends EventEmitter {
   }
 
   private getCurrentServer(): { host: string; port: number } {
-    const serverAddr = this.options.serverList[this.currentServerIndex % this.options.serverList.length];
+    const serverAddr =
+      this.options.serverList[this.currentServerIndex % this.options.serverList.length];
     const { host, port } = parseServerAddress(serverAddr);
     return { host, port: port + GRPC_PORT_OFFSET };
   }
@@ -186,14 +196,16 @@ export class GrpcConnection extends EventEmitter {
     const serverCheckReq = this.codec.encode(
       { requestId: generateRequestId() },
       'ServerCheckRequest',
-      this.getAuthHeaders()
+      this.getAuthHeaders(),
     );
 
     const serverCheckResp = await this.sendUnary(serverCheckReq);
     const { type: respType, body: respBody } = this.codec.decode(serverCheckResp);
 
     if (respType === 'ErrorResponse') {
-      throw new Error(`ServerCheck failed: errorCode=${respBody.errorCode}, resultCode=${respBody.resultCode}`);
+      throw new Error(
+        `ServerCheck failed: errorCode=${respBody.errorCode}, resultCode=${respBody.resultCode}`,
+      );
     }
 
     const connectionId: string = respBody.connectionId || '';
@@ -224,7 +236,7 @@ export class GrpcConnection extends EventEmitter {
         abilityTable: this.options.abilityTable || {},
       },
       'ConnectionSetupRequest',
-      this.getAuthHeaders()
+      this.getAuthHeaders(),
     );
 
     this.biStream.write(setupReq);
@@ -284,7 +296,7 @@ export class GrpcConnection extends EventEmitter {
       this.options.logger.info('[GrpcConnection] Received ConnectResetRequest, reconnecting...');
       const resetResp = this.codec.encode(
         { requestId: body.requestId || generateRequestId() },
-        'ConnectResetResponse'
+        'ConnectResetResponse',
       );
       try {
         this.biStream.write(resetResp);
@@ -308,7 +320,7 @@ export class GrpcConnection extends EventEmitter {
     if (type === 'ClientDetectionRequest') {
       const detectionResp = this.codec.encode(
         { requestId: body.requestId || generateRequestId() },
-        'ClientDetectionResponse'
+        'ClientDetectionResponse',
       );
       try {
         this.biStream.write(detectionResp);
@@ -328,7 +340,7 @@ export class GrpcConnection extends EventEmitter {
     if (handler) {
       Promise.resolve()
         .then(() => handler(body))
-        .then(response => {
+        .then((response) => {
           if (response && body.requestId) {
             const respPayload = this.codec.encode(response, response.__type || `${type}Response`);
             try {
@@ -338,7 +350,7 @@ export class GrpcConnection extends EventEmitter {
             }
           }
         })
-        .catch(e => {
+        .catch((e) => {
           this.options.logger.error('[GrpcConnection] Handler error for %s: %s', type, e.message);
         });
     } else {
@@ -354,7 +366,7 @@ export class GrpcConnection extends EventEmitter {
       try {
         const hbPayload = this.codec.encode(
           { requestId: generateRequestId() },
-          'HealthCheckRequest'
+          'HealthCheckRequest',
         );
         this.biStream.write(hbPayload);
       } catch (e) {

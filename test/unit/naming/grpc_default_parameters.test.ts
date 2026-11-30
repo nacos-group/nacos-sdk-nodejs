@@ -88,7 +88,10 @@ describe('test/naming/grpc_default_parameters.test.ts', () => {
     assert(json.clusters === 'NODEJS', `unexpected clusters: ${json.clusters}`);
 
     const request = transportClient.requests[0].message;
-    assert(request.serviceName === 'nodejs.test.svc', `unexpected request serviceName: ${request.serviceName}`);
+    assert(
+      request.serviceName === 'nodejs.test.svc',
+      `unexpected request serviceName: ${request.serviceName}`,
+    );
     assert(request.groupName === 'GROUP_A', `unexpected request groupName: ${request.groupName}`);
   });
 
@@ -97,9 +100,9 @@ describe('test/naming/grpc_default_parameters.test.ts', () => {
     assert(json.name === 'GROUP_A@@nodejs.test.svc', `unexpected name: ${json.name}`);
   });
 
-  it('should normalize a push to the grouped name',  () => {
+  it('should normalize a push to the grouped name', () => {
     let received: any = null;
-    proxy.registerPushHandler(json => {
+    proxy.registerPushHandler((json) => {
       received = JSON.parse(json);
     });
 
@@ -119,13 +122,23 @@ describe('test/naming/grpc_default_parameters.test.ts', () => {
   });
 
   it('should use one cache key for default gRPC parameters', async () => {
-    const serverProxy = { ready: async () => { /* noop */ } };
+    const serverProxy = {
+      ready: async () => {
+        /* noop */
+      },
+    };
     const grpc = new HostReactor({ logger, serverProxy, transport: 'grpc' });
     // No UDP receiver here: the cache-key case stays free of network handles.
     const http = new HostReactor({ logger, serverProxy, transport: 'http', pushReceiver: false });
     try {
-      assert.strictEqual(grpc._getKey({ serviceName: 'DEFAULT_GROUP@@svc', clusters: '' }), 'DEFAULT_GROUP@@svc');
-      assert.strictEqual(http._getKey({ serviceName: 'DEFAULT_GROUP@@svc', clusters: '' }), 'DEFAULT_GROUP@@svc@@DEFAULT');
+      assert.strictEqual(
+        grpc._getKey({ serviceName: 'DEFAULT_GROUP@@svc', clusters: '' }),
+        'DEFAULT_GROUP@@svc',
+      );
+      assert.strictEqual(
+        http._getKey({ serviceName: 'DEFAULT_GROUP@@svc', clusters: '' }),
+        'DEFAULT_GROUP@@svc@@DEFAULT',
+      );
     } finally {
       await Promise.all([grpc.close(), http.close()]);
     }

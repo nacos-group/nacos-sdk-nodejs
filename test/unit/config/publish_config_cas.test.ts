@@ -27,7 +27,6 @@ import * as assert from 'assert';
 const cacheDir = path.join(__dirname, '.cache_cas');
 
 describe('test/publish_config_cas.test.ts', () => {
-
   afterEach(mm.restore);
 
   describe('ClientWorker.publishSingle casMd5 (HTTP transport)', () => {
@@ -51,7 +50,9 @@ describe('test/publish_config_cas.test.ts', () => {
       mm(client.httpAgent, 'request', async (path, options) => {
         captured = options;
       });
-      const success = await client.publishSingle('cas-data-id', 'cas-group', 'content-v2', { casMd5: 'md5-of-v1' });
+      const success = await client.publishSingle('cas-data-id', 'cas-group', 'content-v2', {
+        casMd5: 'md5-of-v1',
+      });
       assert(success === true);
       assert(captured.headers.casMd5 === 'md5-of-v1');
       assert(captured.data.dataId === 'cas-data-id');
@@ -93,7 +94,14 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should set casMd5 on ConfigPublishRequest', async () => {
-      const success = await proxy.publishSingle('cas-data-id', 'cas-group', 'public', 'content-v2', undefined, 'md5-of-v1');
+      const success = await proxy.publishSingle(
+        'cas-data-id',
+        'cas-group',
+        'public',
+        'content-v2',
+        undefined,
+        'md5-of-v1',
+      );
       assert(success === true);
       assert(capturedRequests.length === 1);
       assert(capturedRequests[0].type === 'ConfigPublishRequest');
@@ -107,7 +115,14 @@ describe('test/publish_config_cas.test.ts', () => {
 
     it('should return false when server rejects cas md5', async () => {
       resultCode = 401;
-      const success = await proxy.publishSingle('cas-data-id', 'cas-group', 'public', 'content-v2', undefined, 'stale-md5');
+      const success = await proxy.publishSingle(
+        'cas-data-id',
+        'cas-group',
+        'public',
+        'content-v2',
+        undefined,
+        'stale-md5',
+      );
       assert(success === false);
     });
   });
@@ -134,7 +149,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('should throw when casMd5 is missing', async () => {
       await assert.rejects(
         () => client.publishConfigCas('cas-data-id', 'cas-group', 'content', undefined as any),
-        /requires casMd5/
+        /requires casMd5/,
       );
     });
 
@@ -146,7 +161,12 @@ describe('test/publish_config_cas.test.ts', () => {
           return true;
         },
       };
-      const success = await client.publishConfigCas('cas-data-id', 'cas-group', 'content-v2', 'md5-of-v1');
+      const success = await client.publishConfigCas(
+        'cas-data-id',
+        'cas-group',
+        'content-v2',
+        'md5-of-v1',
+      );
       assert(success === true);
       assert(capturedArgs[0] === 'cas-data-id');
       assert(capturedArgs[5] === 'md5-of-v1');
@@ -160,7 +180,13 @@ describe('test/publish_config_cas.test.ts', () => {
           return true;
         },
       }));
-      const success = await client.publishConfigCas('cas-data-id', 'cas-group', 'content-v2', 'md5-of-v1', { type: 'properties' } as any);
+      const success = await client.publishConfigCas(
+        'cas-data-id',
+        'cas-group',
+        'content-v2',
+        'md5-of-v1',
+        { type: 'properties' } as any,
+      );
       assert(success === true);
       assert(capturedOptions.casMd5 === 'md5-of-v1');
       assert(capturedOptions.type === 'properties');
@@ -184,12 +210,19 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should return false when server responds 409 (casMd5 mismatched)', async () => {
-      const conflictErr: any = new Error('[Client Worker] Nacos server config being modified concurrently');
+      const conflictErr: any = new Error(
+        '[Client Worker] Nacos server config being modified concurrently',
+      );
       conflictErr.name = 'NacosServerConflictError';
       mm(client.httpAgent, 'request', async () => {
         throw conflictErr;
       });
-      const success = await client.publishConfigCas('cas-data-id', 'cas-group', 'content-v2', 'stale-md5');
+      const success = await client.publishConfigCas(
+        'cas-data-id',
+        'cas-group',
+        'content-v2',
+        'stale-md5',
+      );
       assert(success === false);
     });
 
@@ -200,7 +233,12 @@ describe('test/publish_config_cas.test.ts', () => {
       mm(client.httpAgent, 'request', async () => {
         throw casFailErr;
       });
-      const success = await client.publishConfigCas('cas-data-id', 'cas-group', 'content-v2', 'stale-md5');
+      const success = await client.publishConfigCas(
+        'cas-data-id',
+        'cas-group',
+        'content-v2',
+        'stale-md5',
+      );
       assert(success === false);
     });
 
@@ -212,7 +250,7 @@ describe('test/publish_config_cas.test.ts', () => {
       });
       await assert.rejects(
         () => client.publishConfigCas('cas-data-id', 'cas-group', 'content-v2', 'md5-of-v1'),
-        /Status: 500/
+        /Status: 500/,
       );
     });
   });

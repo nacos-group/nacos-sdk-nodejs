@@ -65,9 +65,13 @@ export class NacosNamingClient extends Base {
       });
     } else {
       // gRPC mode: use GrpcConnection + GrpcTransportClient + GrpcNamingProxy
-      const rawServerList: string[] = typeof options.serverList === 'string'
-        ? (options.serverList as string).split(',').map((s: string) => s.trim()).filter(Boolean)
-        : (options.serverList as string[]) || [];
+      const rawServerList: string[] =
+        typeof options.serverList === 'string'
+          ? (options.serverList as string)
+              .split(',')
+              .map((s: string) => s.trim())
+              .filter(Boolean)
+          : (options.serverList as string[]) || [];
 
       this._connection = new GrpcConnection({
         serverList: rawServerList,
@@ -113,7 +117,11 @@ export class NacosNamingClient extends Base {
     return this.options.logger;
   }
 
-  async registerInstance(serviceName: string, instance: any, groupName: string = DEFAULT_GROUP): Promise<void> {
+  async registerInstance(
+    serviceName: string,
+    instance: any,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
     if (!(instance instanceof Instance)) {
       instance = new Instance(instance);
     }
@@ -133,7 +141,11 @@ export class NacosNamingClient extends Base {
     await this._serverProxy.registerService(serviceNameWithGroup, groupName, instance);
   }
 
-  async deregisterInstance(serviceName: string, instance: any, groupName: string = DEFAULT_GROUP): Promise<void> {
+  async deregisterInstance(
+    serviceName: string,
+    instance: any,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
     if (!(instance instanceof Instance)) {
       instance = new Instance(instance);
     }
@@ -144,25 +156,42 @@ export class NacosNamingClient extends Base {
     await this._serverProxy.deregisterService(serviceNameWithGroup, instance);
   }
 
-  async getAllInstances(serviceName: string, groupName: string = DEFAULT_GROUP, clusters: string = '', subscribe: boolean = true): Promise<Host[]> {
+  async getAllInstances(
+    serviceName: string,
+    groupName: string = DEFAULT_GROUP,
+    clusters: string = '',
+    subscribe: boolean = true,
+  ): Promise<Host[]> {
     let serviceInfo: any;
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
     } else {
-      serviceInfo = await this._hostReactor.getServiceInfoDirectlyFromServer(serviceNameWithGroup, clusters);
+      serviceInfo = await this._hostReactor.getServiceInfoDirectlyFromServer(
+        serviceNameWithGroup,
+        clusters,
+      );
     }
     if (!serviceInfo) return [];
     return serviceInfo.hosts;
   }
 
-  async selectInstances(serviceName: string, groupName: string = DEFAULT_GROUP, clusters: string = '', healthy: boolean = true, subscribe: boolean = true): Promise<Host[]> {
+  async selectInstances(
+    serviceName: string,
+    groupName: string = DEFAULT_GROUP,
+    clusters: string = '',
+    healthy: boolean = true,
+    subscribe: boolean = true,
+  ): Promise<Host[]> {
     let serviceInfo: any;
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
     } else {
-      serviceInfo = await this._hostReactor.getServiceInfoDirectlyFromServer(serviceNameWithGroup, clusters);
+      serviceInfo = await this._hostReactor.getServiceInfoDirectlyFromServer(
+        serviceNameWithGroup,
+        clusters,
+      );
     }
     if (!serviceInfo || !serviceInfo.hosts || !serviceInfo.hosts.length) {
       return [];
@@ -178,7 +207,12 @@ export class NacosNamingClient extends Base {
    * Returns null when there is no healthy and enabled instance
    * with a positive weight.
    */
-  async selectOneHealthyInstance(serviceName: string, groupName: string = DEFAULT_GROUP, clusters: string = '', subscribe: boolean = true): Promise<Host | null> {
+  async selectOneHealthyInstance(
+    serviceName: string,
+    groupName: string = DEFAULT_GROUP,
+    clusters: string = '',
+    subscribe: boolean = true,
+  ): Promise<Host | null> {
     const hosts = await this.selectInstances(serviceName, groupName, clusters, true, subscribe);
     return chooseHostByWeight(hosts);
   }
@@ -196,10 +230,13 @@ export class NacosNamingClient extends Base {
     }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
-    this._hostReactor.subscribe({
-      serviceName: serviceNameWithGroup,
-      clusters: info.clusters || '',
-    }, listener);
+    this._hostReactor.subscribe(
+      {
+        serviceName: serviceNameWithGroup,
+        clusters: info.clusters || '',
+      },
+      listener,
+    );
   }
 
   unSubscribe(info: string | SubscribeInfo, listener?: (hosts: Host[]) => void): void {
@@ -210,10 +247,13 @@ export class NacosNamingClient extends Base {
     }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
-    this._hostReactor.unSubscribe({
-      serviceName: serviceNameWithGroup,
-      clusters: info.clusters || '',
-    }, listener);
+    this._hostReactor.unSubscribe(
+      {
+        serviceName: serviceNameWithGroup,
+        clusters: info.clusters || '',
+      },
+      listener,
+    );
   }
 
   async _close(): Promise<void> {

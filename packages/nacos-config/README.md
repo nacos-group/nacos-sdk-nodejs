@@ -12,7 +12,7 @@ npm install nacos-config --save
 
 ## Usage
 
-```js
+````js
 import {NacosConfigClient} from 'nacos-config';   // ts
 const NacosConfigClient = require('nacos-config').NacosConfigClient; // js
 
@@ -56,7 +56,7 @@ configClient.on('error', function (err) {
   // 可以在这里统一进行日志的记录
   // 如果不监听错误事件，所有的异常都将会打印到 stderr
 });
-```
+````
 
 NacosConfigClient 的 options 定义见 [ClientOptions](https://github.com/nacos-group/nacos-sdk-nodejs/blob/master/packages/nacos-config/src/interface.ts#L247)
 
@@ -65,30 +65,38 @@ NacosConfigClient 的 options 定义见 [ClientOptions](https://github.com/nacos
 ### API
 
 #### 获取配置
-* `async function getConfig(dataId, group)`
-- {String} dataId - 配置id
-- {String} group - 配置分组
+
+- `async function getConfig(dataId, group)`
+
+* {String} dataId - 配置id
+* {String} group - 配置分组
 
 #### 发布配置
-* `async function publishSingle(dataId, group, content)`
-- {String} dataId - 配置id
-- {String} group - 配置分组
-- {String} content - 发布内容
+
+- `async function publishSingle(dataId, group, content)`
+
+* {String} dataId - 配置id
+* {String} group - 配置分组
+* {String} content - 发布内容
 
 #### 删除配置
-* `async function remove(dataId, group)`
-- {String} dataId - 配置id
-- {String} group - 配置分组
+
+- `async function remove(dataId, group)`
+
+* {String} dataId - 配置id
+* {String} group - 配置分组
 
 #### 订阅配置
-* `function subscribe(info, listener)`
+
+- `function subscribe(info, listener)`
   - {Object} info
     - {String} dataId - 配置id
     - {String} group - 配置分组
   - {Function} listener - 回调函数
 
-#### 取消订阅  
-* `function unSubscribe(info, [listener])`
+#### 取消订阅
+
+- `function unSubscribe(info, [listener])`
   - {Object} info
     - {String} dataId - 配置id
     - {String} group - 配置分组
@@ -130,4 +138,4 @@ NacosConfigClient 的 options 定义见 [ClientOptions](https://github.com/nacos
 
 ## Contacts
 
-* [@Harry Chen](https://github.com/czy88840616)
+- [@Harry Chen](https://github.com/czy88840616)

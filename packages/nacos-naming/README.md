@@ -11,7 +11,6 @@
 [david-image]: https://img.shields.io/david/ali-sdk/ali-ons.svg?style=flat-square
 [david-url]: https://david-dm.org/ali-sdk/ali-ons
 
-
 [Nacos](https://nacos.io/en-us/) Node.js SDK
 
 ## Install
@@ -50,7 +49,7 @@ await client.registerInstance(serviceName, {
 });
 
 // subscribe instance
-client.subscribe(serviceName, hosts => {
+client.subscribe(serviceName, (hosts) => {
   console.log(hosts);
 });
 
@@ -65,7 +64,7 @@ await client.deregisterInstance(serviceName, {
 
 ### Service Discovery
 
-- `registerInstance(serviceName, instance, [groupName])`  Register an instance to service.
+- `registerInstance(serviceName, instance, [groupName])` Register an instance to service.
   - serviceName {String} Service name
   - instance {Instance}
     - ip {String} IP of instance
@@ -74,7 +73,7 @@ await client.deregisterInstance(serviceName, {
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `deregisterInstance(serviceName, ip, port, [cluster])`  Delete instance from service.
+- `deregisterInstance(serviceName, ip, port, [cluster])` Delete instance from service.
   - serviceName {String} Service name
   - instance {Instance}
     - ip {String} IP of instance
@@ -83,7 +82,7 @@ await client.deregisterInstance(serviceName, {
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `getAllInstances(serviceName, [groupName], [clusters], [subscribe])`  Query instance list of service.
+- `getAllInstances(serviceName, [groupName], [clusters], [subscribe])` Query instance list of service.
   - serviceName {String} Service name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
   - [clusters] {String} Cluster names

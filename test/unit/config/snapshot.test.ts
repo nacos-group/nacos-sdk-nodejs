@@ -35,7 +35,9 @@ describe('test/snapshot.test.ts', () => {
     await snapshot.ready();
   });
   afterEach(mm.restore);
-  after(async () => { await rimraf(cacheDir); });
+  after(async () => {
+    await rimraf(cacheDir);
+  });
 
   describe('save()', () => {
     it('should get/save snapshot ok', async () => {
@@ -77,10 +79,7 @@ describe('test/snapshot.test.ts', () => {
       const key = 'key';
       let error;
       try {
-        await Promise.all([
-          snapshot.await('error'),
-          snapshot.save(key, 'content'),
-        ]);
+        await Promise.all([snapshot.await('error'), snapshot.save(key, 'content')]);
       } catch (err) {
         error = err;
       }
@@ -96,10 +95,7 @@ describe('test/snapshot.test.ts', () => {
       await snapshot.save(key, 'content');
       let error;
       try {
-        await Promise.all([
-          snapshot.await('error'),
-          snapshot.get(key),
-        ]);
+        await Promise.all([snapshot.await('error'), snapshot.get(key)]);
       } catch (err) {
         error = err;
       }
@@ -128,10 +124,7 @@ describe('test/snapshot.test.ts', () => {
       await snapshot.save(key, 'value');
       let error;
       try {
-        await Promise.all([
-          snapshot.await('error'),
-          snapshot.delete(key),
-        ]);
+        await Promise.all([snapshot.await('error'), snapshot.delete(key)]);
       } catch (err) {
         error = err;
       }

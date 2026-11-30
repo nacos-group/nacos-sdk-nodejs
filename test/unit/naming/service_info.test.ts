@@ -27,16 +27,18 @@ describe('test/naming/service_info.test.js', () => {
       name: 'xxx',
       clusters: 'clusters',
       allIPs: true,
-      hosts: [{
-        instanceId: 'instanceId',
-        ip: '1.1.1.1',
-        port: 80,
-        weight: 1.0,
-        valid: true,
-        enabled: true,
-        ephemeral: true,
-        metadata: {},
-      }],
+      hosts: [
+        {
+          instanceId: 'instanceId',
+          ip: '1.1.1.1',
+          port: 80,
+          weight: 1.0,
+          valid: true,
+          enabled: true,
+          ephemeral: true,
+          metadata: {},
+        },
+      ],
     });
     assert(serviceInfo.ipCount === 1);
     assert(serviceInfo.isValid);

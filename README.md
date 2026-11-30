@@ -18,11 +18,11 @@ bridge packages that re-export `@nacos-group/client`. Existing imports keep work
 
 ## Compatibility
 
-| Node.js SDK | Nacos Server | Transport |
-|---|---|---|
-| 3.x | 3.x | gRPC (default) |
-| 3.x | 2.x | gRPC (default) / HTTP (opt-in) |
-| 2.x | 2.x / 1.x | HTTP |
+| Node.js SDK | Nacos Server | Transport                      |
+| ----------- | ------------ | ------------------------------ |
+| 3.x         | 3.x          | gRPC (default)                 |
+| 3.x         | 2.x          | gRPC (default) / HTTP (opt-in) |
+| 2.x         | 2.x / 1.x    | HTTP                           |
 
 > **Note:** Nacos 3.x has removed HTTP API support. When connecting to Nacos 3.x, gRPC is the only available transport.
 
@@ -52,7 +52,7 @@ await client.registerInstance(serviceName, {
 });
 
 // subscribe to instance changes (push notification)
-client.subscribe(serviceName, hosts => {
+client.subscribe(serviceName, (hosts) => {
   console.log(hosts);
 });
 
@@ -92,8 +92,16 @@ await configClient.publishSingle('test', 'DEFAULT_GROUP', 'hello=world');
 // succeeds only when the md5 of the current server-side config equals casMd5
 const crypto = require('crypto');
 const currentContent = await configClient.getConfig('test', 'DEFAULT_GROUP');
-const casMd5 = crypto.createHash('md5').update(currentContent || '').digest('hex');
-const published = await configClient.publishConfigCas('test', 'DEFAULT_GROUP', 'hello=nacos', casMd5);
+const casMd5 = crypto
+  .createHash('md5')
+  .update(currentContent || '')
+  .digest('hex');
+const published = await configClient.publishConfigCas(
+  'test',
+  'DEFAULT_GROUP',
+  'hello=nacos',
+  casMd5,
+);
 console.log('cas publish:', published); // false when casMd5 mismatched
 
 // get config
@@ -101,7 +109,7 @@ const content = await configClient.getConfig('test', 'DEFAULT_GROUP');
 console.log('content:', content);
 
 // subscribe to config changes (push notification)
-configClient.subscribe({ dataId: 'test', group: 'DEFAULT_GROUP' }, content => {
+configClient.subscribe({ dataId: 'test', group: 'DEFAULT_GROUP' }, (content) => {
   console.log('config changed:', content);
 });
 
@@ -113,12 +121,13 @@ await configClient.remove('test', 'DEFAULT_GROUP');
 
 The SDK supports two transport protocols:
 
-| Transport | Protocol | Server Version | Description |
-|---|---|---|---|
+| Transport        | Protocol        | Server Version  | Description                                                      |
+| ---------------- | --------------- | --------------- | ---------------------------------------------------------------- |
 | `grpc` (default) | gRPC + Protobuf | Nacos 2.x / 3.x | Bidirectional streaming, server push, connection-based heartbeat |
-| `http` | HTTP REST API | Nacos 2.x only | Long-polling, UDP push, explicit heartbeat |
+| `http`           | HTTP REST API   | Nacos 2.x only  | Long-polling, UDP push, explicit heartbeat                       |
 
 gRPC advantages over HTTP:
+
 - **Real-time push** — server pushes service/config changes instantly via bidirectional streaming
 - **No UDP dependency** — service discovery push works without UDP port
 - **Connection heartbeat** — no explicit beat API needed for ephemeral instances
@@ -192,26 +201,26 @@ gRPC advantages over HTTP:
 
 #### NacosNamingClient
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| logger | Object | *required* | Logger instance |
-| serverList | String/String[] | *required* | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
-| namespace | String | `'public'` | Namespace ID |
-| transport | String | `'grpc'` | Transport protocol: `'grpc'` or `'http'` |
-| username | String | | Authentication username |
-| password | String | | Authentication password |
-| ssl | Boolean | `false` | Use TLS/SSL |
+| Option     | Type            | Default    | Description                                     |
+| ---------- | --------------- | ---------- | ----------------------------------------------- |
+| logger     | Object          | _required_ | Logger instance                                 |
+| serverList | String/String[] | _required_ | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
+| namespace  | String          | `'public'` | Namespace ID                                    |
+| transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'`        |
+| username   | String          |            | Authentication username                         |
+| password   | String          |            | Authentication password                         |
+| ssl        | Boolean         | `false`    | Use TLS/SSL                                     |
 
 #### NacosConfigClient
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| serverAddr | String/String[] | *required* | Nacos server addresses |
-| namespace | String | `'public'` | Namespace ID |
-| transport | String | `'grpc'` | Transport protocol: `'grpc'` or `'http'` |
-| username | String | | Authentication username |
-| password | String | | Authentication password |
-| ssl | Boolean | `false` | Use TLS/SSL |
+| Option     | Type            | Default    | Description                              |
+| ---------- | --------------- | ---------- | ---------------------------------------- |
+| serverAddr | String/String[] | _required_ | Nacos server addresses                   |
+| namespace  | String          | `'public'` | Namespace ID                             |
+| transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'` |
+| username   | String          |            | Authentication username                  |
+| password   | String          |            | Authentication password                  |
+| ssl        | Boolean         | `false`    | Use TLS/SSL                              |
 
 ## Aliyun RAM Authentication
 
@@ -352,7 +361,10 @@ const clientOptions = {
 function createRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Call Aliyun STS AssumeRole with options.roleArn, options.roleSessionName,
@@ -386,7 +398,10 @@ const clientOptions = {
 function createOidcRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Read options.oidcTokenFile, then call Aliyun STS AssumeRoleWithOIDC
@@ -409,13 +424,19 @@ function createOidcRoleArnProvider(options) {
 pnpm install
 pnpm run build      # tsc for every package
 pnpm run lint       # ESLint flat config
+pnpm run format     # changed files only
 pnpm run test:unit  # server-free tests
 pnpm run test:contract
 pnpm run test:package
 ```
 
+Formatting checks files changed since the merge base with `origin/master`, including
+staged, unstaged, and untracked files. Set `FORMAT_BASE` to choose another comparison
+commit; CI uses the PR base or the previous push commit. `pnpm run format:fix` formats
+the same file set without reformatting unrelated legacy files.
+
 Integration suites need a server: `test:integration:grpc` expects Nacos 3.x and
-`test:integration:http` expects Nacos 2.5.x. Sources live in `packages/client/src`,
+`test:integration:http` expects Nacos 2.5.5. Sources live in `packages/client/src`,
 with one directory per domain (`common`, `remote`, `auth`, `address`, `config`, `naming`).
 Tests live under `test/` and their coverage is tracked in `test/COVERAGE.md`.
 

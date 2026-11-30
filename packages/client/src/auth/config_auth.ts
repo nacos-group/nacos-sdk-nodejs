@@ -18,7 +18,8 @@ import * as crypto from 'crypto';
 import * as urllib from 'urllib';
 import { ClientOptionKeys, IConfiguration } from '../config/interface';
 
-const RAM_SECURITY_CREDENTIALS_URL = 'http://100.100.100.200/latest/meta-data/ram/security-credentials/';
+const RAM_SECURITY_CREDENTIALS_URL =
+  'http://100.100.100.200/latest/meta-data/ram/security-credentials/';
 const V4_PREFIX = 'aliyun_v4';
 const V4_REQUEST = 'aliyun_v4_request';
 const V4_PRODUCT = 'mse-nacos';
@@ -52,7 +53,7 @@ function firstNotEmpty(values: any[]): any {
 
 function getRawProperty(configuration: IConfiguration, key: string): any {
   const properties = configuration.get();
-  return properties ? properties[ key ] : undefined;
+  return properties ? properties[key] : undefined;
 }
 
 export function resolveAliyunCredentials(configuration: IConfiguration): AliyunCredentials {
@@ -96,18 +97,9 @@ function normalizeAliyunCredentials(data: any, signatureRegionId?: string): Aliy
       credentials.accessKeySecret,
       credentials.secretKey,
     ]),
-    securityToken: firstNotEmpty([
-      credentials.SecurityToken,
-      credentials.securityToken,
-    ]),
-    signatureRegionId: firstNotEmpty([
-      credentials.signatureRegionId,
-      signatureRegionId,
-    ]),
-    expiration: firstNotEmpty([
-      credentials.Expiration,
-      credentials.expiration,
-    ]),
+    securityToken: firstNotEmpty([credentials.SecurityToken, credentials.securityToken]),
+    signatureRegionId: firstNotEmpty([credentials.signatureRegionId, signatureRegionId]),
+    expiration: firstNotEmpty([credentials.Expiration, credentials.expiration]),
   };
 }
 
@@ -123,11 +115,14 @@ function getExpirationTime(credentials: AliyunCredentials): number {
 }
 
 function getRefreshBeforeExpire(configuration: IConfiguration): number {
-  return Number(firstNotEmpty([
-    configuration.get(ClientOptionKeys.TIME_TO_REFRESH_IN_MILLISECOND),
-    getRawProperty(configuration, 'time.to.refresh.in.millisecond'),
-  ]))
-    || DEFAULT_REFRESH_BEFORE_EXPIRE;
+  return (
+    Number(
+      firstNotEmpty([
+        configuration.get(ClientOptionKeys.TIME_TO_REFRESH_IN_MILLISECOND),
+        getRawProperty(configuration, 'time.to.refresh.in.millisecond'),
+      ]),
+    ) || DEFAULT_REFRESH_BEFORE_EXPIRE
+  );
 }
 
 function isCacheEnabled(configuration: IConfiguration): boolean {
@@ -152,7 +147,11 @@ function getCachedCredentials(configuration: IConfiguration, key: string): Aliyu
   return null;
 }
 
-function setCachedCredentials(configuration: IConfiguration, key: string, credentials: AliyunCredentials): void {
+function setCachedCredentials(
+  configuration: IConfiguration,
+  key: string,
+  credentials: AliyunCredentials,
+): void {
   if (!isCacheEnabled(configuration)) {
     return;
   }
@@ -164,21 +163,26 @@ function setCachedCredentials(configuration: IConfiguration, key: string, creden
 }
 
 function hasDynamicCredentials(configuration: IConfiguration): boolean {
-  const hasLegacyCredentials = configuration.get(ClientOptionKeys.ACCESSKEY)
-    || configuration.get(ClientOptionKeys.SECRETKEY);
-  return !!(configuration.get(ClientOptionKeys.ALIYUN_CREDENTIALS_PROVIDER)
-    || configuration.get(ClientOptionKeys.ALIBABA_CLOUD_CREDENTIALS_PROVIDER)
-    || configuration.get(ClientOptionKeys.SECURITY_CREDENTIALS)
-    || getRawProperty(configuration, 'security.credentials')
-    || configuration.get(ClientOptionKeys.SECURITY_CREDENTIALS_URL)
-    || getRawProperty(configuration, 'security.credentials.url')
-    || configuration.get(ClientOptionKeys.RAM_ROLE_NAME)
-    || getRawProperty(configuration, 'ram.role.name')
-    || configuration.get(ClientOptionKeys.ALIBABA_CLOUD_CREDENTIALS_URI)
-    || (!hasLegacyCredentials && process.env.ALIBABA_CLOUD_CREDENTIALS_URI));
+  const hasLegacyCredentials =
+    configuration.get(ClientOptionKeys.ACCESSKEY) || configuration.get(ClientOptionKeys.SECRETKEY);
+  return !!(
+    configuration.get(ClientOptionKeys.ALIYUN_CREDENTIALS_PROVIDER) ||
+    configuration.get(ClientOptionKeys.ALIBABA_CLOUD_CREDENTIALS_PROVIDER) ||
+    configuration.get(ClientOptionKeys.SECURITY_CREDENTIALS) ||
+    getRawProperty(configuration, 'security.credentials') ||
+    configuration.get(ClientOptionKeys.SECURITY_CREDENTIALS_URL) ||
+    getRawProperty(configuration, 'security.credentials.url') ||
+    configuration.get(ClientOptionKeys.RAM_ROLE_NAME) ||
+    getRawProperty(configuration, 'ram.role.name') ||
+    configuration.get(ClientOptionKeys.ALIBABA_CLOUD_CREDENTIALS_URI) ||
+    (!hasLegacyCredentials && process.env.ALIBABA_CLOUD_CREDENTIALS_URI)
+  );
 }
 
-async function resolveFromProvider(provider: any, configuration: IConfiguration): Promise<AliyunCredentials> {
+async function resolveFromProvider(
+  provider: any,
+  configuration: IConfiguration,
+): Promise<AliyunCredentials> {
   if (!provider) {
     return null;
   }
@@ -194,7 +198,10 @@ async function resolveFromProvider(provider: any, configuration: IConfiguration)
   return normalizeAliyunCredentials(provider);
 }
 
-async function fetchCredentials(configuration: IConfiguration, url: string): Promise<AliyunCredentials> {
+async function fetchCredentials(
+  configuration: IConfiguration,
+  url: string,
+): Promise<AliyunCredentials> {
   const cacheKey = 'url:' + url;
   const cachedCredentials = getCachedCredentials(configuration, cacheKey);
   if (cachedCredentials) {
@@ -215,14 +222,16 @@ async function fetchCredentials(configuration: IConfiguration, url: string): Pro
   return credentials;
 }
 
-async function resolveDynamicAliyunCredentials(configuration: IConfiguration): Promise<AliyunCredentials> {
+async function resolveDynamicAliyunCredentials(
+  configuration: IConfiguration,
+): Promise<AliyunCredentials> {
   const baseCredentials = resolveAliyunCredentials(configuration);
   const provider = firstNotEmpty([
     configuration.get(ClientOptionKeys.ALIYUN_CREDENTIALS_PROVIDER),
     configuration.get(ClientOptionKeys.ALIBABA_CLOUD_CREDENTIALS_PROVIDER),
   ]);
   if (provider) {
-    const providerCredentials = await resolveFromProvider(provider, configuration) || {};
+    const providerCredentials = (await resolveFromProvider(provider, configuration)) || {};
     return Object.assign({}, baseCredentials, providerCredentials, {
       signatureRegionId: firstNotEmpty([
         providerCredentials.signatureRegionId,
@@ -280,7 +289,9 @@ async function resolveDynamicAliyunCredentials(configuration: IConfiguration): P
   return null;
 }
 
-export async function resolveAliyunCredentialsAsync(configuration: IConfiguration): Promise<AliyunCredentials> {
+export async function resolveAliyunCredentialsAsync(
+  configuration: IConfiguration,
+): Promise<AliyunCredentials> {
   if (!hasDynamicCredentials(configuration)) {
     return resolveAliyunCredentials(configuration);
   }
@@ -289,14 +300,11 @@ export async function resolveAliyunCredentialsAsync(configuration: IConfiguratio
 }
 
 export function hmacSha1(data: string, key: string): string {
-  return crypto.createHmac('sha1', key)
-    .update(data).digest()
-    .toString('base64');
+  return crypto.createHmac('sha1', key).update(data).digest().toString('base64');
 }
 
 function hmacSha256(data: string, key: string | Buffer): Buffer {
-  return crypto.createHmac('sha256', key)
-    .update(data).digest();
+  return crypto.createHmac('sha256', key).update(data).digest();
 }
 
 function getUtcSignDate(): string {
@@ -307,7 +315,11 @@ function getUtcSignDate(): string {
   return `${year}${month}${day}`;
 }
 
-export function calculateV4SigningKey(secret: string, regionId: string, signDate = getUtcSignDate()): string {
+export function calculateV4SigningKey(
+  secret: string,
+  regionId: string,
+  signDate = getUtcSignDate(),
+): string {
   const firstKey = hmacSha256(signDate, V4_PREFIX + secret);
   const regionKey = hmacSha256(regionId, firstKey);
   const productKey = hmacSha256(V4_PRODUCT, regionKey);
@@ -332,7 +344,11 @@ export function getConfigSignResource(data: any): string {
   return signStr;
 }
 
-export function buildConfigAuthHeaders(data: any, credentials: AliyunCredentials, timestamp: string) {
+export function buildConfigAuthHeaders(
+  data: any,
+  credentials: AliyunCredentials,
+  timestamp: string,
+) {
   const signStr = getConfigSignResource(data);
   const signature = hmacSha1(signStr + '+' + timestamp, getActualAccessKeySecret(credentials));
   const headers: any = {
@@ -341,7 +357,7 @@ export function buildConfigAuthHeaders(data: any, credentials: AliyunCredentials
     'Spas-Signature': signature,
   };
   if (credentials.securityToken) {
-    headers[ 'Spas-SecurityToken' ] = credentials.securityToken;
+    headers['Spas-SecurityToken'] = credentials.securityToken;
   }
   if (credentials.signatureRegionId) {
     headers.signatureVersion = V4_SIGNATURE_VERSION;

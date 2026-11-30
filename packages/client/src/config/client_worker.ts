@@ -14,7 +14,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { API_ROUTE, ClientOptionKeys, NacosHttpError, IClientWorker, IConfiguration, ISnapshot, UnitOptions } from './interface';
+import {
+  API_ROUTE,
+  ClientOptionKeys,
+  NacosHttpError,
+  IClientWorker,
+  IConfiguration,
+  ISnapshot,
+  UnitOptions,
+} from './interface';
 import { LINE_SEPARATOR, WORD_SEPARATOR } from './const';
 import { getMD5String } from './utils';
 import * as path from 'path';
@@ -27,14 +35,15 @@ const gather = require('co-gather');
 const { sleep } = require('mz-modules');
 
 export class ClientWorker extends Base implements IClientWorker {
-
   private uuid = (Math.random() * 1000).toFixed(0);
   private isClose = false;
   private isLongPulling = false;
   private subscriptions = new Map();
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
-  private debug = require('debug')(`${this.debugPrefix}:${process.pid}:ins-${this.uuid}:client_worker`);
+  private debug = require('debug')(
+    `${this.debugPrefix}:${process.pid}:ins-${this.uuid}:client_worker`,
+  );
   protected apiRoutePath: API_ROUTE = {
     GET: `/v1/cs/configs`,
     BATCH_GET: `/v1/cs/configs`,
@@ -43,7 +52,7 @@ export class ClientWorker extends Base implements IClientWorker {
     PUBLISH_ALL: `/v1/cs/configs`,
     REMOVE: `/v1/cs/configs`,
     REMOVE_ALL: `/v1/cs/configs`,
-    LISTENER: '/v1/cs/configs/listener'
+    LISTENER: '/v1/cs/configs/listener',
   };
   protected listenerDataKey = 'Listening-Configs';
 
@@ -84,7 +93,11 @@ export class ClientWorker extends Base implements IClientWorker {
   }
 
   close() {
-    this.debug('client worker closing, isClose: %s, subscriptions count: %d', this.isClose, this.subscriptions.size);
+    this.debug(
+      'client worker closing, isClose: %s, subscriptions count: %d',
+      this.isClose,
+      this.subscriptions.size,
+    );
     this.isClose = true;
     this.removeAllListeners();
     this.subscriptions.clear();
@@ -116,7 +129,7 @@ export class ClientWorker extends Base implements IClientWorker {
 
       (async () => {
         try {
-          await this.syncConfigs([ item ]);
+          await this.syncConfigs([item]);
           await this.startLongPulling();
         } catch (err) {
           this._error(err);
@@ -137,15 +150,17 @@ export class ClientWorker extends Base implements IClientWorker {
     const tasks = list.map(({ dataId, group }) => this.getConfig(dataId, group));
     const results = await gather(tasks, 5);
     for (let i = 0, len = results.length; i < len; i++) {
-      const key = this.formatKey(list[ i ]);
+      const key = this.formatKey(list[i]);
       const item = this.subscriptions.get(key);
-      const result = results[ i ];
+      const result = results[i];
       if (!item) {
         this.debug('item %s not exist', key); // maybe removed by user
         continue;
       }
       if (result.isError) {
-        const err: NacosHttpError = new Error(`[${this.loggerDomain}#ClientWorker] getConfig failed for dataId: ${item.dataId}, group: ${item.group}, error: ${result.error}`);
+        const err: NacosHttpError = new Error(
+          `[${this.loggerDomain}#ClientWorker] getConfig failed for dataId: ${item.dataId}, group: ${item.group}, error: ${result.error}`,
+        );
         err.name = `${this.loggerDomain}SyncConfigError`;
         err.dataId = item.dataId;
         err.group = item.group;
@@ -217,7 +232,11 @@ export class ClientWorker extends Base implements IClientWorker {
         continue;
       }
       const { dataId, group, md5 } = item;
-      this.debug('calling startLongPulling(checkServerConfigInfo), dataId: %s, group: %s', dataId, group);
+      this.debug(
+        'calling startLongPulling(checkServerConfigInfo), dataId: %s, group: %s',
+        dataId,
+        group,
+      );
       probeUpdate.push(dataId, WORD_SEPARATOR);
       probeUpdate.push(group, WORD_SEPARATOR);
 
@@ -239,9 +258,9 @@ export class ClientWorker extends Base implements IClientWorker {
     const postData = {};
     // 开启权限验证后需要携带租户，否则没有权限
     if (tenant) {
-      Object.assign(postData, { tenant })
+      Object.assign(postData, { tenant });
     }
-    postData[ this.listenerDataKey ] = probeUpdate.join('');
+    postData[this.listenerDataKey] = probeUpdate.join('');
     const content = await this.httpAgent.request(this.apiRoutePath.LISTENER, {
       method: 'POST',
       data: postData,
@@ -285,7 +304,11 @@ export class ClientWorker extends Base implements IClientWorker {
         if (item.useFailover) {
           item.useFailover = false;
           item.failoverVersion = null;
-          this.debug('[failover-change] failover file deleted, dataId: %s, group: %s', item.dataId, item.group);
+          this.debug(
+            '[failover-change] failover file deleted, dataId: %s, group: %s',
+            item.dataId,
+            item.group,
+          );
         }
         continue;
       }
@@ -302,8 +325,13 @@ export class ClientWorker extends Base implements IClientWorker {
         if (item.md5 !== md5) {
           item.md5 = md5;
           item.content = content;
-          this.debug('[failover-change] failover file %s, dataId: %s, group: %s, md5: %s',
-            isNew ? 'created' : 'changed', item.dataId, item.group, md5);
+          this.debug(
+            '[failover-change] failover file %s, dataId: %s, group: %s, md5: %s',
+            isNew ? 'created' : 'changed',
+            item.dataId,
+            item.group,
+            md5,
+          );
           setImmediate(() => this.emit(key, content));
         }
       }
@@ -315,12 +343,12 @@ export class ClientWorker extends Base implements IClientWorker {
     const updateList = [];
     decodeURIComponent(content)
       .split(LINE_SEPARATOR)
-      .forEach(dataIdAndGroup => {
+      .forEach((dataIdAndGroup) => {
         if (dataIdAndGroup) {
           const keyArr = dataIdAndGroup.split(WORD_SEPARATOR);
           if (keyArr.length >= 2) {
-            const dataId = keyArr[ 0 ];
-            const group = keyArr[ 1 ];
+            const dataId = keyArr[0];
+            const group = keyArr[1];
             updateList.push({
               dataId,
               group,
@@ -395,7 +423,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * - Returns cached content from encoded path if exists
    * - Falls back to legacy path and auto-migrates if encoded path doesn't exist
    * - Subsequent calls will use encoded path directly
-   * 
+   *
    * @param dataId - Configuration data ID
    * @param group - Configuration group name
    * @returns Cached content or null if not found
@@ -403,19 +431,19 @@ export class ClientWorker extends Base implements IClientWorker {
   private async getSnapshot(dataId: string, group: string): Promise<string | null> {
     const encodedKey = this.getSnapshotKeyEncoded(dataId, group);
     const legacyKey = this.getSnapshotKeyLegacy(dataId, group);
-    
+
     // 1. Try encoded path first
     let content = await this.snapshot.get(encodedKey);
     if (content !== null) {
       this.debug('got snapshot from encoded path: %s', encodedKey);
       return content;
     }
-    
+
     // 2. Fallback to legacy path
     content = await this.snapshot.get(legacyKey);
     if (content !== null) {
       this.debug('got snapshot from legacy path: %s, migrating to encoded path', legacyKey);
-      
+
       // 3. Migrate to encoded path (without deleting legacy)
       try {
         await this.snapshot.save(encodedKey, content);
@@ -423,10 +451,10 @@ export class ClientWorker extends Base implements IClientWorker {
       } catch (err) {
         this.debug('migration failed for key %s@%s: %s', dataId, group, err.message);
       }
-      
+
       return content;
     }
-    
+
     return null;
   }
 
@@ -442,15 +470,16 @@ export class ClientWorker extends Base implements IClientWorker {
     const result = await readConfigWithFailover({
       snapshotKey: key,
       snapshot: this.snapshot,
-      fetchFromServer: () => this.httpAgent.request(this.apiRoutePath.GET, {
-        data: {
-          dataId,
-          group,
-          tenant: this.namespace,
-        },
-      }),
+      fetchFromServer: () =>
+        this.httpAgent.request(this.apiRoutePath.GET, {
+          data: {
+            dataId,
+            group,
+            tenant: this.namespace,
+          },
+        }),
       readSnapshotFallback: () => this.getSnapshot(dataId, group),
-      onServerError: err => this._error(err),
+      onServerError: (err) => this._error(err),
       clearSnapshot: async () => {
         // 同时清除 encoded 与 legacy 两种表示，避免 legacy 快照被 getSnapshot 迁回后复活已删除配置
         await this.snapshot.delete(key);
@@ -486,7 +515,7 @@ export class ClientWorker extends Base implements IClientWorker {
       content,
       tenant: this.namespace,
       type: options && options.type,
-      appName: this.appName
+      appName: this.appName,
     };
     // 服务端从请求头读取 casMd5（ConfigController: request.getHeader("casMd5")），
     // 放在表单参数里会被忽略，导致退化为无条件发布
@@ -521,12 +550,15 @@ export class ClientWorker extends Base implements IClientWorker {
       // - 部分版本服务端返回 409 Conflict
       // - Nacos 2.x 返回 500，body 为 "Cas publish fail, server md5 may have changed"
       // 两种情况都属于 CAS 校验失败，与 gRPC 路径一致返回 false
-      const isCasConflict = err && (
-        /ServerConflictError$/.test(err.name) ||
-        /cas publish fail/i.test(String(err.body || ''))
-      );
+      const isCasConflict =
+        err &&
+        (/ServerConflictError$/.test(err.name) || /cas publish fail/i.test(String(err.body || '')));
       if (isCasConflict) {
-        this.debug('publishConfigCas failed, casMd5 mismatched, dataId: %s, group: %s', dataId, group);
+        this.debug(
+          'publishConfigCas failed, casMd5 mismatched, dataId: %s, group: %s',
+          dataId,
+          group,
+        );
         return false;
       }
       throw err;
@@ -603,5 +635,4 @@ export class ClientWorker extends Base implements IClientWorker {
   clearSubscriptions() {
     this.subscriptions.clear();
   }
-
 }

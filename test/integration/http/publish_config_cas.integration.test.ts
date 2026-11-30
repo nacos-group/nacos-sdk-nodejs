@@ -35,11 +35,16 @@ function md5(content: string): string {
 
 // Nacos 配置写入后 dump/读取存在秒级异步延迟，期间读可能返回旧值或 404，
 // 轮询直到服务端内容与期望一致（直接 HTTP 读，绕过客户端快照缓存）
-async function waitForServerContent(dataId: string, group: string, expected: string, timeoutMs = 20000): Promise<string | null> {
+async function waitForServerContent(
+  dataId: string,
+  group: string,
+  expected: string,
+  timeoutMs = 20000,
+): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   let content = await getServerConfig(dataId, group);
   while (content !== expected && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, 500));
     content = await getServerConfig(dataId, group);
   }
   return content;
@@ -49,17 +54,21 @@ async function waitForServerContent(dataId: string, group: string, expected: str
 async function getServerConfig(dataId: string, group: string): Promise<string | null> {
   const res = await httpclient.request(
     `http://${SERVER_ADDR}/nacos/v1/cs/configs?dataId=${dataId}&group=${group}&tenant=`,
-    { method: 'GET', dataType: 'text', timeout: 5000 });
+    { method: 'GET', dataType: 'text', timeout: 5000 },
+  );
   return res.status === 200 ? res.data : null;
 }
 
 async function isServerAvailable(): Promise<boolean> {
   try {
-    const res = await httpclient.request(`http://${SERVER_ADDR}/nacos/v1/cs/configs?dataId=__cas_probe__&group=${GROUP}`, {
-      method: 'GET',
-      dataType: 'text',
-      timeout: 3000,
-    });
+    const res = await httpclient.request(
+      `http://${SERVER_ADDR}/nacos/v1/cs/configs?dataId=__cas_probe__&group=${GROUP}`,
+      {
+        method: 'GET',
+        dataType: 'text',
+        timeout: 3000,
+      },
+    );
     return res.status < 500;
   } catch (err) {
     return false;
@@ -67,7 +76,6 @@ async function isServerAvailable(): Promise<boolean> {
 }
 
 describe('test/publish_config_cas.integration.test.ts', () => {
-
   let client: ClientWorker;
   let serverAvailable = false;
   const dataId = `cas-integration-${Date.now()}`;
@@ -75,10 +83,13 @@ describe('test/publish_config_cas.integration.test.ts', () => {
   const contentV2 = 'cas-integration-v2';
   const contentV3 = 'cas-integration-v3';
 
-  before(async function(this: any) {
+  before(async function (this: any) {
     serverAvailable = await isServerAvailable();
     if (!serverAvailable) {
-      console.warn('[publish_config_cas.integration] Nacos server unavailable at %s, skip integration tests', SERVER_ADDR);
+      console.warn(
+        '[publish_config_cas.integration] Nacos server unavailable at %s, skip integration tests',
+        SERVER_ADDR,
+      );
       this.skip();
       return;
     }
@@ -101,10 +112,10 @@ describe('test/publish_config_cas.integration.test.ts', () => {
 
   it('should publish when casMd5 matches the server-side content', async () => {
     await client.publishSingle(dataId, GROUP, contentV1);
-    assert(await waitForServerContent(dataId, GROUP, contentV1) === contentV1);
+    assert((await waitForServerContent(dataId, GROUP, contentV1)) === contentV1);
     const published = await client.publishConfigCas(dataId, GROUP, contentV2, md5(contentV1));
     assert(published === true);
-    assert(await waitForServerContent(dataId, GROUP, contentV2) === contentV2);
+    assert((await waitForServerContent(dataId, GROUP, contentV2)) === contentV2);
   });
 
   it('should return false and keep the config unchanged when casMd5 is stale', async () => {
@@ -112,6 +123,6 @@ describe('test/publish_config_cas.integration.test.ts', () => {
     const published = await client.publishConfigCas(dataId, GROUP, contentV3, md5(contentV1));
     assert(published === false);
     // stale 写入被拒绝后，服务端内容必须保持 contentV2
-    assert(await waitForServerContent(dataId, GROUP, contentV2) === contentV2);
+    assert((await waitForServerContent(dataId, GROUP, contentV2)) === contentV2);
   });
 });

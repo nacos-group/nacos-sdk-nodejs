@@ -24,7 +24,7 @@ const awaitEvent = require('await-event');
 const logger = console;
 
 describe('test/naming/push_receiver.test.js', () => {
-  it('should push message ok', async function() {
+  it('should push message ok', async function () {
     const pushReceiver = new PushReceiver({
       logger,
       processServiceJSON(json: string) {
@@ -35,18 +35,20 @@ describe('test/naming/push_receiver.test.js', () => {
           clusters: '',
           dom: 'xxx',
           env: '',
-          hosts: [{
-            appUseType: '',
-            doubleWeight: 1,
-            hostname: 'xxx',
-            ip: '1.1.1.1',
-            marked: false,
-            port: 80,
-            site: 'xxx',
-            unit: 'CENTER',
-            valid: true,
-            weight: 1,
-          }],
+          hosts: [
+            {
+              appUseType: '',
+              doubleWeight: 1,
+              hostname: 'xxx',
+              ip: '1.1.1.1',
+              marked: false,
+              port: 80,
+              site: 'xxx',
+              unit: 'CENTER',
+              valid: true,
+              weight: 1,
+            },
+          ],
           lastRefTime: 1486619344219,
           useSpecifiedURL: true,
         });
@@ -60,8 +62,8 @@ describe('test/naming/push_receiver.test.js', () => {
 
     const client = dgram.createSocket('udp4');
     try {
-
-      const domMsg = '{"data":"{\\"cacheMillis\\":20000,\\"checksum\\":\\"d10785d4cc80a8319578b92c4164902b1486619344219\\",\\"clusters\\":\\"\\",\\"dom\\":\\"xxx\\",\\"env\\":\\"\\",\\"hosts\\":[{\\"appUseType\\":\\"\\",\\"doubleWeight\\":1,\\"hostname\\":\\"xxx\\",\\"ip\\":\\"1.1.1.1\\",\\"marked\\":false,\\"port\\":80,\\"site\\":\\"xxx\\",\\"unit\\":\\"CENTER\\",\\"valid\\":true,\\"weight\\":1}],\\"lastRefTime\\":1486619344219,\\"useSpecifiedURL\\":true}","lastRefTime":26084107962357333,"type":"dom"}';
+      const domMsg =
+        '{"data":"{\\"cacheMillis\\":20000,\\"checksum\\":\\"d10785d4cc80a8319578b92c4164902b1486619344219\\",\\"clusters\\":\\"\\",\\"dom\\":\\"xxx\\",\\"env\\":\\"\\",\\"hosts\\":[{\\"appUseType\\":\\"\\",\\"doubleWeight\\":1,\\"hostname\\":\\"xxx\\",\\"ip\\":\\"1.1.1.1\\",\\"marked\\":false,\\"port\\":80,\\"site\\":\\"xxx\\",\\"unit\\":\\"CENTER\\",\\"valid\\":true,\\"weight\\":1}],\\"lastRefTime\\":1486619344219,\\"useSpecifiedURL\\":true}","lastRefTime":26084107962357333,"type":"dom"}';
       client.send(domMsg, pushReceiver.udpPort, 'localhost');
 
       let msg = await awaitEvent(client, 'message');
@@ -70,7 +72,10 @@ describe('test/naming/push_receiver.test.js', () => {
       const dumpMsg = '{"data":"","lastRefTime":26084107962357334,"type":"dump"}';
       client.send(dumpMsg, pushReceiver.udpPort, 'localhost');
       msg = await awaitEvent(client, 'message');
-      assert(msg.toString() === '{"type":"dump-ack","lastRefTime":26084107962357336,"data":"{\\"foo\\":\\"bar\\"}"}');
+      assert(
+        msg.toString() ===
+          '{"type":"dump-ack","lastRefTime":26084107962357336,"data":"{\\"foo\\":\\"bar\\"}"}',
+      );
 
       const unknowMsg = '{"data":"","lastRefTime":26084107962357335,"type":"unknow"}';
       client.send(unknowMsg, pushReceiver.udpPort, 'localhost');
@@ -91,11 +96,13 @@ describe('test/naming/push_receiver.test.js', () => {
     }
   });
 
-  it('should auto recover from exception', async function() {
+  it('should auto recover from exception', async function () {
     const pushReceiver = new PushReceiver({
       logger,
       processServiceJSON() {},
-      getServiceInfoMap() { return null; },
+      getServiceInfoMap() {
+        return null;
+      },
     });
     await pushReceiver.ready();
     const udpPort1 = pushReceiver.udpPort;

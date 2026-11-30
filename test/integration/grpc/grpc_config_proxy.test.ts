@@ -12,7 +12,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
   const dataId = 'nodejs.grpc.config.test';
   const group = 'DEFAULT_GROUP';
 
-  before(async function() {
+  before(async function () {
     this.timeout(10000);
     connection = new GrpcConnection({
       serverList: ['127.0.0.1:8848'],
@@ -32,7 +32,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
     });
   });
 
-  after(async function() {
+  after(async function () {
     try {
       await proxy.remove(dataId, group);
     } catch (_) {
@@ -42,7 +42,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
     connection.close();
   });
 
-  it('should publish and get config via gRPC', async function() {
+  it('should publish and get config via gRPC', async function () {
     this.timeout(10000);
 
     const published = await proxy.publishSingle(dataId, group, 'public', 'grpc_test=hello');
@@ -51,10 +51,13 @@ describe('test/grpc_config_proxy.test.ts', () => {
     await sleep(500);
 
     const content = await proxy.getConfig(dataId, group);
-    assert(content === 'grpc_test=hello', `getConfig should return published content, got: ${content}`);
+    assert(
+      content === 'grpc_test=hello',
+      `getConfig should return published content, got: ${content}`,
+    );
   });
 
-  it('should update config via gRPC', async function() {
+  it('should update config via gRPC', async function () {
     this.timeout(10000);
 
     const updated = await proxy.publishSingle(dataId, group, 'public', 'grpc_test=updated');
@@ -63,10 +66,13 @@ describe('test/grpc_config_proxy.test.ts', () => {
     await sleep(500);
 
     const content = await proxy.getConfig(dataId, group);
-    assert(content === 'grpc_test=updated', `getConfig should return updated content, got: ${content}`);
+    assert(
+      content === 'grpc_test=updated',
+      `getConfig should return updated content, got: ${content}`,
+    );
   });
 
-  it('should remove config via gRPC', async function() {
+  it('should remove config via gRPC', async function () {
     this.timeout(10000);
 
     const removed = await proxy.remove(dataId, group);
@@ -77,10 +83,13 @@ describe('test/grpc_config_proxy.test.ts', () => {
     const content = await proxy.getConfig(dataId, group);
     // 配置删除后服务端返回 CONFIG_NOT_FOUND(errorCode=300)，getConfig 契约为 string|null，
     // not-found 归一为 null；兼容个别服务端 200+空串，二者都表示“无内容”。
-    assert(content === '' || content === null, `getConfig after remove should return empty or null (config-not-found), got: ${content}`);
+    assert(
+      content === '' || content === null,
+      `getConfig after remove should return empty or null (config-not-found), got: ${content}`,
+    );
   });
 
-  it('should listen for config changes via gRPC', async function() {
+  it('should listen for config changes via gRPC', async function () {
     this.timeout(30000);
     const listenDataId = 'nodejs.grpc.listen.test';
 
@@ -114,7 +123,10 @@ describe('test/grpc_config_proxy.test.ts', () => {
     await sleep(5000);
 
     console.log('[TEST] config changes received:', changes.length);
-    assert(changes.length > 0, `Should receive at least 1 config change event, got: ${changes.length}`);
+    assert(
+      changes.length > 0,
+      `Should receive at least 1 config change event, got: ${changes.length}`,
+    );
     assert(changes[0].dataId === listenDataId);
 
     // Cleanup

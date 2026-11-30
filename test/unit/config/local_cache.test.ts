@@ -40,7 +40,10 @@ interface Deferred<T> {
 function deferred<T>(): Deferred<T> {
   let resolve: (value?: T) => void;
   let reject: (err: any) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res as any; reject = rej; });
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res as any;
+    reject = rej;
+  });
   return { promise, resolve: resolve!, reject: reject! };
 }
 
@@ -50,7 +53,7 @@ function deferred<T>(): Deferred<T> {
  */
 async function flush(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i++) {
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 
@@ -59,9 +62,15 @@ function memSnapshot(client: any): Map<string, string> {
   const store = new Map<string, string>();
   mm(client.snapshot, 'get', async (key: string) => (store.has(key) ? store.get(key) : null));
   mm(client.snapshot, 'save', async (key: string, value: string) => {
-    if (!value) { store.delete(key); } else { store.set(key, value); }
+    if (!value) {
+      store.delete(key);
+    } else {
+      store.set(key, value);
+    }
   });
-  mm(client.snapshot, 'delete', async (key: string) => { store.delete(key); });
+  mm(client.snapshot, 'delete', async (key: string) => {
+    store.delete(key);
+  });
   mm(client.snapshot, 'getFailover', async () => null);
   mm(client.snapshot, 'getFailoverMtime', async () => null);
   return store;
@@ -81,14 +90,12 @@ function createClient(): ClientWorker {
 }
 
 describe('test/local_cache.test.ts', () => {
-
   afterEach(async () => {
     mm.restore();
     await rimraf(cacheDir);
   });
 
   describe('getConfig with failover', () => {
-
     it('should return failover content without calling server', async () => {
       const client = createClient();
       const snapshotKey = (client as any).getSnapshotKeyEncoded('fo-data-id', 'fo-group');
@@ -131,18 +138,17 @@ describe('test/local_cache.test.ts', () => {
   });
 
   describe('snapshot lifecycle', () => {
-
     it('should delete snapshot when server responds 404', async () => {
       const client = createClient();
       const snapshotKey = (client as any).getSnapshotKeyEncoded('gone-data-id', 'fo-group');
       // 预置一份过期快照
       await client.snapshot.save(snapshotKey, 'stale-content');
-      assert(await client.snapshot.get(snapshotKey) === 'stale-content');
+      assert((await client.snapshot.get(snapshotKey)) === 'stale-content');
 
       mm(client.httpAgent, 'request', async () => null);
       const content = await client.getConfig('gone-data-id', 'fo-group');
       assert(content === null);
-      assert(await client.snapshot.get(snapshotKey) === null);
+      assert((await client.snapshot.get(snapshotKey)) === null);
     });
 
     it('should delete snapshot on remove()', async () => {
@@ -152,12 +158,11 @@ describe('test/local_cache.test.ts', () => {
 
       mm(client.httpAgent, 'request', async () => 'true');
       await client.remove('rm-data-id', 'fo-group');
-      assert(await client.snapshot.get(snapshotKey) === null);
+      assert((await client.snapshot.get(snapshotKey)) === null);
     });
   });
 
   describe('checkLocalFailover (subscription hot switch)', () => {
-
     function seedSubscription(client: ClientWorker, dataId: string, group: string) {
       const key = (client as any).formatKey({ dataId, group });
       (client as any).subscriptions.set(key, { dataId, group, md5: null, content: null });
@@ -165,7 +170,7 @@ describe('test/local_cache.test.ts', () => {
     }
 
     function nextEmit(client: ClientWorker, key: string): Promise<string> {
-      return new Promise(resolve => client.once(key, resolve));
+      return new Promise((resolve) => client.once(key, resolve));
     }
 
     it('should switch to failover content when file is created', async () => {
@@ -182,7 +187,7 @@ describe('test/local_cache.test.ts', () => {
       await fs.writeFile(failoverFile, 'failover-v1');
       const emitted = nextEmit(client, key);
       await (client as any).checkLocalFailover();
-      assert(await emitted === 'failover-v1');
+      assert((await emitted) === 'failover-v1');
       assert(item.useFailover === true);
       assert(item.content === 'failover-v1');
     });
@@ -203,7 +208,7 @@ describe('test/local_cache.test.ts', () => {
 
       const emitted = nextEmit(client, key);
       await (client as any).checkLocalFailover();
-      assert(await emitted === 'failover-v2');
+      assert((await emitted) === 'failover-v2');
       const item = (client as any).subscriptions.get(key);
       assert(item.content === 'failover-v2');
     });
@@ -253,16 +258,27 @@ describe('test/local_cache.test.ts', () => {
     // 隔离 checkServerConfigInfo：屏蔽 checkLocalFailover 的副作用，直接编排订阅项的 useFailover
     function seedHttp(client: any, dataId: string, group: string, useFailover: boolean) {
       const key = client.formatKey({ dataId, group });
-      client.subscriptions.set(key, { dataId, group, md5: 'md5-' + dataId, content: 'c', useFailover });
+      client.subscriptions.set(key, {
+        dataId,
+        group,
+        md5: 'md5-' + dataId,
+        content: 'c',
+        useFailover,
+      });
     }
 
     it('P2-3: all-failover round sends no HTTP request but awaits one bounded delay', async () => {
       const client = createClient();
       mm(client as any, 'checkLocalFailover', async () => {});
       let reqCount = 0;
-      mm(client.httpAgent, 'request', async () => { reqCount++; return ''; });
+      mm(client.httpAgent, 'request', async () => {
+        reqCount++;
+        return '';
+      });
       let delayCount = 0;
-      mm(client as any, 'waitBeforeNextLocalCheck', async () => { delayCount++; });
+      mm(client as any, 'waitBeforeNextLocalCheck', async () => {
+        delayCount++;
+      });
       seedHttp(client as any, 'p23-fo1', 'g', true);
       seedHttp(client as any, 'p23-fo2', 'g', true);
 
@@ -280,7 +296,9 @@ describe('test/local_cache.test.ts', () => {
         return '';
       });
       let delayCount = 0;
-      mm(client as any, 'waitBeforeNextLocalCheck', async () => { delayCount++; });
+      mm(client as any, 'waitBeforeNextLocalCheck', async () => {
+        delayCount++;
+      });
       seedHttp(client as any, 'p23-fo', 'g', true);
       seedHttp(client as any, 'p23-srv', 'g', false);
 
@@ -294,9 +312,14 @@ describe('test/local_cache.test.ts', () => {
       const client = createClient();
       mm(client as any, 'checkLocalFailover', async () => {});
       let reqCount = 0;
-      mm(client.httpAgent, 'request', async () => { reqCount++; return ''; });
+      mm(client.httpAgent, 'request', async () => {
+        reqCount++;
+        return '';
+      });
       let delayCount = 0;
-      mm(client as any, 'waitBeforeNextLocalCheck', async () => { delayCount++; });
+      mm(client as any, 'waitBeforeNextLocalCheck', async () => {
+        delayCount++;
+      });
       seedHttp(client as any, 'p23-normal', 'g', false);
 
       await (client as any).checkServerConfigInfo();
@@ -329,10 +352,26 @@ describe('test/local_cache.test.ts', () => {
       const key = `${dataId}@@${group}`;
       const received: string[] = [];
       const anyClient = client as any;
-      if (!anyClient._grpcSubscribers) { anyClient._grpcSubscribers = new Map(); }
-      anyClient._grpcSubscribers.set(key, [ (content: string) => { received.push(content); } ]);
-      if (!anyClient._grpcFailoverState) { anyClient._grpcFailoverState = new Map(); }
-      anyClient._grpcFailoverState.set(key, { dataId, group, useFailover: false, failoverVersion: null, content: null, listenerRegistered: true, listenerMd5: '' });
+      if (!anyClient._grpcSubscribers) {
+        anyClient._grpcSubscribers = new Map();
+      }
+      anyClient._grpcSubscribers.set(key, [
+        (content: string) => {
+          received.push(content);
+        },
+      ]);
+      if (!anyClient._grpcFailoverState) {
+        anyClient._grpcFailoverState = new Map();
+      }
+      anyClient._grpcFailoverState.set(key, {
+        dataId,
+        group,
+        useFailover: false,
+        failoverVersion: null,
+        content: null,
+        listenerRegistered: true,
+        listenerMd5: '',
+      });
       return { key, received };
     }
 
@@ -367,7 +406,7 @@ describe('test/local_cache.test.ts', () => {
 
       const content = await client.getConfig('snap-data-id', 'fo-group');
       assert(content === 'server-config');
-      assert(await (client as any).snapshot.get(snapshotKey) === 'server-config');
+      assert((await (client as any).snapshot.get(snapshotKey)) === 'server-config');
     });
 
     it('should fall back to snapshot when server errors', async () => {
@@ -401,13 +440,13 @@ describe('test/local_cache.test.ts', () => {
       const client = createGrpcClient();
       const snapshotKey = (client as any)._getSnapshotKey('blank-data-id', 'fo-group');
       await (client as any).snapshot.save(snapshotKey, 'stale-content');
-      assert(await (client as any).snapshot.get(snapshotKey) === 'stale-content');
+      assert((await (client as any).snapshot.get(snapshotKey)) === 'stale-content');
       // gRPC getConfig 对缺失配置返回空串，空内容应按删除处理（对齐 Java saveSnapshot(null)）
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => '');
 
       const content = await client.getConfig('blank-data-id', 'fo-group');
       assert(content === '');
-      assert(await (client as any).snapshot.get(snapshotKey) === null);
+      assert((await (client as any).snapshot.get(snapshotKey)) === null);
     });
 
     it('should delete snapshot on remove()', async () => {
@@ -417,7 +456,7 @@ describe('test/local_cache.test.ts', () => {
       mm((client as any)._grpcConfigProxy, 'remove', async () => true);
 
       await client.remove('rm-data-id', 'fo-group');
-      assert(await (client as any).snapshot.get(snapshotKey) === null);
+      assert((await (client as any).snapshot.get(snapshotKey)) === null);
     });
 
     it('should switch to failover content when file is created', async () => {
@@ -482,11 +521,17 @@ describe('test/local_cache.test.ts', () => {
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
       const received: string[] = [];
-      client.subscribe({ dataId: 'push-ok-data-id', group: 'fo-group' }, (content: string) => received.push(content));
+      client.subscribe({ dataId: 'push-ok-data-id', group: 'fo-group' }, (content: string) =>
+        received.push(content),
+      );
       await sleep(100);
 
       serverContent = 'server-config-v2';
-      (client as any)._grpcConfigProxy.emit('configChanged', { dataId: 'push-ok-data-id', group: 'fo-group', tenant: '' });
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'push-ok-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
       await sleep(100);
       assert(received.includes('server-config-v2'));
     });
@@ -497,7 +542,9 @@ describe('test/local_cache.test.ts', () => {
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
       const received: string[] = [];
-      client.subscribe({ dataId: 'push-data-id', group: 'fo-group' }, (content: string) => received.push(content));
+      client.subscribe({ dataId: 'push-data-id', group: 'fo-group' }, (content: string) =>
+        received.push(content),
+      );
       await sleep(100);
 
       const snapshotKey = (client as any)._getSnapshotKey('push-data-id', 'fo-group');
@@ -508,7 +555,11 @@ describe('test/local_cache.test.ts', () => {
       assert((client as any)._grpcFailoverState.get('push-data-id@@fo-group').useFailover === true);
 
       serverContent = 'server-config-v2';
-      (client as any)._grpcConfigProxy.emit('configChanged', { dataId: 'push-data-id', group: 'fo-group', tenant: '' });
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'push-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
       await sleep(100);
       assert(!received.includes('server-config-v2'));
     });
@@ -529,7 +580,7 @@ describe('test/local_cache.test.ts', () => {
       await flush();
       // get 在 remove 之后才拿到服务端响应
       fetchGate.resolve('server-config');
-      await Promise.all([ getP, removeP ]);
+      await Promise.all([getP, removeP]);
       await flush();
       // 无论 get 何时晚到，最终都不得复活已被 remove 删除的快照
       assert(store.has(snapshotKey) === false);
@@ -543,7 +594,9 @@ describe('test/local_cache.test.ts', () => {
       const gate = deferred<string>();
       let addCalls = 0;
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => await gate.promise);
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { addCalls++; });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        addCalls++;
+      });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
       const received: string[] = [];
       const listener = (content: string) => received.push(content);
@@ -564,11 +617,15 @@ describe('test/local_cache.test.ts', () => {
       const gate = deferred<string>();
       let addCalls = 0;
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => await gate.promise);
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { addCalls++; });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        addCalls++;
+      });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
       const received: string[] = [];
 
-      client.subscribe({ dataId: 'lif-b-data-id', group: 'fo-group' }, (content: string) => received.push(content));
+      client.subscribe({ dataId: 'lif-b-data-id', group: 'fo-group' }, (content: string) =>
+        received.push(content),
+      );
       await flush();
       client.close(); // 关闭后初始化才完成
       gate.resolve('server-config');
@@ -585,20 +642,34 @@ describe('test/local_cache.test.ts', () => {
       const slow = deferred<string>();
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
         call++;
-        if (call === 1) { return 'init'; }      // subscribe 初始化
-        if (call === 2) { return await slow.promise; } // event1 -> 'old'（延迟）
-        return 'new';                             // event2 -> 'new'
+        if (call === 1) {
+          return 'init';
+        } // subscribe 初始化
+        if (call === 2) {
+          return await slow.promise;
+        } // event1 -> 'old'（延迟）
+        return 'new'; // event2 -> 'new'
       });
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
       const received: string[] = [];
-      client.subscribe({ dataId: 'ord-data-id', group: 'fo-group' }, (content: string) => received.push(content));
+      client.subscribe({ dataId: 'ord-data-id', group: 'fo-group' }, (content: string) =>
+        received.push(content),
+      );
       await flush(); // 初始化完成（call 1 -> 'init'）
 
       // event1 先到：其服务端响应被 slow 阻塞
-      (client as any)._grpcConfigProxy.emit('configChanged', { dataId: 'ord-data-id', group: 'fo-group', tenant: '' });
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'ord-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
       await flush();
       // event2 后到：其服务端响应立即返回 'new'
-      (client as any)._grpcConfigProxy.emit('configChanged', { dataId: 'ord-data-id', group: 'fo-group', tenant: '' });
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'ord-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
       await flush();
       // event1 的旧响应最后才完成
       slow.resolve('old');
@@ -621,13 +692,16 @@ describe('test/local_cache.test.ts', () => {
 
       let calls = 0;
       const gate = deferred<string>();
-      mm((client as any)._grpcConfigProxy, 'getConfig', async () => { calls++; return await gate.promise; });
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
+        calls++;
+        return await gate.promise;
+      });
 
       const p1 = (client as any)._checkGrpcLocalFailover();
       const p2 = (client as any)._checkGrpcLocalFailover();
       await flush();
       gate.resolve('server-config');
-      await Promise.all([ p1, p2 ]);
+      await Promise.all([p1, p2]);
       await flush();
 
       assert(calls === 1);
@@ -663,7 +737,7 @@ describe('test/local_cache.test.ts', () => {
       await flush();
 
       const state = (client as any)._grpcFailoverState.get(`${dataId}@@${group}`);
-      assert.deepStrictEqual(received, [ 'server-config', 'failover-v1' ]);
+      assert.deepStrictEqual(received, ['server-config', 'failover-v1']);
       assert(state.useFailover === true);
       assert(state.content === 'failover-v1');
       assert(addCalls === 1);
@@ -678,14 +752,18 @@ describe('test/local_cache.test.ts', () => {
 
       const added = deferred<void>();
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'server-config');
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { added.resolve(); });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        added.resolve();
+      });
       const received: string[] = [];
-      client.subscribe({ dataId: 'pre-fo-data-id', group: 'fo-group' }, (content: string) => received.push(content));
+      client.subscribe({ dataId: 'pre-fo-data-id', group: 'fo-group' }, (content: string) =>
+        received.push(content),
+      );
       await added.promise;
       await flush();
 
       // failover 已存在且内容与已读到的相同：只回调一次
-      assert(received.filter(x => x === 'failover-v1').length === 1);
+      assert(received.filter((x) => x === 'failover-v1').length === 1);
     });
 
     it('G: same-key double listener addListener once; unsubscribing one keeps the other receiving push', async () => {
@@ -693,7 +771,9 @@ describe('test/local_cache.test.ts', () => {
       memSnapshot(client);
       let addCalls = 0;
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'init');
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { addCalls++; });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        addCalls++;
+      });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
       const r1: string[] = [];
       const r2: string[] = [];
@@ -709,7 +789,11 @@ describe('test/local_cache.test.ts', () => {
       // 退订其中一个，另一个仍收 push
       client.unSubscribe({ dataId: 'dbl-data-id', group: 'fo-group' }, l1);
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'v2');
-      (client as any)._grpcConfigProxy.emit('configChanged', { dataId: 'dbl-data-id', group: 'fo-group', tenant: '' });
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'dbl-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
       await flush();
 
       assert(r2.indexOf('v2') >= 0);
@@ -726,8 +810,13 @@ describe('test/local_cache.test.ts', () => {
       let addCall = 0;
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {
         addCall++;
-        if (addCall === 1) { order.push('add-old'); await addOld.promise; }
-        else { order.push('add-new'); await addNew.promise; }
+        if (addCall === 1) {
+          order.push('add-old');
+          await addOld.promise;
+        } else {
+          order.push('add-new');
+          await addNew.promise;
+        }
       });
       const removeOld = deferred<void>();
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {
@@ -745,15 +834,15 @@ describe('test/local_cache.test.ts', () => {
       client.unSubscribe({ dataId: 'seq-data-id', group: 'fo-group' }, l1);
       client.subscribe({ dataId: 'seq-data-id', group: 'fo-group' }, l2);
       await flush();
-      addOld.resolve();   // 旧 init 的 add 完成，队列继续到远端 remove
+      addOld.resolve(); // 旧 init 的 add 完成，队列继续到远端 remove
       await flush();
       removeOld.resolve();
       await flush();
-      addNew.resolve();   // 新 init 的 add 完成
+      addNew.resolve(); // 新 init 的 add 完成
       await flush();
 
       // 同 key 远端 add/remove 全部经 op queue FIFO：add-old -> remove-old -> add-new
-      assert.deepStrictEqual(order, [ 'add-old', 'remove-old', 'add-new' ]);
+      assert.deepStrictEqual(order, ['add-old', 'remove-old', 'add-new']);
       const state = (client as any)._grpcFailoverState.get(key);
       assert(state.listenerRegistered === true);
     });
@@ -765,7 +854,9 @@ describe('test/local_cache.test.ts', () => {
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'server-config');
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {
         calls++;
-        if (calls === 1) { throw new Error('addListener failed'); }
+        if (calls === 1) {
+          throw new Error('addListener failed');
+        }
       });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
 
@@ -795,16 +886,22 @@ describe('test/local_cache.test.ts', () => {
       // 初始 fetch 因服务端错误失败；恢复后返回内容（本测试仅用于验证注册可重试，服务端不会被 watcher 再拉取）
       let failGet = true;
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
-        if (failGet) { throw new Error('server down'); }
+        if (failGet) {
+          throw new Error('server down');
+        }
         return 'server-config';
       });
       // addListener 始终成功；记录调用次数与注册所用 md5
       let addCalls = 0;
       let lastMd5: string | null = null;
-      mm((client as any)._grpcConfigProxy, 'addListener', async (_dataId: string, _group: string, md5: string) => {
-        addCalls++;
-        lastMd5 = md5;
-      });
+      mm(
+        (client as any)._grpcConfigProxy,
+        'addListener',
+        async (_dataId: string, _group: string, md5: string) => {
+          addCalls++;
+          lastMd5 = md5;
+        },
+      );
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
 
       const key = 'recover-data-id@@fo-group';
@@ -836,8 +933,13 @@ describe('test/local_cache.test.ts', () => {
       memSnapshot(client);
       let getCalls = 0;
       let addCalls = 0;
-      mm((client as any)._grpcConfigProxy, 'getConfig', async () => { getCalls++; return 'server-config'; });
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { addCalls++; });
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
+        getCalls++;
+        return 'server-config';
+      });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        addCalls++;
+      });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
 
       client.close();
@@ -870,7 +972,9 @@ describe('test/local_cache.test.ts', () => {
       let call = 0;
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
         call++;
-        if (call === 1) { throw new Error('server down'); }
+        if (call === 1) {
+          throw new Error('server down');
+        }
         return 'server-new';
       });
 
@@ -890,7 +994,7 @@ describe('test/local_cache.test.ts', () => {
       assert(state.content === 'server-new');
       assert(received.indexOf('server-new') >= 0);
       // 只通知一次 server-new，无额外/重复 push
-      assert(received.filter(c => c === 'server-new').length === 1);
+      assert(received.filter((c) => c === 'server-new').length === 1);
     });
 
     it('P2-2: DataClient getConfig preserves snapshot and falls back on server error (500 internal)', async () => {
@@ -899,7 +1003,10 @@ describe('test/local_cache.test.ts', () => {
       const snapshotKey = (client as any)._getSnapshotKey('p22-500', 'fo-group');
       store.set(snapshotKey, 'cached-500');
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => {
-        const err: any = new Error('internal'); err.resultCode = 500; err.errorCode = 500; throw err;
+        const err: any = new Error('internal');
+        err.resultCode = 500;
+        err.errorCode = 500;
+        throw err;
       });
       const content = await client.getConfig('p22-500', 'fo-group');
       assert(content === 'cached-500');
@@ -946,16 +1053,22 @@ describe('test/local_cache.test.ts', () => {
       memSnapshot(client);
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'init-content');
       let addCalled: boolean = false;
-      mm((client as any)._grpcConfigProxy, 'addListener', async () => { addCalled = true; });
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {
+        addCalled = true;
+      });
       const errors: Error[] = [];
       client.removeAllListeners('error');
-      client.on('error', (err: Error) => { errors.push(err); });
+      client.on('error', (err: Error) => {
+        errors.push(err);
+      });
 
-      client.subscribe({ dataId: 'p24-init', group: 'fo-group' }, () => { throw new Error('listener-boom'); });
+      client.subscribe({ dataId: 'p24-init', group: 'fo-group' }, () => {
+        throw new Error('listener-boom');
+      });
       await flush();
       // 初始 listener 抛异常不得阻断 addListener
       assert(addCalled);
-      assert(errors.some(e => e.message === 'listener-boom'));
+      assert(errors.some((e) => e.message === 'listener-boom'));
     });
 
     it('P2-4: failover watcher isolates a throwing listener; others still receive and state commits', async () => {
@@ -965,16 +1078,30 @@ describe('test/local_cache.test.ts', () => {
       const received: string[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
-        () => { throw new Error('fo-listener-boom'); },
-        (c: string) => { received.push(c); },
+        () => {
+          throw new Error('fo-listener-boom');
+        },
+        (c: string) => {
+          received.push(c);
+        },
       ]);
       anyClient._grpcFailoverState = new Map();
-      anyClient._grpcFailoverState.set(key, { dataId: 'p24-fo', group: 'fo-group', useFailover: false, failoverVersion: null, content: null, listenerRegistered: true, listenerMd5: '' });
+      anyClient._grpcFailoverState.set(key, {
+        dataId: 'p24-fo',
+        group: 'fo-group',
+        useFailover: false,
+        failoverVersion: null,
+        content: null,
+        listenerRegistered: true,
+        listenerMd5: '',
+      });
       mm(anyClient.snapshot, 'getFailoverMtime', async () => 4242);
       mm(anyClient.snapshot, 'getFailover', async () => 'failover-content');
       const errors: Error[] = [];
       client.removeAllListeners('error');
-      client.on('error', (err: Error) => { errors.push(err); });
+      client.on('error', (err: Error) => {
+        errors.push(err);
+      });
 
       await anyClient._checkGrpcFailoverForKey(key);
       await flush();
@@ -984,7 +1111,7 @@ describe('test/local_cache.test.ts', () => {
       assert(state.failoverVersion === 4242);
       assert(state.content === 'failover-content');
       assert(received.indexOf('failover-content') >= 0);
-      assert(errors.some(e => e.message === 'fo-listener-boom'));
+      assert(errors.some((e) => e.message === 'fo-listener-boom'));
     });
 
     it('P2-4: server push broadcast isolates a throwing listener', async () => {
@@ -994,21 +1121,35 @@ describe('test/local_cache.test.ts', () => {
       const received: string[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
-        () => { throw new Error('push-listener-boom'); },
-        (c: string) => { received.push(c); },
+        () => {
+          throw new Error('push-listener-boom');
+        },
+        (c: string) => {
+          received.push(c);
+        },
       ]);
       anyClient._grpcFailoverState = new Map();
-      anyClient._grpcFailoverState.set(key, { dataId: 'p24-push', group: 'fo-group', useFailover: false, failoverVersion: null, content: null, listenerRegistered: true, listenerMd5: '' });
+      anyClient._grpcFailoverState.set(key, {
+        dataId: 'p24-push',
+        group: 'fo-group',
+        useFailover: false,
+        failoverVersion: null,
+        content: null,
+        listenerRegistered: true,
+        listenerMd5: '',
+      });
       memSnapshot(client);
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'pushed-content');
       const errors: Error[] = [];
       client.removeAllListeners('error');
-      client.on('error', (err: Error) => { errors.push(err); });
+      client.on('error', (err: Error) => {
+        errors.push(err);
+      });
 
       anyClient._onGrpcConfigChanged({ dataId: 'p24-push', group: 'fo-group', tenant: '' });
       await flush();
       assert(received.indexOf('pushed-content') >= 0);
-      assert(errors.some(e => e.message === 'push-listener-boom'));
+      assert(errors.some((e) => e.message === 'push-listener-boom'));
     });
 
     it('P2-4: async listener rejection is isolated and observable; later listeners still notified', async () => {
@@ -1018,23 +1159,37 @@ describe('test/local_cache.test.ts', () => {
       const received: string[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
-        async () => { throw new Error('async-push-boom'); },
-        (c: string) => { received.push(c); },
+        async () => {
+          throw new Error('async-push-boom');
+        },
+        (c: string) => {
+          received.push(c);
+        },
       ]);
       anyClient._grpcFailoverState = new Map();
-      anyClient._grpcFailoverState.set(key, { dataId: 'p24-async', group: 'fo-group', useFailover: false, failoverVersion: null, content: null, listenerRegistered: true, listenerMd5: '' });
+      anyClient._grpcFailoverState.set(key, {
+        dataId: 'p24-async',
+        group: 'fo-group',
+        useFailover: false,
+        failoverVersion: null,
+        content: null,
+        listenerRegistered: true,
+        listenerMd5: '',
+      });
       memSnapshot(client);
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => 'async-pushed');
       const errors: Error[] = [];
       client.removeAllListeners('error');
-      client.on('error', (err: Error) => { errors.push(err); });
+      client.on('error', (err: Error) => {
+        errors.push(err);
+      });
 
       anyClient._onGrpcConfigChanged({ dataId: 'p24-async', group: 'fo-group', tenant: '' });
       await flush();
       // async listener 返回的 rejected promise 不会被 try/catch 捕获，必须经 thenable 分支路由到 throwError；
       // 后续 listener 仍同步收到内容
       assert(received.indexOf('async-pushed') >= 0);
-      assert(errors.some(e => e.message === 'async-push-boom'));
+      assert(errors.some((e) => e.message === 'async-push-boom'));
     });
   });
 
@@ -1049,26 +1204,42 @@ describe('test/local_cache.test.ts', () => {
         onReconnect() {},
         request: async (req: any, type: string) => responder(req, type),
       };
-      return new GrpcConfigProxy({ transportClient: transport, namespace: 'public', logger: noopLogger });
+      return new GrpcConfigProxy({
+        transportClient: transport,
+        namespace: 'public',
+        logger: noopLogger,
+      });
     }
 
     it('P2-2: returns content on resultCode 200 (empty string allowed)', async () => {
       const empty = makeProxy(() => ({ resultCode: 200, content: '' }));
-      assert(await empty.getConfig('d', 'g') === '');
+      assert((await empty.getConfig('d', 'g')) === '');
       const some = makeProxy(() => ({ resultCode: 200, content: 'hello' }));
-      assert(await some.getConfig('d', 'g') === 'hello');
+      assert((await some.getConfig('d', 'g')) === 'hello');
     });
 
     it('P2-2: returns null on errorCode 300 (config not found)', async () => {
-      const proxy = makeProxy(() => ({ resultCode: 500, errorCode: 300, message: 'config data not exist' }));
+      const proxy = makeProxy(() => ({
+        resultCode: 500,
+        errorCode: 300,
+        message: 'config data not exist',
+      }));
       const ret = await proxy.getConfig('d', 'g');
       assert(ret === null);
     });
 
     it('P2-2: throws with diagnostic fields on 400 conflict', async () => {
-      const proxy = makeProxy(() => ({ resultCode: 400, errorCode: 400, message: 'config conflict' }));
+      const proxy = makeProxy(() => ({
+        resultCode: 400,
+        errorCode: 400,
+        message: 'config conflict',
+      }));
       let err: any;
-      try { await proxy.getConfig('d', 'g'); } catch (e) { err = e; }
+      try {
+        await proxy.getConfig('d', 'g');
+      } catch (e) {
+        err = e;
+      }
       assert(err);
       assert(err.resultCode === 400);
       assert(err.errorCode === 400);
@@ -1076,9 +1247,17 @@ describe('test/local_cache.test.ts', () => {
     });
 
     it('P2-2: throws with diagnostic fields on 500 internal', async () => {
-      const proxy = makeProxy(() => ({ resultCode: 500, errorCode: 500, message: 'internal server error' }));
+      const proxy = makeProxy(() => ({
+        resultCode: 500,
+        errorCode: 500,
+        message: 'internal server error',
+      }));
       let err: any;
-      try { await proxy.getConfig('d', 'g'); } catch (e) { err = e; }
+      try {
+        await proxy.getConfig('d', 'g');
+      } catch (e) {
+        err = e;
+      }
       assert(err);
       assert(err.resultCode === 500);
       assert(err.errorCode === 500);
@@ -1087,14 +1266,15 @@ describe('test/local_cache.test.ts', () => {
   });
 
   describe('get/remove interleave (shared snapshot lock)', () => {
-
     it('HTTP: in-flight get finishing after remove must not resurrect snapshot', async () => {
       const client = createClient();
       const store = memSnapshot(client);
       const encodedKey = (client as any).getSnapshotKeyEncoded('io-data-id', 'fo-group');
       const fetchGate = deferred<string>();
       mm(client.httpAgent, 'request', async (_path: string, options: any) => {
-        if (options && options.method === 'DELETE') { return 'true'; }
+        if (options && options.method === 'DELETE') {
+          return 'true';
+        }
         return await fetchGate.promise;
       });
 
@@ -1103,34 +1283,45 @@ describe('test/local_cache.test.ts', () => {
       const removeP = client.remove('io-data-id', 'fo-group');
       await flush();
       fetchGate.resolve('server-config');
-      await Promise.all([ getP, removeP ]);
+      await Promise.all([getP, removeP]);
       await flush();
       assert(store.has(encodedKey) === false);
     });
   });
 
   describe('KeyedAsyncQueue', () => {
-
     it('should run same-key tasks FIFO and serially', async () => {
       const q = new KeyedAsyncQueue();
       const order: number[] = [];
       const d1 = deferred<void>();
-      const p1 = q.run('k', async () => { order.push(1); await d1.promise; order.push(11); });
-      const p2 = q.run('k', async () => { order.push(2); });
+      const p1 = q.run('k', async () => {
+        order.push(1);
+        await d1.promise;
+        order.push(11);
+      });
+      const p2 = q.run('k', async () => {
+        order.push(2);
+      });
       // p1 尚未结算，p2 不得开始
       await flush();
-      assert.deepStrictEqual(order, [ 1 ]);
+      assert.deepStrictEqual(order, [1]);
       d1.resolve();
-      await Promise.all([ p1, p2 ]);
-      assert.deepStrictEqual(order, [ 1, 11, 2 ]);
+      await Promise.all([p1, p2]);
+      assert.deepStrictEqual(order, [1, 11, 2]);
     });
 
     it('should run different-key tasks in parallel', async () => {
       const q = new KeyedAsyncQueue();
       const order: string[] = [];
       const dA = deferred<void>();
-      const pA = q.run('a', async () => { order.push('a-start'); await dA.promise; order.push('a-end'); });
-      const pB = q.run('b', async () => { order.push('b'); });
+      const pA = q.run('a', async () => {
+        order.push('a-start');
+        await dA.promise;
+        order.push('a-end');
+      });
+      const pB = q.run('b', async () => {
+        order.push('b');
+      });
       // key b 不必等待 key a
       await pB;
       assert(order.indexOf('b') >= 0);
@@ -1143,13 +1334,23 @@ describe('test/local_cache.test.ts', () => {
     it('should not let a failed task block subsequent same-key tasks', async () => {
       const q = new KeyedAsyncQueue();
       const order: number[] = [];
-      const p1 = q.run('k', async () => { order.push(1); throw new Error('boom'); });
-      const p2 = q.run('k', async () => { order.push(2); return 'ok'; });
+      const p1 = q.run('k', async () => {
+        order.push(1);
+        throw new Error('boom');
+      });
+      const p2 = q.run('k', async () => {
+        order.push(2);
+        return 'ok';
+      });
       let err: any;
-      try { await p1; } catch (e) { err = e; }
+      try {
+        await p1;
+      } catch (e) {
+        err = e;
+      }
       assert(err && err.message === 'boom');
-      assert(await p2 === 'ok');
-      assert.deepStrictEqual(order, [ 1, 2 ]);
+      assert((await p2) === 'ok');
+      assert.deepStrictEqual(order, [1, 2]);
     });
 
     it('should clean up the map entry after a key drains', async () => {

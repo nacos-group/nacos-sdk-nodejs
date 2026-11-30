@@ -39,7 +39,7 @@ and the status values.
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Pending |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
 | LC-06 | Calls after `close()` | Requests reject and no listener is called. | U | beta | Impl 3 | Partial |
-| LC-07 | Exit after `close()` | The process exits with no open handles. | P | beta | Runtime 7 | Covered |
+| LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
 
@@ -304,7 +304,7 @@ ISO-06 depends on the pending decision in the Architecture Spec.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| HTTP-01 | Existing HTTP suite on 2.5.2 | Passes, with 2.x behavior. | I | beta | Impl 8 | Covered |
+| HTTP-01 | Existing HTTP suite on 2.5.5 | Passes, with 2.x behavior. | U, I | beta | Impl 8 | Partial |
 | HTTP-02 | Legacy config APIs on HTTP | Unchanged. | I | beta | Impl 5.3 | Partial |
 | HTTP-03 | New API on HTTP | Rejects with `NacosUnsupportedError`. | U | rc | Impl 8 | Pending |
 
@@ -316,7 +316,7 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 | --- | --- | --- | --- | --- | --- | --- |
 | MIG-01 | 2.6.x usage with only the package changed | Config and naming work on the default transport. | I | rc | Impl 9.1 | Pending |
 | MIG-02 | gRPC port not reachable | `ready()` fails as defined for each client. | I | rc | Impl 9.1 | Pending |
-| MIG-03 | `transport: 'http'` | Writes, legacy APIs, and listeners behave as in 2.6.3. | I | rc | Impl 9.1 | Covered |
+| MIG-03 | `transport: 'http'` | Writes, legacy APIs, and listeners behave as in 2.6.3. | I | rc | Impl 9.1 | Partial |
 | MIG-04 | Snapshot written by 2.6.3 | 3.0 reads it, including an empty file. | U | rc | Config 5 | Pending |
 | MIG-05 | `publishSingle`, `remove` on gRPC | `true` on success and rejection on failure, as in 2.6.3. | U | rc | Impl 9.1 | Pending |
 | MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Pending |

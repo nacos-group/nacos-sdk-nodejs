@@ -19,7 +19,8 @@ import * as crypto from 'crypto';
 import * as urllib from 'urllib';
 import { sign } from '../naming/utils';
 
-const RAM_SECURITY_CREDENTIALS_URL = 'http://100.100.100.200/latest/meta-data/ram/security-credentials/';
+const RAM_SECURITY_CREDENTIALS_URL =
+  'http://100.100.100.200/latest/meta-data/ram/security-credentials/';
 const V4_PREFIX = 'aliyun_v4';
 const V4_REQUEST = 'aliyun_v4_request';
 const V4_PRODUCT = 'mse-nacos';
@@ -97,18 +98,9 @@ function normalizeAliyunCredentials(data: any, signatureRegionId?: string): Aliy
       credentials.accessKeySecret,
       credentials.secretKey,
     ]),
-    securityToken: firstNotEmpty([
-      credentials.SecurityToken,
-      credentials.securityToken,
-    ]),
-    signatureRegionId: firstNotEmpty([
-      credentials.signatureRegionId,
-      signatureRegionId,
-    ]),
-    expiration: firstNotEmpty([
-      credentials.Expiration,
-      credentials.expiration,
-    ]),
+    securityToken: firstNotEmpty([credentials.SecurityToken, credentials.securityToken]),
+    signatureRegionId: firstNotEmpty([credentials.signatureRegionId, signatureRegionId]),
+    expiration: firstNotEmpty([credentials.Expiration, credentials.expiration]),
   };
 }
 
@@ -122,10 +114,14 @@ function getExpirationTime(credentials: AliyunCredentials): number | undefined {
 }
 
 function getRefreshBeforeExpire(options: any): number {
-  return Number(firstNotEmpty([
-    options.timeToRefreshInMillisecond,
-    options['time.to.refresh.in.millisecond'],
-  ])) || DEFAULT_REFRESH_BEFORE_EXPIRE;
+  return (
+    Number(
+      firstNotEmpty([
+        options.timeToRefreshInMillisecond,
+        options['time.to.refresh.in.millisecond'],
+      ]),
+    ) || DEFAULT_REFRESH_BEFORE_EXPIRE
+  );
 }
 
 function isCacheEnabled(options: any): boolean {
@@ -163,16 +159,18 @@ function setCachedCredentials(options: any, key: string, credentials: AliyunCred
 
 function hasDynamicCredentials(options: any): boolean {
   const hasLegacyCredentials = options.ak || options.sk;
-  return !!(options.aliyunCredentialsProvider
-    || options.alibabaCloudCredentialsProvider
-    || options.securityCredentials
-    || options['security.credentials']
-    || options.securityCredentialsUrl
-    || options['security.credentials.url']
-    || options.ramRoleName
-    || options['ram.role.name']
-    || options.alibabaCloudCredentialsUri
-    || (!hasLegacyCredentials && process.env.ALIBABA_CLOUD_CREDENTIALS_URI));
+  return !!(
+    options.aliyunCredentialsProvider ||
+    options.alibabaCloudCredentialsProvider ||
+    options.securityCredentials ||
+    options['security.credentials'] ||
+    options.securityCredentialsUrl ||
+    options['security.credentials.url'] ||
+    options.ramRoleName ||
+    options['ram.role.name'] ||
+    options.alibabaCloudCredentialsUri ||
+    (!hasLegacyCredentials && process.env.ALIBABA_CLOUD_CREDENTIALS_URI)
+  );
 }
 
 async function resolveFromProvider(provider: any, options: any): Promise<AliyunCredentials | null> {
@@ -219,7 +217,7 @@ async function resolveDynamicAliyunCredentials(options: any): Promise<AliyunCred
     options.alibabaCloudCredentialsProvider,
   ]);
   if (provider) {
-    const providerCredentials = await resolveFromProvider(provider, options) || {};
+    const providerCredentials = (await resolveFromProvider(provider, options)) || {};
     return Object.assign({}, baseCredentials, providerCredentials, {
       signatureRegionId: firstNotEmpty([
         providerCredentials.signatureRegionId,
@@ -256,10 +254,7 @@ async function resolveDynamicAliyunCredentials(options: any): Promise<AliyunCred
     });
   }
 
-  const ramRoleName = firstNotEmpty([
-    options.ramRoleName,
-    options['ram.role.name'],
-  ]);
+  const ramRoleName = firstNotEmpty([options.ramRoleName, options['ram.role.name']]);
   const securityCredentialsUrl = firstNotEmpty([
     options.securityCredentialsUrl,
     options['security.credentials.url'],
@@ -290,8 +285,7 @@ export function getNamingSignData(serviceName?: string): string {
 }
 
 function hmacSha256(data: string, key: string | Buffer): Buffer {
-  return crypto.createHmac('sha256', key)
-    .update(data).digest();
+  return crypto.createHmac('sha256', key).update(data).digest();
 }
 
 function getUtcSignDate(): string {
@@ -302,7 +296,11 @@ function getUtcSignDate(): string {
   return year + month + day;
 }
 
-export function calculateV4SigningKey(secret: string, regionId: string, signDate: string = getUtcSignDate()): string {
+export function calculateV4SigningKey(
+  secret: string,
+  regionId: string,
+  signDate: string = getUtcSignDate(),
+): string {
   const firstKey = hmacSha256(signDate, V4_PREFIX + secret);
   const regionKey = hmacSha256(regionId, firstKey);
   const productKey = hmacSha256(V4_PRODUCT, regionKey);
@@ -317,7 +315,10 @@ export function getActualAccessKeySecret(credentials: AliyunCredentials): string
   return calculateV4SigningKey(accessKeySecret, credentials.signatureRegionId);
 }
 
-export function buildNamingAuthParams(serviceName: string, credentials: AliyunCredentials): Record<string, any> | null {
+export function buildNamingAuthParams(
+  serviceName: string,
+  credentials: AliyunCredentials,
+): Record<string, any> | null {
   if (!credentials.accessKeyId && !credentials.accessKeySecret) return null;
 
   const signData = getNamingSignData(serviceName);

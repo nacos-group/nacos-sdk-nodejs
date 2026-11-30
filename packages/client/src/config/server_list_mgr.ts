@@ -15,7 +15,13 @@
  * limitations under the License.
  */
 import { Snapshot } from './snapshot';
-import { ClientOptionKeys, NacosHttpError, IConfiguration, IServerListManager, ISnapshot } from './interface';
+import {
+  ClientOptionKeys,
+  NacosHttpError,
+  IConfiguration,
+  IServerListManager,
+  ISnapshot,
+} from './interface';
 import { CURRENT_UNIT } from './const';
 import * as path from 'path';
 
@@ -30,7 +36,6 @@ interface ServerCacheData {
 }
 
 export class ServerListManager extends Base implements IServerListManager {
-
   private isSync = false;
   private isClosed = false;
   private serverListCache: Map<string, ServerCacheData> = new Map(); // unit => { hosts: [ addr1, addr2 ], index }
@@ -61,29 +66,32 @@ export class ServerListManager extends Base implements IServerListManager {
     if (this.configuration.has(ClientOptionKeys.ENDPOINT)) {
       this.configuration.modify(ClientOptionKeys.ENDPOINT, (endpoint) => {
         const temp = endpoint.split(':');
-        return temp[ 0 ] + ':' + (temp[ 1 ] || '8080');
+        return temp[0] + ':' + (temp[1] || '8080');
       });
     }
 
     if (this.configuration.has(ClientOptionKeys.SERVERADDR)) {
       this.isDirectMode = true;
       let serverAddrs = this.configuration.get(ClientOptionKeys.SERVERADDR);
-      
+
       // Support multiple formats: string | string[] | comma-separated string
       if (typeof serverAddrs === 'string') {
         if (serverAddrs.includes(',')) {
           // Comma-separated string: "addr1:port,addr2:port"
-          serverAddrs = serverAddrs.split(',').map(s => s.trim()).filter(s => s);
+          serverAddrs = serverAddrs
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s);
         } else {
           // Single string: "addr:port"
-          serverAddrs = [ serverAddrs ];
+          serverAddrs = [serverAddrs];
         }
       }
       // If already an array, use as-is
-      
+
       this.serverListCache.set(CURRENT_UNIT, {
         hosts: serverAddrs,
-        index: 0
+        index: 0,
       });
     }
   }
@@ -93,7 +101,7 @@ export class ServerListManager extends Base implements IServerListManager {
   }
 
   get snapshot(): ISnapshot {
-    if(!this.configuration.has(ClientOptionKeys.SNAPSHOT)) {
+    if (!this.configuration.has(ClientOptionKeys.SNAPSHOT)) {
       this.configuration.set(ClientOptionKeys.SNAPSHOT, new Snapshot(this.options));
     }
     return this.configuration.get(ClientOptionKeys.SNAPSHOT);
@@ -123,7 +131,7 @@ export class ServerListManager extends Base implements IServerListManager {
   }
 
   get endpointQueryParams() {
-    return this.configuration.get(ClientOptionKeys.ENDPOINT_QUERY_PARAMS)
+    return this.configuration.get(ClientOptionKeys.ENDPOINT_QUERY_PARAMS);
   }
 
   get requestTimeout(): number {
@@ -141,7 +149,9 @@ export class ServerListManager extends Base implements IServerListManager {
     const res = await this.httpclient.request(url, options);
     const { status, data } = res;
     if (status !== 200) {
-      const err: NacosHttpError = new Error(`[${this.loggerDomain}#ServerListManager] request url: ${url} failed with statusCode: ${status}`);
+      const err: NacosHttpError = new Error(
+        `[${this.loggerDomain}#ServerListManager] request url: ${url} failed with statusCode: ${status}`,
+      );
       err.name = `${this.loggerDomain}ServerResponseError`;
       err.url = url;
       err.params = options;
@@ -173,10 +183,10 @@ export class ServerListManager extends Base implements IServerListManager {
           await sleep(this.refreshInterval);
           const units = Array.from(this.serverListCache.keys());
           this.debug('syncServers for units: %j', units);
-          const results = await gather(units.map(unit => this.fetchServerList(unit)));
+          const results = await gather(units.map((unit) => this.fetchServerList(unit)));
           for (let i = 0, len = results.length; i < len; i++) {
-            if (results[ i ].isError) {
-              const err = new Error(results[ i ].error);
+            if (results[i].isError) {
+              const err = new Error(results[i].error);
               err.name = `${this.loggerDomain}UpdateServersError`;
               this.emit('error', err);
             }
@@ -204,11 +214,16 @@ export class ServerListManager extends Base implements IServerListManager {
         dataType: 'text',
       });
       data = data || '';
-      hosts = data.split('\n').map(host => host.trim()).filter(host => !!host);
+      hosts = data
+        .split('\n')
+        .map((host) => host.trim())
+        .filter((host) => !!host);
       const length = hosts.length;
       this.debug('got %d hosts, the serverlist is: %j', length, hosts);
       if (!length) {
-        const err: NacosHttpError = new Error(`[${this.loggerDomain}#ServerListManager] ${this.loggerDomain} return empty hosts`);
+        const err: NacosHttpError = new Error(
+          `[${this.loggerDomain}#ServerListManager] ${this.loggerDomain} return empty hosts`,
+        );
         err.name = `${this.loggerDomain}ServerHostEmptyError`;
         err.unit = unit;
         throw err;
@@ -257,7 +272,7 @@ export class ServerListManager extends Base implements IServerListManager {
    * @return {Array} units
    */
   async fetchUnitLists() {
-    return [ this.currentUnit ];
+    return [this.currentUnit];
   }
 
   async updateCurrentServer(unit = CURRENT_UNIT) {
@@ -271,7 +286,7 @@ export class ServerListManager extends Base implements IServerListManager {
         // 超出序号，重头开始循环
         currentHostIndex = 0;
       }
-      const currentServer = serverData.hosts[ currentHostIndex ];
+      const currentServer = serverData.hosts[currentHostIndex];
       // Write the next index back to the cache so that retries after a
       // failed request can actually rotate to the next server.
       serverData.index = (currentHostIndex + 1) % serverData.hosts.length;

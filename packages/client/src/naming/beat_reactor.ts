@@ -71,21 +71,26 @@ export class BeatReactor extends Base {
 
     this._isRunning = true;
     while (!this._isClosed) {
-      await Promise.all(Array.from(this._dom2Beat.values())
-        .map((beatInfo: BeatInfo) => this._beat(beatInfo)));
+      await Promise.all(
+        Array.from(this._dom2Beat.values()).map((beatInfo: BeatInfo) => this._beat(beatInfo)),
+      );
+      if (this._isClosed) {
+        break;
+      }
       await this._sleep(this._clientBeatInterval);
     }
     this._isRunning = false;
   }
 
   private _sleep(interval: number): Promise<void> {
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       this._sleepResolve = resolve;
       this._sleepTimer = setTimeout(() => {
         this._sleepTimer = null;
         this._sleepResolve = null;
         resolve();
       }, interval);
+      this._sleepTimer.unref();
     });
   }
 

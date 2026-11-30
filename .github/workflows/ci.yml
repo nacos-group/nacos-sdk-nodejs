@@ -8,10 +8,14 @@ on:
 
 jobs:
   lint:
-    name: Lint
+    name: Lint And Format
     runs-on: ubuntu-latest
+    env:
+      FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -21,6 +25,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
+      - run: pnpm run format
 
   test:
     name: Unit And Contract (Node ${{ matrix.node-version }})
@@ -110,19 +115,19 @@ jobs:
         run: docker logs nacos3 --tail 200
 
   integration-http:
-    name: Integration (HTTP, Nacos 2.5.2)
+    name: Integration (HTTP, Nacos 2.5.5)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Start Nacos 2.5.2
+      - name: Start Nacos 2.5.5
         run: |
           docker run -d --name nacos2 \
             -e MODE=standalone \
             -e NACOS_AUTH_ENABLE=false \
             -p 8848:8848 \
             -p 9848:9848 \
-            nacos/nacos-server:v2.5.2
-      - name: Wait for Nacos 2.5.2
+            nacos/nacos-server:v2.5.5
+      - name: Wait for Nacos 2.5.5
         run: |
           for i in $(seq 1 60); do
             if curl -sf http://127.0.0.1:8848/nacos/v1/ns/operator/metrics > /dev/null 2>&1; then

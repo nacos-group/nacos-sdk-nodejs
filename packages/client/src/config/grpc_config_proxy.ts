@@ -45,9 +45,8 @@ export class GrpcConfigProxy extends Base {
     this._listenContexts = new Map();
 
     // Register server push handler for config change notifications
-    this._transportClient.registerServerPushHandler(
-      'ConfigChangeNotifyRequest',
-      (request: any) => this._onConfigChangeNotify(request)
+    this._transportClient.registerServerPushHandler('ConfigChangeNotifyRequest', (request: any) =>
+      this._onConfigChangeNotify(request),
     );
 
     // Re-send all listen contexts on reconnect
@@ -63,7 +62,9 @@ export class GrpcConfigProxy extends Base {
     const resolvedTenant = tenant || namespace || this._namespace;
     this._logger.info(
       '[GrpcConfigProxy] ConfigChangeNotifyRequest received: dataId=%s, group=%s, tenant=%s',
-      dataId, group, resolvedTenant
+      dataId,
+      group,
+      resolvedTenant,
     );
     this.emit('configChanged', { dataId, group, tenant: resolvedTenant });
     // Return an ack response
@@ -71,18 +72,24 @@ export class GrpcConfigProxy extends Base {
   }
 
   private async _onReconnect(): Promise<void> {
-    this._logger.info('[GrpcConfigProxy] Reconnected, re-sending %d listen contexts', this._listenContexts.size);
+    this._logger.info(
+      '[GrpcConfigProxy] Reconnected, re-sending %d listen contexts',
+      this._listenContexts.size,
+    );
     if (this._listenContexts.size === 0) return;
     try {
       await this._sendBatchListen(Array.from(this._listenContexts.values()), true);
     } catch (err) {
-      this._logger.error('[GrpcConfigProxy] Failed to re-send listen contexts on reconnect: %s', err.message);
+      this._logger.error(
+        '[GrpcConfigProxy] Failed to re-send listen contexts on reconnect: %s',
+        err.message,
+      );
     }
   }
 
   private async _sendBatchListen(contexts: ListenContext[], listen: boolean): Promise<void> {
     if (contexts.length === 0) return;
-    const configListenContexts = contexts.map(ctx => ({
+    const configListenContexts = contexts.map((ctx) => ({
       dataId: ctx.dataId,
       group: ctx.group,
       tenant: ctx.tenant,
@@ -105,7 +112,12 @@ export class GrpcConfigProxy extends Base {
    */
   async getConfig(dataId: string, group: string, tenant?: string): Promise<string | null> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
-    this._logger.info('[GrpcConfigProxy] getConfig dataId=%s group=%s tenant=%s', dataId, group, resolvedTenant);
+    this._logger.info(
+      '[GrpcConfigProxy] getConfig dataId=%s group=%s tenant=%s',
+      dataId,
+      group,
+      resolvedTenant,
+    );
     const request = {
       dataId,
       group,
@@ -127,7 +139,7 @@ export class GrpcConfigProxy extends Base {
     const serverMessage = response && response.message ? response.message : 'unknown error';
     const err: any = new Error(
       `[GrpcConfigProxy] getConfig failed for dataId=${dataId}, group=${group}, tenant=${resolvedTenant}: ` +
-      `resultCode=${resultCode}, errorCode=${errorCode}, message=${serverMessage}`
+        `resultCode=${resultCode}, errorCode=${errorCode}, message=${serverMessage}`,
     );
     err.resultCode = resultCode;
     err.errorCode = errorCode;
@@ -138,9 +150,21 @@ export class GrpcConfigProxy extends Base {
   /**
    * Publish config via gRPC ConfigPublishRequest.
    */
-  async publishSingle(dataId: string, group: string, tenant: string | undefined, content: string, type?: string, casMd5?: string): Promise<boolean> {
+  async publishSingle(
+    dataId: string,
+    group: string,
+    tenant: string | undefined,
+    content: string,
+    type?: string,
+    casMd5?: string,
+  ): Promise<boolean> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
-    this._logger.info('[GrpcConfigProxy] publishSingle dataId=%s group=%s tenant=%s', dataId, group, resolvedTenant);
+    this._logger.info(
+      '[GrpcConfigProxy] publishSingle dataId=%s group=%s tenant=%s',
+      dataId,
+      group,
+      resolvedTenant,
+    );
     const request: any = {
       dataId,
       group,
@@ -162,7 +186,12 @@ export class GrpcConfigProxy extends Base {
    */
   async remove(dataId: string, group: string, tenant?: string): Promise<boolean> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
-    this._logger.info('[GrpcConfigProxy] remove dataId=%s group=%s tenant=%s', dataId, group, resolvedTenant);
+    this._logger.info(
+      '[GrpcConfigProxy] remove dataId=%s group=%s tenant=%s',
+      dataId,
+      group,
+      resolvedTenant,
+    );
     const request = {
       dataId,
       group,
@@ -181,7 +210,7 @@ export class GrpcConfigProxy extends Base {
     const ctx: ListenContext = { dataId, group, tenant: resolvedTenant, md5 };
     this._listenContexts.set(key, ctx);
     try {
-      await this._sendBatchListen([ ctx ], true);
+      await this._sendBatchListen([ctx], true);
     } catch (err) {
       this._logger.error('[GrpcConfigProxy] addListener failed: %s', err.message);
       throw err;
@@ -198,7 +227,7 @@ export class GrpcConfigProxy extends Base {
     if (!ctx) return;
     this._listenContexts.delete(key);
     try {
-      await this._sendBatchListen([ ctx ], false);
+      await this._sendBatchListen([ctx], false);
     } catch (err) {
       this._logger.error('[GrpcConfigProxy] removeListener failed: %s', err.message);
       // Don't re-throw: already removed from local map

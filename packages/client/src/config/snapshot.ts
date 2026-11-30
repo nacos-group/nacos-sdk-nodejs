@@ -25,7 +25,6 @@ const debug = require('debug')('diamond-client:snapshot');
 const fs = require('mz/fs');
 
 export class Snapshot extends Base implements ISnapshot {
-
   private uuid = Math.random();
   // 快照写序号：与 pid/随机数共同构成唯一临时文件名，避免同进程并发写撞文件
   private writeSeq = 0;

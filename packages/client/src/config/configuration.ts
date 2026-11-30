@@ -17,7 +17,6 @@
 import { ClientOptionKeys, IConfiguration } from './interface';
 
 export class Configuration implements IConfiguration {
-
   private innerConfig;
 
   constructor(initConfig) {
@@ -50,5 +49,4 @@ export class Configuration implements IConfiguration {
     this.innerConfig[configKey] = changeHandler.call(this, this.innerConfig[configKey]);
     return this;
   }
-
 }

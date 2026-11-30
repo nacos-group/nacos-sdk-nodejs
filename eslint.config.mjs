@@ -3,12 +3,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: [
-      '**/dist/**',
-      '**/node_modules/**',
-      '**/coverage/**',
-      'packages/**/proto/**',
-    ],
+    ignores: ['**/dist/**', '**/node_modules/**', '**/coverage/**', 'packages/**/proto/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -47,5 +42,5 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-require-imports': 'off',
     },
-  }
+  },
 );

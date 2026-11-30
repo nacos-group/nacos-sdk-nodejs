@@ -79,7 +79,12 @@ export class PushReceiver extends Base {
     try {
       const jsonStr = tryDecompress(msg).toString();
       const pushPacket = JSON.parse(jsonStr);
-      this.logger.info('[PushReceiver] received push data: %s from %s:%s', jsonStr, rinfo.address, rinfo.port);
+      this.logger.info(
+        '[PushReceiver] received push data: %s from %s:%s',
+        jsonStr,
+        rinfo.address,
+        rinfo.port,
+      );
       let ack: string;
       if (pushPacket.type === 'dom') {
         this._hostReactor.processServiceJSON(pushPacket.data);

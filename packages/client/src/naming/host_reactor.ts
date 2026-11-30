@@ -62,7 +62,10 @@ export class HostReactor extends Base {
     this._updatingSet = new Set();
     this._futureMap = new Map();
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
-    this._pushReceiver = options.transport === 'grpc' || options.pushReceiver === false ? null : new PushReceiver(this);
+    this._pushReceiver =
+      options.transport === 'grpc' || options.pushReceiver === false
+        ? null
+        : new PushReceiver(this);
   }
 
   get logger(): any {
@@ -100,7 +103,11 @@ export class HostReactor extends Base {
     serviceInfo.jsonFromServer = json;
     if (oldService) {
       if (oldService.lastRefTime > serviceInfo.lastRefTime) {
-        this.logger.warn('[HostReactor] out of date data received, old-t: %s, new-t: ', oldService.lastRefTime, serviceInfo.lastRefTime);
+        this.logger.warn(
+          '[HostReactor] out of date data received, old-t: %s, new-t: ',
+          oldService.lastRefTime,
+          serviceInfo.lastRefTime,
+        );
       }
 
       this._serviceInfoMap.set(serviceInfo.getKey(), serviceInfo);
@@ -141,13 +148,28 @@ export class HostReactor extends Base {
       }
 
       if (newHosts.length) {
-        this.logger.info('[HostReactor] new ips(%d) service: %s -> %j', newHosts.length, serviceInfo.name, newHosts);
+        this.logger.info(
+          '[HostReactor] new ips(%d) service: %s -> %j',
+          newHosts.length,
+          serviceInfo.name,
+          newHosts,
+        );
       }
       if (remvHosts.length) {
-        this.logger.info('[HostReactor] removed ips(%d) service: %s -> %j', remvHosts.length, serviceInfo.name, remvHosts);
+        this.logger.info(
+          '[HostReactor] removed ips(%d) service: %s -> %j',
+          remvHosts.length,
+          serviceInfo.name,
+          remvHosts,
+        );
       }
       if (modHosts.length) {
-        this.logger.info('[HostReactor] modified ips(%d) service: %s -> %j', modHosts.length, serviceInfo.name, modHosts);
+        this.logger.info(
+          '[HostReactor] modified ips(%d) service: %s -> %j',
+          modHosts.length,
+          serviceInfo.name,
+          modHosts,
+        );
       }
 
       if (newHosts.length || remvHosts.length || modHosts.length) {
@@ -179,18 +201,26 @@ export class HostReactor extends Base {
     return ServiceInfo.getKey(serviceName, clusters);
   }
 
-  subscribe(param: { serviceName: string; clusters?: string }, listener: (hosts: Host[]) => void): void {
+  subscribe(
+    param: { serviceName: string; clusters?: string },
+    listener: (hosts: Host[]) => void,
+  ): void {
     const key = this._getKey(param);
     const serviceInfo = this._serviceInfoMap.get(key);
     if (serviceInfo) {
-      setImmediate(() => { listener(serviceInfo.hosts); });
+      setImmediate(() => {
+        listener(serviceInfo.hosts);
+      });
     } else {
       this.getServiceInfo(param.serviceName, param.clusters || this._defaultClusters());
     }
     this.on(key + '_changed', listener);
   }
 
-  unSubscribe(param: { serviceName: string; clusters?: string }, listener?: (hosts: Host[]) => void): void {
+  unSubscribe(
+    param: { serviceName: string; clusters?: string },
+    listener?: (hosts: Host[]) => void,
+  ): void {
     const key = this._getKey(param);
     if (listener) {
       this.removeListener(key + '_changed', listener);
@@ -199,7 +229,10 @@ export class HostReactor extends Base {
     }
   }
 
-  async getServiceInfoDirectlyFromServer(serviceName: string, clusters: string = this._defaultClusters()): Promise<ServiceInfo | null> {
+  async getServiceInfoDirectlyFromServer(
+    serviceName: string,
+    clusters: string = this._defaultClusters(),
+  ): Promise<ServiceInfo | null> {
     const result = await this.serverProxy.queryList(serviceName, clusters, 0, false);
     if (result) {
       return this.processServiceJSON(result) || null;
@@ -207,7 +240,10 @@ export class HostReactor extends Base {
     return null;
   }
 
-  async getServiceInfo(serviceName: string, clusters: string = this._defaultClusters()): Promise<ServiceInfo | undefined> {
+  async getServiceInfo(
+    serviceName: string,
+    clusters: string = this._defaultClusters(),
+  ): Promise<ServiceInfo | undefined> {
     const key = ServiceInfo.getKey(serviceName, clusters);
     // TODO: failover
 
@@ -237,9 +273,15 @@ export class HostReactor extends Base {
       if (result) {
         this.processServiceJSON(result);
       }
-      this.logger.debug('[HostReactor] updateServiceNow() serviceName: %s, clusters: %s, result: %s', serviceName, clusters, result);
+      this.logger.debug(
+        '[HostReactor] updateServiceNow() serviceName: %s, clusters: %s, result: %s',
+        serviceName,
+        clusters,
+        result,
+      );
     } catch (err) {
-      (err as any).message = 'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
+      (err as any).message =
+        'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
       if ((err as any).status === 404) {
         this.logger.warn((err as any).message);
       } else {
@@ -253,7 +295,8 @@ export class HostReactor extends Base {
       const udpPort = this._pushReceiver ? this._pushReceiver.udpPort : 0;
       await this.serverProxy.queryList(serviceName, clusters, udpPort, false);
     } catch (err) {
-      (err as any).message = 'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
+      (err as any).message =
+        'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
       this.emit('error', err);
     }
   }
@@ -265,10 +308,9 @@ export class HostReactor extends Base {
     }
     // first update delayed by 1s
     const timer = setTimeout(() => {
-      this._doUpdate(serviceName, clusters)
-        .catch((err: any) => {
-          this.emit('error', err);
-        });
+      this._doUpdate(serviceName, clusters).catch((err: any) => {
+        this.emit('error', err);
+      });
     }, 1000);
     const task: FutureTask = {
       timer,
@@ -286,8 +328,13 @@ export class HostReactor extends Base {
     if (!serviceInfo || serviceInfo.lastRefTime <= task.lastRefTime) {
       await this.updateServiceNow(serviceName, clusters);
     } else {
-      this.logger.debug('[HostReactor] refreshOnly, serviceInfo.lastRefTime: %s, task.lastRefTime: %s, serviceName: %s, clusters: %s',
-        serviceInfo.lastRefTime, task.lastRefTime, serviceName, clusters);
+      this.logger.debug(
+        '[HostReactor] refreshOnly, serviceInfo.lastRefTime: %s, task.lastRefTime: %s, serviceName: %s, clusters: %s',
+        serviceInfo.lastRefTime,
+        task.lastRefTime,
+        serviceName,
+        clusters,
+      );
       // if serviceName already updated by push, we should not override it
       // since the push data may be different from pull through force push
       await this.refreshOnly(serviceName, clusters);
@@ -301,10 +348,9 @@ export class HostReactor extends Base {
         task.lastRefTime = currentServiceInfo.lastRefTime;
       }
       const timer = setTimeout(() => {
-        this._doUpdate(serviceName, clusters)
-          .catch((err: any) => {
-            this.emit('error', err);
-          });
+        this._doUpdate(serviceName, clusters).catch((err: any) => {
+          this.emit('error', err);
+        });
       }, delay);
       task.timer = timer;
       this._futureMap.set(key, task);

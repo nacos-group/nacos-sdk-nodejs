@@ -119,16 +119,26 @@ These scenarios have no single public method. They cover behavior that every cal
 
 Every file below runs in CI; the CI workflow maps each layer to a job. Files that cannot run
 were removed with the reason stated here. Scenario IDs appear in test titles once a file
-actually covers them.
+actually covers them. These are migration regression tests, not proof that every 3.x
+scenario is complete. LC-07 remains `Partial`: heartbeat cleanup and controlled packed
+consumers do not cover all real gRPC/config shutdown paths. HTTP-01 remains `Partial`
+while legacy suites use internal clients or skip cases. MIG-03 remains `Partial` until
+compatibility is verified against the released `v2.6.3` baseline.
 
 | File | Gate | Scenarios it helps | Notes |
 | --- | --- | --- | --- |
 | `test/contract/payload_codec.test.ts` | `test:contract` | WIRE-01 | Moved from `nacos-common`. Fixed vectors only; Java vectors still pending. |
 | `test/unit/config/local_cache.test.ts` | `test:unit` | CFG-04 to CFG-08, CFG-11, CFG-13, CFG-15, CFG-16, CFG-23, CFG-30, CFG-32, CFG-50, CFG-53, LC-06, ERR-08 | Base for the pipeline tests. The blank-content case now asserts deletion, matching #154. |
+| `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, HTTP-02 | Public Config wrapper over a controlled worker: construction, readiness, request arguments/results/errors, parameter checks, subscriptions, and close. Does not establish Config pipeline or auth parity. |
+| `test/unit/config/client_worker_http_errors.test.ts` | `test:unit` | HTTP-02 | Restores legacy HTTP remove/query errors, empty server list, polling error events, sync timeout diagnostics, and custom decoding without an external ACM endpoint. |
 | `test/unit/config/publish_config_cas.test.ts` | `test:unit` | ERR-03 | Server-free; now runs on every PR. |
 | `test/unit/config/snapshot.test.ts` | `test:unit` | CFG-05 | Now runs on every PR. The empty-save case follows #154: saving empty content removes the snapshot. |
 | `test/unit/config/utils.test.ts` | `test:unit` | - | Unchanged behavior. |
 | `test/unit/naming/client_grpc_controlled.test.ts` | `test:unit` | NAM-01, NAM-02, NAM-42, NAM-45, NAM-66 | Public client over a controlled in-process gRPC transport: default parameters, cold and warm subscriptions, clusters, push, group identity. |
+| `test/unit/naming/beat_reactor.test.ts` | `test:unit` | LC-07 | Controlled heartbeat promise and fake clock cover both heartbeat/close completion orders, timer cancellation, wakeup, and final state. |
+| `test/unit/naming/host_reactor_http.test.ts` | `test:unit` | HTTP-01 | Restores null-host cache protection, same-address property changes, concurrent cold-cache requests, and refresh query errors. Does not establish gRPC subscription/redo parity. |
+| `test/unit/package/format.test.ts` | `test:unit` | PKG-04 | Executes the actual incremental format CLI with formatted/unformatted new-file probes and a staged/unstaged cancellation fixture; unrelated legacy files remain outside its changed-file set. |
+| `test/unit/package/release_policy.test.ts` | `test:unit` | PKG-04, PKG-07 | Offline release policy: public access, version/tag/channel consistency, beta on next without bridges, and matching rc/stable bridge versions. No registry writes. |
 | `test/unit/naming/grpc_default_parameters.test.ts` | `test:unit` | NAM-01, NAM-02 | Grouped-name normalization without a server. |
 | `test/unit/naming/instance.test.ts` | `test:unit` | - | Model behavior. |
 | `test/unit/naming/select_one_healthy_instance.test.ts` | `test:unit` | NAM-03 | Now runs on every PR and closes every client it creates. |
@@ -137,18 +147,19 @@ actually covers them.
 | `test/integration/grpc/grpc_config_proxy.test.ts` | `test:integration:grpc` | LC-02, CFG-01, CFG-02, CFG-11, AUTH-01 | Internal-transport regression against a real 3.x server. Remove once the public config client covers the same paths. |
 | `test/integration/grpc/grpc_proxy.test.ts` | `test:integration:grpc` | LC-02 | Internal-transport regression against a real 3.x server. Remove once the public naming client covers the same paths. |
 | `test/integration/grpc/naming_client_grpc.test.ts` | `test:integration:grpc` | NAM-01, NAM-02, NAM-03 | Public naming client against a real 3.x server. Reads `NACOS_HOST`/`NACOS_PORT` and credentials from the environment. |
-| `test/integration/http/client_worker.test.ts` | `test:integration:http` | HTTP-02 | Runs against Nacos 2.5.2, which still serves the v1 HTTP API. |
+| `test/integration/http/client_worker.test.ts` | `test:integration:http` | HTTP-02 | Runs against Nacos 2.5.5, which still serves the v1 HTTP API. |
 | `test/integration/http/config_client.test.ts` | `test:integration:http` | HTTP-01, HTTP-02 | 2.6.x config behavior over HTTP, including removal reaching the listener as `null`. |
-| `test/integration/http/naming_client.test.ts` | `test:integration:http` | HTTP-01 | 2.6.x naming behavior over HTTP. The 2.x cache keeps the last non-empty host list, so deregistration to zero is asserted through the client's own server query. |
+| `test/integration/http/naming_client.test.ts` | `test:integration:http` | HTTP-01 | Public HTTP naming: cold subscription verifies later nonempty 2-to-1 callback payloads and instance identities independently of query results. Last-instance removal is verified through the server because the legacy cache retains its last non-empty view. |
+| `test/integration/http/public_config_client.test.ts` | `test:integration:http` | HTTP-01, HTTP-02 | Actual public wrapper with an in-process cluster adapter and real HTTP worker: publish/query, CAS, change callbacks, removal and close against Nacos 2.5.5. Does not prove default-cluster isolation or gRPC lifecycle parity. |
 | `test/integration/http/proxy.test.ts` | `test:integration:http` | HTTP-01 | HTTP naming proxy. |
-| `test/integration/http/publish_config_cas.integration.test.ts` | `test:integration:http` | ERR-03 | Runs against Nacos 2.5.2. |
+| `test/integration/http/publish_config_cas.integration.test.ts` | `test:integration:http` | ERR-03 | Runs against Nacos 2.5.5. |
 | `test/integration/http/push_receiver.test.ts` | `test:integration:http` | HTTP-01 | HTTP push receiver. |
 | `test/integration/http/server_list_mgr.test.ts` | `test:integration:http` | HTTP-02 | Endpoint-based server list refresh. The address server is a local stub, so the file has no external dependency. |
-| `test/package/verify.js` | `test:package` | PKG-01 to PKG-07 | Packs the four packages, installs the tarballs into a clean project, checks entry points, types, exports, bridges, the codec, and `engines`. |
+| `test/package/verify.js` | `test:package` | PKG-01 to PKG-07 | Clean installation of four actual tarballs; CJS and ESM through all six entries; strict realistic consumer types with `skipLibCheck=false` under node/node16 resolution; bridge/model identity, actual public Config delegation and bounded natural exit over controlled workers; blocked internal paths and missing codec. `PKG_OLD_NODE=1` verifies client-specific rejection on Node 16.20.2 with compatible npm 8.19.4. Does not complete real gRPC LC-07. |
 
 Removed:
 
 | File | Reason |
 | --- | --- |
-| `packages/nacos-config/test/index.test.ts` | Required `co` (not a dependency) and targeted the external `acm.aliyun.com` endpoint, so it could never run in CI. Public publish/get/subscribe behavior is covered by `test/integration/http/config_client.test.ts` and the gRPC config suites. |
-| `packages/nacos-naming/test/naming/host_reactor.test.ts` | Coupled to `HostReactor` and `NamingProxy` internals. The same cache, subscribe, and push behavior is covered through the public client in `test/unit/naming/client_grpc_controlled.test.ts` and `test/integration/grpc/naming_client_grpc.test.ts`. |
+| `packages/nacos-config/test/index.test.ts` | The external ACM fixture depended on unavailable credentials and was removed. Valid public-wrapper behavior is now exercised by `test/unit/config/public_client.test.ts` and the installed-tarball consumer in `test/package/verify.js`; internal DataClient/proxy tests alone are not a replacement. |
+| `packages/nacos-naming/test/naming/host_reactor.test.ts` | Replaced by server-free `test/unit/naming/host_reactor_http.test.ts` for its valid internal cache/concurrency/error assertions, plus existing public-client tests. Its empty-host cache-replacement expectation was not retained because the legacy HTTP client preserves the last non-empty list. |

@@ -10,9 +10,9 @@
   "scripts": {
     "build": "pnpm -r run build",
     "clean": "pnpm -r run clean",
-    "lint": "eslint packages test",
-    "format": "prettier --check .",
-    "format:fix": "prettier --write .",
+    "lint": "eslint packages test scripts/*.js",
+    "format": "node scripts/format.js",
+    "format:fix": "node scripts/format.js --write",
     "test": "mocha \"test/unit/**/*.test.ts\" \"test/contract/**/*.test.ts\"",
     "test:unit": "mocha \"test/unit/**/*.test.ts\"",
     "test:contract": "mocha \"test/contract/**/*.test.ts\"",
@@ -20,7 +20,7 @@
     "test:integration:http": "mocha \"test/integration/http/**/*.test.ts\"",
     "test:package": "node test/package/verify.js",
     "cov": "c8 mocha \"test/unit/**/*.test.ts\" \"test/contract/**/*.test.ts\"",
-    "ci": "pnpm run lint && pnpm run test:unit && pnpm run test:contract"
+    "ci": "pnpm run lint && pnpm run format && pnpm run test:unit && pnpm run test:contract"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

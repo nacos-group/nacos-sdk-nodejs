@@ -29,18 +29,18 @@ describe('test/naming/grpc_proxy.test.ts', () => {
   let transportClient: GrpcTransportClient;
   let proxy: GrpcNamingProxy;
 
-  before(async function() {
+  before(async function () {
     this.timeout(10000);
     connection = new GrpcConnection({
       serverList: ['127.0.0.1:8848'],
-      namespace: 'public',  // Nacos 3.x default namespace ID
+      namespace: 'public', // Nacos 3.x default namespace ID
       username: 'nacos',
       password: 'nacos',
       logger,
       labels: { source: 'sdk', module: 'naming' },
     });
     connection.on('disconnected', (err: any) => {
-      logger.warn('[TEST] connection disconnected event:', err && err.message || '');
+      logger.warn('[TEST] connection disconnected event:', (err && err.message) || '');
     });
     connection.on('reconnecting', (backoff: number) => {
       logger.warn('[TEST] connection reconnecting, backoff=%d', backoff);
@@ -51,13 +51,13 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     transportClient = new GrpcTransportClient(connection);
     proxy = new GrpcNamingProxy({
       transportClient,
-      namespace: 'public',  // Nacos 3.x default namespace ID
+      namespace: 'public', // Nacos 3.x default namespace ID
       logger,
     });
     await proxy.ready();
   });
 
-  after(async function() {
+  after(async function () {
     if (proxy) {
       await proxy.close();
     }
@@ -66,7 +66,7 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     }
   });
 
-  it('should register and query instance via gRPC', async function() {
+  it('should register and query instance via gRPC', async function () {
     this.timeout(15000);
 
     const instance = new Instance({
@@ -90,36 +90,50 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     console.log('[TEST] queryList response:', jsonStr.substring(0, 500));
     const serviceInfo = JSON.parse(jsonStr);
     assert(serviceInfo, 'queryList should return service info');
-    const hosts = serviceInfo.hosts || (serviceInfo.serviceInfo && serviceInfo.serviceInfo.hosts) || [];
+    const hosts =
+      serviceInfo.hosts || (serviceInfo.serviceInfo && serviceInfo.serviceInfo.hosts) || [];
     const found = hosts.some((h: any) => h.ip === '10.10.10.10' && h.port === 9090);
-    assert(found, `Instance 10.10.10.10:9090 should appear in hosts, got: ${JSON.stringify(hosts)}`);
+    assert(
+      found,
+      `Instance 10.10.10.10:9090 should appear in hosts, got: ${JSON.stringify(hosts)}`,
+    );
 
     // Deregister instance
     const deregisterResult = await proxy.deregisterService(serviceName, instance);
-    assert(deregisterResult === 'ok', `deregisterService should return ok, got: ${deregisterResult}`);
+    assert(
+      deregisterResult === 'ok',
+      `deregisterService should return ok, got: ${deregisterResult}`,
+    );
 
     await sleep(1000);
 
     // Query list and verify instance is gone
     const jsonStr2 = await proxy.queryList(serviceName, '', 0, false);
     const serviceInfo2 = JSON.parse(jsonStr2);
-    const hosts2 = serviceInfo2.hosts || serviceInfo2.serviceInfo && serviceInfo2.serviceInfo.hosts || [];
+    const hosts2 =
+      serviceInfo2.hosts || (serviceInfo2.serviceInfo && serviceInfo2.serviceInfo.hosts) || [];
     const stillThere = hosts2.some((h: any) => h.ip === '10.10.10.10' && h.port === 9090);
-    assert(!stillThere, `Instance 10.10.10.10:9090 should be removed from hosts, got: ${JSON.stringify(hosts2)}`);
+    assert(
+      !stillThere,
+      `Instance 10.10.10.10:9090 should be removed from hosts, got: ${JSON.stringify(hosts2)}`,
+    );
   });
 
-  it('should report server healthy', async function() {
+  it('should report server healthy', async function () {
     const healthy = await proxy.serverHealthy();
     assert(healthy === true, 'serverHealthy should return true');
   });
 
-  it('should get service list', async function() {
+  it('should get service list', async function () {
     const result = await proxy.getServiceList(0, 10, 'DEFAULT_GROUP');
-    assert(typeof result.count === 'number', `count should be a number, got: ${typeof result.count}`);
+    assert(
+      typeof result.count === 'number',
+      `count should be a number, got: ${typeof result.count}`,
+    );
     assert(Array.isArray(result.data), `data should be an array, got: ${typeof result.data}`);
   });
 
-  it('should subscribe and receive push via gRPC', async function() {
+  it('should subscribe and receive push via gRPC', async function () {
     this.timeout(30000);
     const subServiceName = 'nodejs.grpc.subscribe.test.' + process.versions.node;
     const instance = new Instance({ ip: '20.20.20.20', port: 7070 });
@@ -145,8 +159,13 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     console.log('[TEST] pushes received:', pushes.length);
     if (pushes.length > 0) {
       const pushed = JSON.parse(pushes[pushes.length - 1]);
-      const found = (pushed.hosts || []).some((h: any) => h.ip === '20.20.20.20' && h.port === 7070);
-      assert(found, `Push should contain 20.20.20.20:7070, got hosts: ${JSON.stringify(pushed.hosts)}`);
+      const found = (pushed.hosts || []).some(
+        (h: any) => h.ip === '20.20.20.20' && h.port === 7070,
+      );
+      assert(
+        found,
+        `Push should contain 20.20.20.20:7070, got hosts: ${JSON.stringify(pushed.hosts)}`,
+      );
     }
 
     // Cleanup

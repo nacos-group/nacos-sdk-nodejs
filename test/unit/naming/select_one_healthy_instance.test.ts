@@ -37,11 +37,11 @@ describe('test/naming/select_one_healthy_instance.test.ts', () => {
 
     it('should return the only host for a single-element list', () => {
       const onlyHost = host('1.1.1.1', 1);
-      assert.strictEqual(chooseHostByWeight([ onlyHost ]), onlyHost);
+      assert.strictEqual(chooseHostByWeight([onlyHost]), onlyHost);
     });
 
     it('should distribute selections proportionally to weights', () => {
-      const hosts = [ host('1.1.1.1', 1), host('2.2.2.2', 3) ];
+      const hosts = [host('1.1.1.1', 1), host('2.2.2.2', 3)];
       const counts: Record<string, number> = {};
       for (let i = 0; i < 4000; i++) {
         const picked = chooseHostByWeight(hosts) as Host;
@@ -60,7 +60,9 @@ describe('test/naming/select_one_healthy_instance.test.ts', () => {
         serverList: '127.0.0.1:8848',
         transport: 'http',
       });
-      client.on('error', () => { /* ignore background errors in unit test */ });
+      client.on('error', () => {
+        /* ignore background errors in unit test */
+      });
       try {
         mm(client as any, '_hostReactor', {
           getServiceInfo: async () => ({
@@ -87,7 +89,9 @@ describe('test/naming/select_one_healthy_instance.test.ts', () => {
         serverList: '127.0.0.1:8848',
         transport: 'http',
       });
-      client.on('error', () => { /* ignore background errors in unit test */ });
+      client.on('error', () => {
+        /* ignore background errors in unit test */
+      });
       try {
         mm(client as any, '_hostReactor', {
           getServiceInfo: async () => ({ hosts: [] }),

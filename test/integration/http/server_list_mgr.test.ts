@@ -40,7 +40,7 @@ describe('test/server_list_mgr.test.ts', () => {
         res.setHeader('content-type', 'text/plain');
         res.end('10.0.0.1\n10.0.0.2\n10.0.0.3\n');
       });
-      await new Promise<void>(resolve => addressServer.listen(0, '127.0.0.1', () => resolve()));
+      await new Promise<void>((resolve) => addressServer.listen(0, '127.0.0.1', () => resolve()));
       const { port } = addressServer.address() as any;
 
       const configuration = createDefaultConfiguration({
@@ -59,13 +59,12 @@ describe('test/server_list_mgr.test.ts', () => {
 
     after(async () => {
       serverManager.close();
-      await new Promise<void>(resolve => addressServer.close(() => resolve()));
+      await new Promise<void>((resolve) => addressServer.close(() => resolve()));
       await rimraf(cacheDir);
       await sleep(4000);
     });
 
-
-    it('should ready', done => {
+    it('should ready', (done) => {
       done = pedding(3, done);
       serverManager.ready(done);
       serverManager.ready(done);
@@ -97,8 +96,7 @@ describe('test/server_list_mgr.test.ts', () => {
         for (let i = 0; i < total - 1; i++) {
           await serverManager.updateCurrentServer();
           host = await serverManager.getCurrentServerAddr();
-          assert(!seen.has(host),
-            `rotation revisited ${host} before covering all hosts`);
+          assert(!seen.has(host), `rotation revisited ${host} before covering all hosts`);
           seen.add(host);
         }
         // After visiting every host exactly once, one more rotation must
@@ -160,7 +158,9 @@ describe('test/server_list_mgr.test.ts', () => {
       it('should save diamond server list ok', async () => {
         const host = await serverManager.getCurrentServerAddr();
         assert(host && /^\d+\.\d+\.\d+\.\d+$/.test(host));
-        const isExist = await fs.exists(path.join(cacheDir, 'snapshot', 'server_list', 'CURRENT_UNIT'));
+        const isExist = await fs.exists(
+          path.join(cacheDir, 'snapshot', 'server_list', 'CURRENT_UNIT'),
+        );
         assert(isExist);
       });
 
@@ -251,7 +251,7 @@ describe('test/server_list_mgr.test.ts', () => {
     before(async () => {
       const configuration = createDefaultConfiguration({
         httpclient,
-        serverAddr: [ '127.0.0.1:8848', '127.0.0.2:8848', '127.0.0.3:8848' ],
+        serverAddr: ['127.0.0.1:8848', '127.0.0.2:8848', '127.0.0.3:8848'],
         cacheDir,
       });
       serverManager = new ServerListManager({ configuration });
@@ -267,9 +267,9 @@ describe('test/server_list_mgr.test.ts', () => {
     it('should support serverAddr as array', async () => {
       const addr = await serverManager.getServerInCache();
       assert(addr.hosts.length === 3);
-      assert(addr.hosts[ 0 ] === '127.0.0.1:8848');
-      assert(addr.hosts[ 1 ] === '127.0.0.2:8848');
-      assert(addr.hosts[ 2 ] === '127.0.0.3:8848');
+      assert(addr.hosts[0] === '127.0.0.1:8848');
+      assert(addr.hosts[1] === '127.0.0.2:8848');
+      assert(addr.hosts[2] === '127.0.0.3:8848');
       assert(addr.index === 0);
     });
 
@@ -283,11 +283,11 @@ describe('test/server_list_mgr.test.ts', () => {
         servers.push(await serverManager.getCurrentServerAddr());
       }
       // Should cycle through all 3 servers
-      assert(servers[ 0 ] === '127.0.0.1:8848');
-      assert(servers[ 1 ] === '127.0.0.2:8848');
-      assert(servers[ 2 ] === '127.0.0.3:8848');
-      assert(servers[ 3 ] === '127.0.0.1:8848'); // cycle restart
-      assert(servers[ 4 ] === '127.0.0.2:8848');
+      assert(servers[0] === '127.0.0.1:8848');
+      assert(servers[1] === '127.0.0.2:8848');
+      assert(servers[2] === '127.0.0.3:8848');
+      assert(servers[3] === '127.0.0.1:8848'); // cycle restart
+      assert(servers[4] === '127.0.0.2:8848');
     });
   });
 
@@ -313,9 +313,9 @@ describe('test/server_list_mgr.test.ts', () => {
     it('should support serverAddr as comma-separated string', async () => {
       const addr = await serverManager.getServerInCache();
       assert(addr.hosts.length === 3);
-      assert(addr.hosts[ 0 ] === '127.0.0.1:8848');
-      assert(addr.hosts[ 1 ] === '127.0.0.2:8848');
-      assert(addr.hosts[ 2 ] === '127.0.0.3:8848');
+      assert(addr.hosts[0] === '127.0.0.1:8848');
+      assert(addr.hosts[1] === '127.0.0.2:8848');
+      assert(addr.hosts[2] === '127.0.0.3:8848');
       assert(addr.index === 0);
     });
 
@@ -328,10 +328,10 @@ describe('test/server_list_mgr.test.ts', () => {
         await serverManager.updateCurrentServer();
         servers.push(await serverManager.getCurrentServerAddr());
       }
-      assert(servers[ 0 ] === '127.0.0.1:8848');
-      assert(servers[ 1 ] === '127.0.0.2:8848');
-      assert(servers[ 2 ] === '127.0.0.3:8848');
-      assert(servers[ 3 ] === '127.0.0.1:8848'); // cycle restart
+      assert(servers[0] === '127.0.0.1:8848');
+      assert(servers[1] === '127.0.0.2:8848');
+      assert(servers[2] === '127.0.0.3:8848');
+      assert(servers[3] === '127.0.0.1:8848'); // cycle restart
     });
   });
 });

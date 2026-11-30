@@ -147,7 +147,12 @@ export interface ServiceInfoData {
 export interface NamingTransport {
   registerService(serviceName: string, groupName: string, instance: any): Promise<string>;
   deregisterService(serviceName: string, instance: any): Promise<string>;
-  queryList(serviceName: string, clusters: string, udpPort: number, healthyOnly: boolean): Promise<string>;
+  queryList(
+    serviceName: string,
+    clusters: string,
+    udpPort: number,
+    healthyOnly: boolean,
+  ): Promise<string>;
   sendBeat(beatInfo: BeatInfo): Promise<number>;
   serverHealthy(): Promise<boolean>;
   getServiceList(pageNo: number, pageSize: number, groupName?: string): Promise<ServiceListResult>;

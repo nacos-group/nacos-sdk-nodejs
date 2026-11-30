@@ -24,12 +24,12 @@ const localIp = require('address').ip();
 const sleep = require('mz-modules/sleep');
 
 import { parseServerAddress } from '../address';
-import { resolveAliyunCredentialsAsync, buildNamingAuthParams, getNamingSignData } from '../auth/naming_auth';
 import {
-  BeatInfo,
-  ServiceListResult,
-  NacosNamingClientOptions,
-} from './interface';
+  resolveAliyunCredentialsAsync,
+  buildNamingAuthParams,
+  getNamingSignData,
+} from '../auth/naming_auth';
+import { BeatInfo, ServiceListResult, NacosNamingClientOptions } from './interface';
 import {
   VERSION,
   NACOS_URL_BASE,
@@ -105,7 +105,9 @@ export class NamingProxy extends Base {
       dataType: 'text',
     });
     if (result.status !== 200) {
-      throw new Error('Error while requesting: ' + urlString + ', Server returned: ' + result.status);
+      throw new Error(
+        'Error while requesting: ' + urlString + ', Server returned: ' + result.status,
+      );
     }
     const content: string = result.data;
     return content.split('\r\n');
@@ -169,7 +171,12 @@ export class NamingProxy extends Base {
     };
   }
 
-  async _callServer(serverAddr: string, method: string, api: string, params: Record<string, any> = {}): Promise<string> {
+  async _callServer(
+    serverAddr: string,
+    method: string,
+    api: string,
+    params: Record<string, any> = {},
+  ): Promise<string> {
     await this._checkSignature(params);
     params.namespaceId = this.namespace;
     const headers = this._builderHeaders();
@@ -197,7 +204,9 @@ export class NamingProxy extends Base {
     if (result.status === 304) {
       return '';
     }
-    const err: any = new Error('failed to req API: ' + url + '. code: ' + result.status + ' msg: ' + result.data);
+    const err: any = new Error(
+      'failed to req API: ' + url + '. code: ' + result.status + ' msg: ' + result.data,
+    );
     err.name = 'NacosException';
     err.status = result.status;
     throw err;
@@ -222,7 +231,9 @@ export class NamingProxy extends Base {
         }
         index = (index + 1) % size;
       }
-      throw new Error('failed to req API: ' + api + ' after all servers(' + servers.join(',') + ') tried');
+      throw new Error(
+        'failed to req API: ' + api + ' after all servers(' + servers.join(',') + ') tried',
+      );
     }
 
     for (let i = 0; i < REQUEST_DOMAIN_RETRY_COUNT; i++) {
@@ -232,11 +243,18 @@ export class NamingProxy extends Base {
         this.logger.warn(err);
       }
     }
-    throw new Error('failed to req API: ' + api + ' after all servers(' + this.nacosDomain + ') tried');
+    throw new Error(
+      'failed to req API: ' + api + ' after all servers(' + this.nacosDomain + ') tried',
+    );
   }
 
   async registerService(serviceName: string, groupName: string, instance: any): Promise<string> {
-    this.logger.info('[NameProxy][REGISTER-SERVICE] %s registering service: %s with instance:%j', this.namespace, serviceName, instance);
+    this.logger.info(
+      '[NameProxy][REGISTER-SERVICE] %s registering service: %s with instance:%j',
+      this.namespace,
+      serviceName,
+      instance,
+    );
 
     const params: Record<string, string> = {
       namespaceId: this.namespace,
@@ -255,7 +273,12 @@ export class NamingProxy extends Base {
   }
 
   async deregisterService(serviceName: string, instance: any): Promise<string> {
-    this.logger.info('[NameProxy][DEREGISTER-SERVICE] %s deregistering service: %s with instance:%j', this.namespace, serviceName, instance);
+    this.logger.info(
+      '[NameProxy][DEREGISTER-SERVICE] %s deregistering service: %s with instance:%j',
+      this.namespace,
+      serviceName,
+      instance,
+    );
 
     const params: Record<string, string> = {
       namespaceId: this.namespace,
@@ -268,7 +291,12 @@ export class NamingProxy extends Base {
     return await this._reqAPI(NACOS_URL_INSTANCE, params, 'DELETE');
   }
 
-  async queryList(serviceName: string, clusters: string, udpPort: number, healthyOnly: boolean): Promise<string> {
+  async queryList(
+    serviceName: string,
+    clusters: string,
+    udpPort: number,
+    healthyOnly: boolean,
+  ): Promise<string> {
     const params: Record<string, string> = {
       namespaceId: this.namespace,
       serviceName,
@@ -303,13 +331,18 @@ export class NamingProxy extends Base {
         return Number(result.clientBeatInterval);
       }
     } catch (err) {
-      (err as any).message = `[CLIENT-BEAT] failed to send beat: ${JSON.stringify(beatInfo)}, caused by ${(err as any).message}`;
+      (err as any).message =
+        `[CLIENT-BEAT] failed to send beat: ${JSON.stringify(beatInfo)}, caused by ${(err as any).message}`;
       this.logger.error(err);
     }
     return DEFAULT_DELAY;
   }
 
-  async getServiceList(pageNo: number, pageSize: number, groupName?: string): Promise<ServiceListResult> {
+  async getServiceList(
+    pageNo: number,
+    pageSize: number,
+    groupName?: string,
+  ): Promise<ServiceListResult> {
     const params: Record<string, string> = {
       pageNo: pageNo + '',
       pageSize: pageSize + '',

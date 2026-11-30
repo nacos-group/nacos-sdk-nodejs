@@ -11,7 +11,6 @@
 [david-image]: https://img.shields.io/david/nacos-group/nacos-sdk-nodejs.svg?style=flat-square
 [david-url]: https://david-dm.org/nacos-group/nacos-sdk-nodejs
 
-
 [Nacos](https://nacos.io/en-us/) Node.js SDK
 
 ## Install
@@ -22,10 +21,10 @@ npm install nacos --save
 
 ## Version Mapping
 
-Node.js SDK \ Nacos Server | 0.x.0 | 1.0.0 |
----                        |  ---  |  ---  |
-1.x                        |   √   |       |
-2.x                        |       |   √   |
+| Node.js SDK \ Nacos Server | 0.x.0 | 1.0.0 |
+| -------------------------- | ----- | ----- |
+| 1.x                        | √     |       |
+| 2.x                        |       | √     |
 
 ## Usage
 
@@ -57,7 +56,7 @@ await client.registerInstance(serviceName, {
 });
 
 // subscribe instance
-client.subscribe(serviceName, hosts => {
+client.subscribe(serviceName, (hosts) => {
   console.log(hosts);
 });
 
@@ -71,7 +70,7 @@ await client.deregisterInstance(serviceName, {
 ### Config Service
 
 ```js
-import {NacosConfigClient} from 'nacos';   // ts
+import { NacosConfigClient } from 'nacos'; // ts
 const NacosConfigClient = require('nacos').NacosConfigClient; // js
 
 // for find address mode
@@ -89,20 +88,23 @@ const configClient = new NacosConfigClient({
 });
 
 // get config once
-const content= await configClient.getConfig('test', 'DEFAULT_GROUP');
-console.log('getConfig = ',content);
+const content = await configClient.getConfig('test', 'DEFAULT_GROUP');
+console.log('getConfig = ', content);
 
 // listen data changed
-configClient.subscribe({
-  dataId: 'test',
-  group: 'DEFAULT_GROUP',
-}, content => {
-  console.log(content);
-});
+configClient.subscribe(
+  {
+    dataId: 'test',
+    group: 'DEFAULT_GROUP',
+  },
+  (content) => {
+    console.log(content);
+  },
+);
 
 // publish config
-const content= await configClient.publishSingle('test', 'DEFAULT_GROUP', '测试');
-console.log('getConfig = ',content);
+const content = await configClient.publishSingle('test', 'DEFAULT_GROUP', '测试');
+console.log('getConfig = ', content);
 
 // remove config
 await configClient.remove('test', 'DEFAULT_GROUP');
@@ -116,7 +118,7 @@ default value: [ClientOptions default value](https://github.com/nacos-group/naco
 
 ### Service Discovery
 
-- `registerInstance(serviceName, instance, [groupName])`  Register an instance to service.
+- `registerInstance(serviceName, instance, [groupName])` Register an instance to service.
   - serviceName {String} Service name
   - instance {Instance}
     - ip {String} IP of instance
@@ -125,7 +127,7 @@ default value: [ClientOptions default value](https://github.com/nacos-group/naco
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `deregisterInstance(serviceName, ip, port, [cluster])`  Delete instance from service.
+- `deregisterInstance(serviceName, ip, port, [cluster])` Delete instance from service.
   - serviceName {String} Service name
   - instance {Instance}
     - ip {String} IP of instance
@@ -134,7 +136,7 @@ default value: [ClientOptions default value](https://github.com/nacos-group/naco
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `getAllInstances(serviceName, [groupName], [clusters], [subscribe])`  Query instance list of service.
+- `getAllInstances(serviceName, [groupName], [clusters], [subscribe])` Query instance list of service.
   - serviceName {String} Service name
   - [groupName] {String} group name, default is `DEFAULT_GROUP`
   - [clusters] {String} Cluster names
@@ -309,7 +311,10 @@ const clientOptions = {
 function createRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Call Aliyun STS AssumeRole with options.roleArn, options.roleSessionName,
@@ -343,7 +348,10 @@ const clientOptions = {
 function createOidcRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Read options.oidcTokenFile, then call Aliyun STS AssumeRoleWithOIDC
@@ -368,7 +376,6 @@ PR is welcome.
 
 nacos-sdk-nodejs ding group ： 44654232
 ![image](https://user-images.githubusercontent.com/17695352/172582005-c661e2a0-49fa-425c-bf99-785bb7cd4dc1.png)
-
 
 ## License
 

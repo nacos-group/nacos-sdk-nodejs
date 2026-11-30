@@ -27,10 +27,10 @@ const serviceName = 'nodejs.test.' + process.versions.node;
 describe('test/naming/proxy.test.js', () => {
   afterEach(mm.restore);
 
-  it('should ok', async function() {
+  it('should ok', async function () {
     const proxy = new NamingProxy({
       logger,
-      serverList: '127.0.0.1',
+      serverList: process.env.NACOS_SERVER_ADDR || '127.0.0.1',
     });
     await proxy.ready();
     const groupName = 'DEFAULT_GROUP';
@@ -49,7 +49,9 @@ describe('test/naming/proxy.test.js', () => {
     let jsonStr = await proxy.queryList(serviceName, 'NODEJS', 0, false);
     let serviceInfo = JSON.parse(jsonStr);
 
-    assert(serviceInfo && (serviceInfo.dom || serviceInfo.name) === 'DEFAULT_GROUP@@' + serviceName);
+    assert(
+      serviceInfo && (serviceInfo.dom || serviceInfo.name) === 'DEFAULT_GROUP@@' + serviceName,
+    );
     assert(serviceInfo.hosts && serviceInfo.hosts.length === 1);
     assert(serviceInfo.hosts[0].ip === '1.1.1.1');
     assert(serviceInfo.hosts[0].port === 8080);
@@ -62,17 +64,19 @@ describe('test/naming/proxy.test.js', () => {
     jsonStr = await proxy.queryList(serviceName, 'NODEJS', 0, false);
     serviceInfo = JSON.parse(jsonStr);
 
-    assert(serviceInfo && (serviceInfo.dom || serviceInfo.name) === 'DEFAULT_GROUP@@' + serviceName);
+    assert(
+      serviceInfo && (serviceInfo.dom || serviceInfo.name) === 'DEFAULT_GROUP@@' + serviceName,
+    );
     assert(serviceInfo.hosts && serviceInfo.hosts.length === 0);
 
     await proxy.close();
   });
 
-  it('should serverHealthy ok', async function() {
+  it('should serverHealthy ok', async function () {
     const proxy = new NamingProxy({
       logger,
       endpoint: '127.0.0.1:8849',
-      serverList: '127.0.0.1:8848',
+      serverList: process.env.NACOS_SERVER_ADDR || '127.0.0.1:8848',
     });
     await proxy.ready();
 
@@ -103,7 +107,7 @@ describe('test/naming/proxy.test.js', () => {
     await proxy.close();
   });
 
-  it('should failed if no server available', async function() {
+  it('should failed if no server available', async function () {
     const proxy = new NamingProxy({
       logger,
       serverList: '',
@@ -116,13 +120,13 @@ describe('test/naming/proxy.test.js', () => {
     await proxy.close();
   });
 
-  it('should support naocsDomain', async function() {
+  it('should support naocsDomain', async function () {
     const proxy = new NamingProxy({
       logger,
       serverList: '',
     });
     await proxy.ready();
-    (proxy as any).nacosDomain = '127.0.0.1:8848';
+    (proxy as any).nacosDomain = process.env.NACOS_SERVER_ADDR || '127.0.0.1:8848';
 
     let isHealthy = await proxy.serverHealthy();
     assert(isHealthy);
@@ -140,7 +144,7 @@ describe('test/naming/proxy.test.js', () => {
   it('should sendBeat ok', async () => {
     const proxy = new NamingProxy({
       logger,
-      serverList: '127.0.0.1:8848',
+      serverList: process.env.NACOS_SERVER_ADDR || '127.0.0.1:8848',
     });
     await proxy.ready();
 
@@ -168,7 +172,7 @@ describe('test/naming/proxy.test.js', () => {
   it('should getServiceList ok', async () => {
     const proxy = new NamingProxy({
       logger,
-      serverList: '127.0.0.1:8848',
+      serverList: process.env.NACOS_SERVER_ADDR || '127.0.0.1:8848',
     });
     await proxy.ready();
 
@@ -225,7 +229,11 @@ describe('test/naming/proxy.test.js', () => {
 
       now += 4999;
       await (proxy as any)._refreshSrvIfNeed();
-      assert.strictEqual(calls, 1, 'the server list should not refresh before the interval elapses');
+      assert.strictEqual(
+        calls,
+        1,
+        'the server list should not refresh before the interval elapses',
+      );
 
       now += 1;
       await (proxy as any)._refreshSrvIfNeed();
@@ -239,7 +247,8 @@ describe('test/naming/proxy.test.js', () => {
     it('should not healthy', async () => {
       const proxy = new NamingProxy({
         logger,
-        endpoint: 'unknown.com',
+        endpoint: '127.0.0.1:8849',
+        httpclient: { request: async () => ({ status: 404, data: '' }) },
       });
       await proxy.ready();
 

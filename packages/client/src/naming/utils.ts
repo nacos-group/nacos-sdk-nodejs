@@ -27,7 +27,7 @@ export function isGzipStream(buf: any): boolean {
   if (!buf || buf.length < 2) {
     return false;
   }
-  return GZIP_MAGIC === ((buf[1] << 8 | buf[0]) & 0xFFFF);
+  return GZIP_MAGIC === (((buf[1] << 8) | buf[0]) & 0xffff);
 }
 
 export function tryDecompress(buf: any): any {
