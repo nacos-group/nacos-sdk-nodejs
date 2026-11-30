@@ -32,7 +32,7 @@ function checkProbe(content: string) {
       name,
       result: spawnSync(process.execPath, ['scripts/format.js'], {
         cwd: root,
-        env: { ...process.env, FORMAT_BASE: 'HEAD' },
+        env: { ...process.env, FORCE_COLOR: undefined, NO_COLOR: '1', FORMAT_BASE: 'HEAD' },
         encoding: 'utf8',
         timeout: 20000,
       }),
@@ -75,7 +75,13 @@ describe('incremental format gate', () => {
       }
       const result = spawnSync(process.execPath, ['scripts/format.js'], {
         cwd,
-        env: { ...process.env, FORMAT_BASE: 'HEAD', NODE_PATH: path.join(root, 'node_modules') },
+        env: {
+          ...process.env,
+          FORCE_COLOR: undefined,
+          NO_COLOR: '1',
+          FORMAT_BASE: 'HEAD',
+          NODE_PATH: path.join(root, 'node_modules'),
+        },
         encoding: 'utf8',
         timeout: 20000,
       });
