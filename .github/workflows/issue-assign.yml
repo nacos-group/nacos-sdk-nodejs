@@ -26,17 +26,20 @@ jobs:
 
               if (assignees.length === 0) {
                 // No assignee — assign commenter
-                await github.rest.issues.addAssignees({
+                const { data: updated } = await github.rest.issues.addAssignees({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: issue.number,
                   assignees: [commenter]
                 });
+                const assigned = updated.assignees.map(a => a.login);
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: issue.number,
-                  body: `@${commenter} has been assigned to this issue / 已被分配到此 Issue.`
+                  body: assigned.includes(commenter)
+                    ? `@${commenter} has been assigned to this issue / 已被分配到此 Issue.`
+                    : `@${commenter} could not be assigned to this issue / 未能分配到此 Issue.`
                 });
               } else if (assignees.includes(commenter)) {
                 // Already assigned to commenter — ignore silently
@@ -58,18 +61,24 @@ jobs:
               const assignees = issue.assignees.map(a => a.login);
 
               if (assignees.includes(commenter)) {
-                await github.rest.issues.removeAssignees({
+                const { data: updated } = await github.rest.issues.removeAssignees({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: issue.number,
                   assignees: [commenter]
                 });
 
+                // Report the actual state: another assignee may still hold the issue.
+                const remaining = updated.assignees.map(a => a.login);
+                const availability = remaining.length === 0
+                  ? ' It is now available for others / 现在可供其他人认领。'
+                  : ` Remaining assignees: ${remaining.map(login => `@${login}`).join(', ')} / 剩余认领人：${remaining.map(login => `@${login}`).join('、')}。`;
+
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
                   issue_number: issue.number,
-                  body: `@${commenter} has been unassigned from this issue / 已取消认领此 Issue. It is now available for others / 现在可供其他人认领。`
+                  body: `@${commenter} has been unassigned from this issue / 已取消认领此 Issue.${availability}`
                 });
               }
               // If commenter is not assignee — ignore
