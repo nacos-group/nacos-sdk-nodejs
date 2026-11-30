@@ -96,12 +96,13 @@ npx midway-bin test --ts -- --file <test-file> --timeout 30000
 
 1. Fork 仓库并 clone 到本地。
 2. 添加上游：`git remote add upstream https://github.com/nacos-group/nacos-sdk-nodejs.git`。
-3. 从最新 `master` 建分支：`git checkout -b feat/my-change upstream/master`。
-4. 完成改动，并在同一个 change set 里更新 spec、场景和登记表。
-5. 跑 build 和受影响的测试。
-6. 用 [Conventional Commits](https://www.conventionalcommits.org/) 提交，例如 `feat: add selectOneHealthyInstance`。用 `git commit --signoff` 签名，不要加 `Co-Authored-By: Claude`。
-7. 向 `master` 开 pull request。使用 [PR 模板](./.github/PULL_REQUEST_TEMPLATE.md)，在 body 里引用 issue，并完成 checklist。
-8. 处理 review 意见。一个 pull request 只聚焦一个 issue。
+3. 拉取上游：`git fetch upstream`。
+4. 从最新 `master` 建分支：`git checkout -b feat/my-change upstream/master`。
+5. 完成改动，并在同一个 change set 里更新 spec、场景和登记表。
+6. 跑 build 和受影响的测试。
+7. 用 [Conventional Commits](https://www.conventionalcommits.org/) 提交，例如 `feat: add selectOneHealthyInstance`。用 `git commit --signoff` 签名，不要加 `Co-Authored-By: Claude`。
+8. 向 `master` 开 pull request。使用 [PR 模板](./.github/PULL_REQUEST_TEMPLATE.md)，在 body 里引用 issue，并完成 checklist。
+9. 处理 review 意见。一个 pull request 只聚焦一个 issue。
 
 测试标题以场景 ID 开头，例如 `CFG-20: S -> F -> S`，这样矩阵可以和测试文件对上。失败的测试不允许靠重跑过关：修掉或删除，并把对应场景退回 `Pending`。
 

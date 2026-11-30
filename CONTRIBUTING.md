@@ -96,12 +96,13 @@ The repository is still on the 2.x layout (lerna, `midway-bin`, several packages
 
 1. Fork the repository and clone your fork.
 2. Add upstream: `git remote add upstream https://github.com/nacos-group/nacos-sdk-nodejs.git`.
-3. Create a branch from the latest `master`: `git checkout -b feat/my-change upstream/master`.
-4. Make the change. Update the spec and the scenario and coverage entries in the same change set.
-5. Run the build and the affected tests.
-6. Commit with [Conventional Commits](https://www.conventionalcommits.org/), for example `feat: add selectOneHealthyInstance`. Sign off the commit with `git commit --signoff`, and do not add a `Co-Authored-By: Claude` trailer.
-7. Open a pull request against `master`. Use the [PR template](./.github/PULL_REQUEST_TEMPLATE.md), reference the issue in the body, and complete the checklist.
-8. Address review comments. Keep the pull request focused on one issue.
+3. Fetch upstream: `git fetch upstream`.
+4. Create a branch from the latest `master`: `git checkout -b feat/my-change upstream/master`.
+5. Make the change. Update the spec and the scenario and coverage entries in the same change set.
+6. Run the build and the affected tests.
+7. Commit with [Conventional Commits](https://www.conventionalcommits.org/), for example `feat: add selectOneHealthyInstance`. Sign off the commit with `git commit --signoff`, and do not add a `Co-Authored-By: Claude` trailer.
+8. Open a pull request against `master`. Use the [PR template](./.github/PULL_REQUEST_TEMPLATE.md), reference the issue in the body, and complete the checklist.
+9. Address review comments. Keep the pull request focused on one issue.
 
 Test titles start with the scenario ID, such as `CFG-20: S -> F -> S`, so the matrix can be checked against the test files. A failing test is never retried to make it pass: fix it or remove it, and return its scenario to `Pending`.
 
