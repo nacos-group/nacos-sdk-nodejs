@@ -1,0 +1,96 @@
+name: Publish
+
+on:
+  push:
+    tags: [ 'v3.*' ]
+  workflow_dispatch:
+    inputs:
+      dist-tag:
+        description: npm dist-tag to publish
+        required: true
+        type: choice
+        options: [ beta, rc, latest ]
+      dry-run:
+        description: Pack and verify without publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve dist-tag
+        id: release
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.dist-tag }}"
+          else
+            REF="${{ github.ref_name }}"
+            if [[ "$REF" == v2* ]]; then
+              echo "v2 tags are published from the 2.x maintenance branch under the v2 dist-tag; this workflow only handles 3.x." >&2
+              exit 1
+            fi
+            if [[ "$REF" == *-beta.* ]]; then
+              TAG=beta
+            elif [[ "$REF" == *-rc.* ]]; then
+              TAG=rc
+            else
+              TAG=latest
+            fi
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check tag matches the client version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          VERSION=$(node -p "require('./packages/client/package.json').version")
+          if [ "v$VERSION" != "${{ github.ref_name }}" ]; then
+            echo "Tag ${{ github.ref_name }} does not match packages/client version v$VERSION" >&2
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run test:unit
+      - run: pnpm run test:contract
+      - run: pnpm run test:package
+        env:
+          PKG_OLD_NODE: 1
+
+      - name: Publish @nacos-group/client
+        run: |
+          FLAGS="--tag ${{ steps.release.outputs.tag }} --no-git-checks --provenance"
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          pnpm --filter @nacos-group/client publish $FLAGS
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish bridges (rc and later)
+        if: steps.release.outputs.tag != 'beta'
+        run: |
+          FLAGS="--tag ${{ steps.release.outputs.tag }} --no-git-checks --provenance"
+          if [ "${{ inputs.dry-run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          pnpm -r --filter nacos --filter nacos-naming --filter nacos-config publish $FLAGS
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

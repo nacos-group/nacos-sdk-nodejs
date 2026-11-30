@@ -1,5 +1,4 @@
-# nacos-sdk-nodejs
-=======
+# nacos-naming
 
 [![NPM version][npm-image]][npm-url]
 [![build status][travis-image]][travis-url]
@@ -18,7 +17,7 @@
 ## Install
 
 ```bash
-npm install nacos --save
+npm install nacos-naming --save
 ```
 
 ## Usage
@@ -28,7 +27,7 @@ npm install nacos --save
 ```js
 'use strict';
 
-const NacosNamingClient = require('nacos').NacosNamingClient;
+const NacosNamingClient = require('nacos-naming').NacosNamingClient;
 const logger = console;
 
 const client = new NacosNamingClient({

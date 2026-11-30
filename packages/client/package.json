@@ -1,0 +1,87 @@
+{
+  "name": "@nacos-group/client",
+  "version": "3.0.0-beta.0",
+  "description": "Nacos client for Node.js: naming and config, gRPC and HTTP",
+  "keywords": [
+    "nacos",
+    "cloud",
+    "naming",
+    "config"
+  ],
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./naming": {
+      "types": "./dist/naming/index.d.ts",
+      "require": "./dist/naming/index.js",
+      "default": "./dist/naming/index.js"
+    },
+    "./config": {
+      "types": "./dist/config/index.d.ts",
+      "require": "./dist/config/index.js",
+      "default": "./dist/config/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "typesVersions": {
+    "*": {
+      "naming": [
+        "dist/naming/index.d.ts"
+      ],
+      "config": [
+        "dist/config/index.d.ts"
+      ],
+      "*": [
+        "dist/index.d.ts"
+      ]
+    }
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "clean": "rimraf dist",
+    "lint": "eslint src",
+    "prepack": "npm run clean && npm run build"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.9.0",
+    "@grpc/proto-loader": "^0.7.0",
+    "@nacos-group/sdk-proto": "1.0.0-beta.11",
+    "address": "^1.2.2",
+    "cluster-client": "^2.1.1",
+    "co-gather": "^1.0.0",
+    "debug": "^3.1.0",
+    "equals": "^1.0.5",
+    "iconv-lite": "^0.4.24",
+    "is-type-of": "^1.2.0",
+    "mz": "^2.7.0",
+    "mz-modules": "^2.1.0",
+    "osenv": "^0.1.5",
+    "sdk-base": "^3.6.0",
+    "urlencode": "^1.1.0",
+    "urllib": "^2.33.3",
+    "utility": "^1.16.1",
+    "uuid": "^3.3.2"
+  },
+  "files": [
+    "dist",
+    "proto"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nacos-group/nacos-sdk-nodejs.git",
+    "directory": "packages/client"
+  },
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/nacos-group/nacos-sdk-nodejs/issues"
+  },
+  "homepage": "https://github.com/nacos-group/nacos-sdk-nodejs#readme"
+}

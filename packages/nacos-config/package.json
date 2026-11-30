@@ -1,54 +1,35 @@
 {
   "name": "nacos-config",
-  "version": "2.6.3",
-  "description": "nacos config client",
+  "version": "3.0.0-rc.1",
+  "description": "Nacos config client for Node.js. Re-exports @nacos-group/client/config.",
   "keywords": [
-    "nacos-config",
-    "nacos"
+    "nacos",
+    "config"
   ],
   "main": "dist/index.js",
-  "author": "czy88840616@gmail.com",
-  "dependencies": {
-    "nacos-common": "workspace:*",
-    "cluster-client": "^2.1.1",
-    "co-gather": "^1.0.0",
-    "debug": "^3.1.0",
-    "iconv-lite": "^0.4.24",
-    "is-type-of": "^1.2.0",
-    "mz": "^2.7.0",
-    "mz-modules": "^2.1.0",
-    "osenv": "^0.1.5",
-    "sdk-base": "^3.5.0",
-    "urlencode": "^1.1.0",
-    "urllib": "^2.29.1",
-    "utility": "^1.14.0"
-  },
-  "devDependencies": {
-    "@types/mocha": "^5.2.5",
-    "@types/node": "^10.9.4",
-    "contributors": "^0.5.1",
-    "midway-bin": "1",
-    "mm": "^2.4.1",
-    "pedding": "^1.1.0",
-    "tslint": "^5.11.0",
-    "typescript": "^3.2.2"
-  },
+  "types": "dist/index.d.ts",
   "engines": {
-    "node": ">= 8.0.0"
+    "node": ">=18.0.0"
   },
   "scripts": {
-    "autod": "midway-bin autod",
-    "lint": "tslint . --ext .ts",
-    "test": "npm run test-local",
-    "test-local": "TEST_REPORTER=spec midway-bin test --ts",
-    "cov": "TEST_REPORTER=spec midway-bin cov --ts",
-    "contributors": "contributors",
-    "ci": "npm run lint && npm run cov",
-    "build": "midway-bin build --ts"
+    "build": "tsc -p tsconfig.json",
+    "clean": "rimraf dist",
+    "prepack": "npm run clean && npm run build"
+  },
+  "dependencies": {
+    "@nacos-group/client": "workspace:*"
   },
   "files": [
-    "d.ts",
-    "dist",
-    "src"
-  ]
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nacos-group/nacos-sdk-nodejs.git",
+    "directory": "packages/nacos-config"
+  },
+  "license": "Apache-2.0",
+  "bugs": {
+    "url": "https://github.com/nacos-group/nacos-sdk-nodejs/issues"
+  },
+  "homepage": "https://github.com/nacos-group/nacos-sdk-nodejs#readme"
 }

@@ -1,18 +1,20 @@
 # nacos-sdk-nodejs
 
 [![NPM version][npm-image]][npm-url]
-[![lerna](https://img.shields.io/badge/maintained%20with-lerna-cc00ff.svg)](https://lernajs.io/)
 
-[npm-image]: https://img.shields.io/npm/v/nacos.svg?style=flat-square
-[npm-url]: https://npmjs.org/package/nacos
+[npm-image]: https://img.shields.io/npm/v/@nacos-group/client.svg?style=flat-square
+[npm-url]: https://www.npmjs.com/package/@nacos-group/client
 
 [Nacos](https://nacos.io/en-us/) Node.js SDK
 
 ## Install
 
 ```bash
-npm install nacos --save
+npm install @nacos-group/client
 ```
+
+Since `3.0.0-rc.1` the legacy packages `nacos`, `nacos-naming`, and `nacos-config` are
+bridge packages that re-export `@nacos-group/client`. Existing imports keep working.
 
 ## Compatibility
 
@@ -29,7 +31,7 @@ npm install nacos --save
 ### Service Discovery
 
 ```js
-const { NacosNamingClient } = require('nacos');
+const { NacosNamingClient } = require('@nacos-group/client/naming');
 
 const client = new NacosNamingClient({
   logger: console,
@@ -72,7 +74,7 @@ await client.deregisterInstance(serviceName, {
 ### Config Service
 
 ```js
-const { NacosConfigClient } = require('nacos');
+const { NacosConfigClient } = require('@nacos-group/client/config');
 
 const configClient = new NacosConfigClient({
   serverAddr: '127.0.0.1:8848',
@@ -400,6 +402,22 @@ function createOidcRoleArnProvider(options) {
   };
 }
 ```
+
+## Development
+
+```bash
+pnpm install
+pnpm run build      # tsc for every package
+pnpm run lint       # ESLint flat config
+pnpm run test:unit  # server-free tests
+pnpm run test:contract
+pnpm run test:package
+```
+
+Integration suites need a server: `test:integration:grpc` expects Nacos 3.x and
+`test:integration:http` expects Nacos 2.5.x. Sources live in `packages/client/src`,
+with one directory per domain (`common`, `remote`, `auth`, `address`, `config`, `naming`).
+Tests live under `test/` and their coverage is tracked in `test/COVERAGE.md`.
 
 ## Questions & Suggestions
 

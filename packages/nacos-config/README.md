@@ -4,11 +4,17 @@
 
 重新使用了 typescript 编码，使用 async/await 重构。
 
+## Install
+
+```bash
+npm install nacos-config --save
+```
+
 ## Usage
 
 ```js
-import {NacosConfigClient} from 'nacos';   // ts
-const NacosConfigClient = require('nacos').NacosConfigClient; // js
+import {NacosConfigClient} from 'nacos-config';   // ts
+const NacosConfigClient = require('nacos-config').NacosConfigClient; // js
 
 // 下面的代码是寻址模式
 const configClient = new NacosConfigClient({
