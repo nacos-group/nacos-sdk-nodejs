@@ -318,6 +318,9 @@ export async function consume(): Promise<void> {
       await client.ready();
       const content: string | null = await client.getConfig('package-data', 'PACKAGE_GROUP', unitOptions);
       const published: boolean = await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content', unitOptions);
+      await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content');
+      await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content', { unit: 'package-unit' });
+      await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content', { type: 'json' });
       const cas: boolean = await client.publishConfigCas('package-data', 'PACKAGE_GROUP', 'content', 'md5', unitOptions);
       const removed: boolean = await client.remove('package-data', 'PACKAGE_GROUP', unitOptions);
       const subscribed: Root.NacosConfigClient = client.subscribe(registration, configListener);

@@ -312,7 +312,12 @@ do not belong in the migration guide.
 ## 10. Maintenance
 
 2.x receives bug and security fixes until 3.x is stable, and no new features.
-A 2.x release uses its own dist-tag and must not overwrite `latest`.
+A 2.x release uses the `v2` dist-tag and must not overwrite `latest`.
+The 2.x maintenance checkout publishes its tarballs with `--tag v2`; the 3.x
+workflow publishes only 3.x. The legacy `scripts/tag.sh v2` command validates all
+three previously published legacy package manifests before assigning `v2`.
+The maintenance line keeps its existing build/Lerna release flow; it does not
+require a published `nacos-common` package or identical legacy package versions.
 
 ## 11. Open Questions
 

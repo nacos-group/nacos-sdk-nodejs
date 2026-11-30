@@ -418,6 +418,25 @@ function createOidcRoleArnProvider(options) {
 }
 ```
 
+## Release channels
+
+The 3.x publish workflow derives `next` for beta, `rc` for release candidates,
+and `latest` for stable versions. Beta publishes only `@nacos-group/client`;
+the three bridge packages start at rc.
+
+2.x keeps its separate maintenance source checkout and existing build/Lerna
+release flow. From that checkout, `sh scripts/publish.sh --npm-tag v2` builds and
+publishes with the `v2` dist-tag; never use the untagged `latest` default once 3.x
+owns that channel. The 3.x workflow does not build or publish the 2.x source tree.
+
+For already published 2.x versions, invoke this checkout's updated `scripts/tag.sh`
+through `bash`, passing `v2` and using the maintenance checkout as the working
+directory.
+It validates the three published legacy packages (`nacos`, `nacos-naming`,
+`nacos-config`) before assigning `v2`, and refuses other tags or 3.x versions.
+It does not require `nacos-common` or matching package versions. It changes
+registry tags; it does not build or publish packages.
+
 ## Development
 
 ```bash

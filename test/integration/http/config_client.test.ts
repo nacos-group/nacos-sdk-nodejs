@@ -94,47 +94,22 @@ describe('test/client.test.ts', () => {
     client.unSubscribe({ dataId, group: 'test-group' });
   });
 
-  xit('should batchGetConfig ok', async () => {
-    const ret = await client.batchGetConfig(['com.taobao.hsf.redis'], 'HSF');
-    assert(Array.isArray(ret) && ret.length > 0);
+  it('HTTP-02: batchGetConfig preserves its legacy null stub result', async () => {
+    const ret = await client.batchGetConfig(['legacy-batch'], 'DEFAULT_GROUP');
+    assert.strictEqual(ret, null);
   });
 
-  xit('should batchQuery ok', async () => {
-    const ret = await client.batchQuery(['com.taobao.hsf.redis'], 'HSF');
-    assert(Array.isArray(ret) && ret.length > 0);
+  it('HTTP-02: batchQuery preserves its legacy null stub result', async () => {
+    const ret = await client.batchQuery(['legacy-batch'], 'DEFAULT_GROUP');
+    assert.strictEqual(ret, null);
   });
 
-  xit('should publishAggr & removeAggr ok', async () => {
-    let isSuccess = await client.publishAggr(
-      'NS_DIAMOND_SUBSCRIPTION_TOPIC_chenwztest',
-      'DEFAULT_GROUP',
-      'somebody-pub-test',
-      'xx xx',
+  it('HTTP-02: aggregate operations preserve legacy true/null stub results', async () => {
+    assert.strictEqual(
+      await client.publishAggr('legacy-aggregate', 'DEFAULT_GROUP', 'datum', 'value'),
+      true,
     );
-    assert(isSuccess === true);
-    await sleep(1000);
-    let content = await client.getConfig(
-      'NS_DIAMOND_SUBSCRIPTION_TOPIC_chenwztest',
-      'DEFAULT_GROUP',
-    );
-    assert(content === 'xx xx');
-
-    isSuccess = await client.removeAggr(
-      'NS_DIAMOND_SUBSCRIPTION_TOPIC_chenwztest',
-      'DEFAULT_GROUP',
-      'somebody-pub-test2',
-    );
-    assert(isSuccess === true);
-
-    isSuccess = await client.publishAggr(
-      'NS_DIAMOND_SUBSCRIPTION_TOPIC_unicode',
-      'DEFAULT_GROUP',
-      'somebody-pub-test',
-      '宗羽',
-    );
-    assert(isSuccess === true);
-    content = await client.getConfig('NS_DIAMOND_SUBSCRIPTION_TOPIC_unicode', 'DEFAULT_GROUP');
-    assert(content === '宗羽');
+    assert.strictEqual(await client.removeAggr('legacy-aggregate', 'DEFAULT_GROUP', 'datum'), null);
   });
 
   describe('invalid parameters', () => {

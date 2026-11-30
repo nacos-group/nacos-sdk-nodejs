@@ -48,7 +48,6 @@ describe('incremental format gate', () => {
     assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
     assert.ok(result.stderr.includes(`[warn] ${name}`), result.stderr);
     assert.ok(!result.stderr.includes('[warn] example/config.js'), result.stderr);
-    assert.ok(!result.stderr.includes('[warn] test-issue-68.ts'), result.stderr);
   });
 
   it('PKG-04: includes staged files even when unstaged changes cancel the HEAD diff', () => {
@@ -61,8 +60,9 @@ describe('incremental format gate', () => {
     try {
       git(['clone', '--shared', '--no-checkout', root, '.']);
       git(['read-tree', 'HEAD']);
-      const name = 'test-issue-68.ts';
+      const name = 'example/config.js';
       const original = fs.readFileSync(path.join(root, name), 'utf8');
+      fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
       fs.writeFileSync(path.join(cwd, name), `${original}\n`);
       git(['add', '--', name]);
       fs.writeFileSync(path.join(cwd, name), original);

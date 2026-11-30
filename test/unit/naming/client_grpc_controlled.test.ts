@@ -158,6 +158,20 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     await client.close();
   });
 
+  it('[LC-05] preserves legacy close delegation without closing the server proxy', async () => {
+    const calls: string[] = [];
+    mm((client as any)._serverProxy, 'close', async () => {
+      calls.push('proxy');
+    });
+    const disconnect = connection.close.bind(connection);
+    mm(connection, 'close', () => {
+      calls.push('connection');
+      disconnect();
+    });
+    await client.close();
+    assert.deepStrictEqual(calls, ['connection']);
+  });
+
   it('[NAM-01] should discover, select and pick instances with default parameters', async function () {
     this.timeout(10000);
     server.set('unit.discover', 'DEFAULT_GROUP', [host('10.0.0.1'), host('10.0.0.2', 'CLUSTER_B')]);

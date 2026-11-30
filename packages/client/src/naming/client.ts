@@ -261,8 +261,6 @@ export class NacosNamingClient extends Base {
       await this._beatReactor.close();
     }
     await this._hostReactor.close();
-    // The HTTP proxy keeps a server-list refresh loop alive; stop it with the client.
-    await this._serverProxy.close();
     if (this._connection) {
       this._connection.close();
     }

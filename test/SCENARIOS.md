@@ -29,6 +29,10 @@ and the status values.
 `Partial` means that a 2.x test exercises the behavior. See the
 [Coverage Registry](./COVERAGE.md#existing-test-files).
 
+The #168 toolchain migration preserves runtime behavior. LC-07 remains `Partial`
+because legacy heartbeat timers still remain referenced until their interval
+elapses after close; fixing those lifecycle semantics is outside this migration.
+
 ## Lifecycle
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |

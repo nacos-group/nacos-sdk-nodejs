@@ -72,24 +72,45 @@ function fixture() {
     metadata: {},
   };
   reactor.addBeatInfo('service', beat);
-  const loop = start.call(reactor);
-  return { reactor, beat, loop, timers, nextTimer, completeBeat, requests };
-}
-
-function state(reactor: BeatReactor) {
-  return reactor as unknown as {
-    _isClosed: boolean;
-    _isRunning: boolean;
-    _dom2Beat: Map<string, unknown>;
-    _sleepTimer: unknown;
-    _sleepResolve: unknown;
+  let loopFinished = false;
+  const loop = start.call(reactor).then(() => {
+    loopFinished = true;
+  });
+  function fire(timer: Timer) {
+    timers.delete(timer);
+    timer.callback();
+  }
+  async function cleanup() {
+    try {
+      await reactor.close();
+      completeBeat(2500);
+      await Promise.race([loop, nextTimer]);
+      for (const timer of timers) {
+        fire(timer);
+      }
+      await loop;
+    } finally {
+      mm.restore();
+    }
+  }
+  return {
+    reactor,
+    beat,
+    loop,
+    timers,
+    nextTimer,
+    completeBeat,
+    requests,
+    fire,
+    cleanup,
+    loopFinished: () => loopFinished,
   };
 }
 
-describe('heartbeat lifecycle', () => {
+describe('HTTP heartbeat legacy parity', () => {
   afterEach(() => mm.restore());
 
-  it('LC-07: a heartbeat completing after close cannot create a new timer', async () => {
+  it('HTTP-01: an in-flight beat completing after close still schedules a referenced timer', async () => {
     const test = fixture();
     try {
       assert.equal(test.requests.length, 1);
@@ -101,51 +122,43 @@ describe('heartbeat lifecycle', () => {
         test.loop.then(() => 'stopped'),
         test.nextTimer.then(() => 'timer-created'),
       ]);
-      assert.equal(outcome, 'stopped');
-      assert.equal(test.timers.size, 0);
+      assert.equal(outcome, 'timer-created');
+      const timer = await test.nextTimer;
+      assert.equal(timer.interval, 2500);
+      assert.equal(timer.unreferenced, false);
+      assert.equal(test.timers.size, 1);
       assert.equal(test.beat.scheduled, false);
-      assert.equal(state(test.reactor)._isClosed, true);
-      assert.equal(state(test.reactor)._isRunning, false);
-      assert.equal(state(test.reactor)._dom2Beat.size, 0);
-      assert.equal(state(test.reactor)._sleepTimer, null);
-      assert.equal(state(test.reactor)._sleepResolve, null);
-    } finally {
-      await test.reactor.close();
-      test.completeBeat(2500);
-      for (const timer of test.timers) {
-        test.timers.delete(timer);
-        timer.callback();
-      }
+      assert.equal(test.loopFinished(), false);
+      test.fire(timer);
       await test.loop;
+      assert.equal(test.loopFinished(), true);
+      assert.equal(test.timers.size, 0);
+      assert.equal(test.requests.length, 1);
+    } finally {
+      await test.cleanup();
     }
   });
 
-  it('LC-07: close cancels and wakes an existing unreferenced heartbeat timer', async () => {
+  it('HTTP-01: close during sleep leaves the timer until its interval fires without another beat', async () => {
     const test = fixture();
     try {
       test.completeBeat(2500);
       const timer = await test.nextTimer;
       assert.equal(timer.interval, 2500);
-      assert.equal(timer.unreferenced, true);
       assert.equal(test.timers.size, 1);
       assert.equal(test.beat.scheduled, false);
       await test.reactor.close();
+      assert.equal(test.timers.has(timer), true);
+      assert.equal(timer.unreferenced, false);
+      assert.equal(test.loopFinished(), false);
+      assert.equal(test.requests.length, 1);
+      test.fire(timer);
       await test.loop;
-      await test.reactor.close();
+      assert.equal(test.loopFinished(), true);
       assert.equal(test.timers.size, 0);
       assert.equal(test.requests.length, 1);
-      assert.equal(state(test.reactor)._dom2Beat.size, 0);
-      assert.equal(state(test.reactor)._sleepTimer, null);
-      assert.equal(state(test.reactor)._sleepResolve, null);
-      assert.equal(state(test.reactor)._isRunning, false);
     } finally {
-      await test.reactor.close();
-      test.completeBeat(2500);
-      for (const timer of test.timers) {
-        test.timers.delete(timer);
-        timer.callback();
-      }
-      await test.loop;
+      await test.cleanup();
     }
   });
 });

@@ -18,6 +18,7 @@
 declare function require(module: string): any;
 const Base = require('sdk-base');
 const assert = require('assert');
+const sleep = require('mz-modules/sleep');
 
 import { BeatInfo } from './interface';
 import { NAMING_INSTANCE_ID_SPLITTER } from './const';
@@ -27,8 +28,6 @@ export class BeatReactor extends Base {
   private _dom2Beat: Map<string, BeatInfo>;
   private _isRunning: boolean;
   private _clientBeatInterval: number;
-  private _sleepTimer: NodeJS.Timeout | null = null;
-  private _sleepResolve: (() => void) | null = null;
 
   constructor(options: any = {}) {
     assert(options.serverProxy, '[BeatReactor] options.serverProxy is required');
@@ -74,39 +73,14 @@ export class BeatReactor extends Base {
       await Promise.all(
         Array.from(this._dom2Beat.values()).map((beatInfo: BeatInfo) => this._beat(beatInfo)),
       );
-      if (this._isClosed) {
-        break;
-      }
-      await this._sleep(this._clientBeatInterval);
+      await sleep(this._clientBeatInterval);
     }
     this._isRunning = false;
-  }
-
-  private _sleep(interval: number): Promise<void> {
-    return new Promise((resolve) => {
-      this._sleepResolve = resolve;
-      this._sleepTimer = setTimeout(() => {
-        this._sleepTimer = null;
-        this._sleepResolve = null;
-        resolve();
-      }, interval);
-      this._sleepTimer.unref();
-    });
   }
 
   async _close(): Promise<void> {
     this._isClosed = true;
     this._isRunning = false;
     this._dom2Beat.clear();
-    // Wake the loop so close() does not wait for the next beat interval.
-    if (this._sleepTimer) {
-      clearTimeout(this._sleepTimer);
-      this._sleepTimer = null;
-    }
-    if (this._sleepResolve) {
-      const resolve = this._sleepResolve;
-      this._sleepResolve = null;
-      resolve();
-    }
   }
 }

@@ -427,3 +427,101 @@ describe('PKG: publish workflow wiring and public manifest', () => {
     assert.equal(manifest.publishConfig?.access, 'public');
   });
 });
+
+function executeLegacyTag(args: string[], versions: string[], manifestNames?: string[]) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nacos-v2-tag-'));
+  const names = bridges;
+  const callsFile = path.join(cwd, 'npm-calls');
+  try {
+    for (const [index, name] of names.entries()) {
+      const dir = path.join(cwd, 'packages', name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({ name: manifestNames?.[index] ?? name, version: versions[index] }),
+      );
+    }
+    const bin = path.join(cwd, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, 'npm'),
+      `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(process.env.NACOS_TAG_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');\n`,
+      { mode: 0o755 },
+    );
+    const result = spawnSync('bash', [path.join(root, 'scripts/tag.sh'), ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        NODE_USE_ENV_PROXY: '0',
+        PATH: [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
+        NACOS_TAG_CALLS: callsFile,
+      },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.ifError(result.error);
+    return {
+      ...result,
+      calls: fs.existsSync(callsFile)
+        ? fs
+            .readFileSync(callsFile, 'utf8')
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line))
+        : [],
+    };
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+(bashAvailable ? describe : describe.skip)('PKG: isolated v2 maintenance tags', () => {
+  const versions = ['2.6.3', '2.6.4', '2.6.5'];
+
+  it('assigns only v2 to the three published legacy packages without requiring nacos-common', () => {
+    const result = executeLegacyTag(['v2'], versions);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(
+      result.calls.sort(),
+      bridges.map((name, index) => ['dist-tag', 'add', `${name}@${versions[index]}`, 'v2']).sort(),
+    );
+  });
+
+  for (const tag of ['latest', 'next', 'rc', 'v2$(touch injected)']) {
+    it(`rejects the non-maintenance tag ${JSON.stringify(tag)} before any registry command`, () => {
+      const result = executeLegacyTag([tag], versions);
+      assert.notEqual(result.status, 0);
+      assert.deepEqual(result.calls, []);
+    });
+  }
+
+  for (const [index, name] of bridges.entries()) {
+    it(`preflights every package and rejects 3.x ${name} without partial tag writes`, () => {
+      const invalid = [...versions];
+      invalid[index] = '3.0.0';
+      const result = executeLegacyTag(['v2'], invalid);
+      assert.notEqual(result.status, 0);
+      assert.deepEqual(result.calls, []);
+    });
+  }
+
+  it('rejects missing or extra tag arguments without registry commands', () => {
+    for (const args of [[], ['v2', 'latest']]) {
+      const result = executeLegacyTag(args, versions);
+      assert.notEqual(result.status, 0);
+      assert.deepEqual(result.calls, []);
+    }
+  });
+
+  it('rejects malformed maintenance versions before any registry command', () => {
+    const result = executeLegacyTag(['v2'], ['2.6.03', ...versions.slice(1)]);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.calls, []);
+  });
+
+  it('rejects a renamed package instead of tagging an unintended npm package', () => {
+    const result = executeLegacyTag(['v2'], versions, ['@nacos-group/client', ...bridges.slice(1)]);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(result.calls, []);
+  });
+});
