@@ -2,6 +2,7 @@
   "name": "nacos-sdk-nodejs",
   "version": "3.0.0-beta.0",
   "private": true,
+  "packageManager": "pnpm@10.34.9",
   "description": "Nacos Node.js SDK workspace",
   "license": "Apache-2.0",
   "engines": {
@@ -9,6 +10,7 @@
   },
   "scripts": {
     "build": "pnpm -r run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "clean": "pnpm -r run clean",
     "lint": "eslint packages test scripts/*.js",
     "format": "node scripts/format.js",
@@ -20,7 +22,7 @@
     "test:integration:http": "mocha \"test/integration/http/**/*.test.ts\"",
     "test:package": "node test/package/verify.js",
     "cov": "c8 mocha \"test/unit/**/*.test.ts\" \"test/contract/**/*.test.ts\"",
-    "ci": "pnpm run lint && pnpm run format && pnpm run test:unit && pnpm run test:contract"
+    "ci": "pnpm run typecheck && pnpm run lint && pnpm run format && pnpm run test:unit && pnpm run test:contract"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

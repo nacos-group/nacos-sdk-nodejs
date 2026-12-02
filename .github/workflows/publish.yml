@@ -38,8 +38,6 @@ jobs:
           RELEASE_TAG: ${{ inputs.dist-tag }}
 
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -47,6 +45,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm run test:unit
       - run: pnpm run test:contract

@@ -2,9 +2,21 @@
 
 Nacos client for Node.js, with naming and config in one package.
 
+This checkout contains unreleased 3.x. The install commands below require the
+corresponding version and dist-tag to have been published.
+
 ```bash
+# After beta publication:
+npm install @nacos-group/client@next
+# After rc publication:
+npm install @nacos-group/client@rc
+# After stable 3.x publication as latest:
 npm install @nacos-group/client
 ```
+
+Beta publishes only this package. Legacy bridges start at `3.0.0-rc.1` and can
+be installed as `nacos@rc`, `nacos-naming@rc`, or `nacos-config@rc` only after that
+rc is published. See [release channels](https://github.com/nacos-group/nacos-sdk-nodejs#release-channels).
 
 ```js
 const { NacosNamingClient } = require('@nacos-group/client/naming');
@@ -19,10 +31,13 @@ The package root re-exports both clients. Subpaths:
 | `@nacos-group/client/naming` | `NacosNamingClient` and naming models. |
 | `@nacos-group/client/config` | `NacosConfigClient` and config models. |
 
-Requires Node.js 18 or later. The default transport is gRPC (Nacos 2.x and 3.x);
-`transport: 'http'` is available for Nacos 2.x. See the
-[repository README](https://github.com/nacos-group/nacos-sdk-nodejs#readme) for usage,
-options, and migration notes.
+Requires Node.js >=18. See the repository README for
+[compatibility](https://github.com/nacos-group/nacos-sdk-nodejs#compatibility),
+[usage](https://github.com/nacos-group/nacos-sdk-nodejs#usage),
+[options](https://github.com/nacos-group/nacos-sdk-nodejs#client-options), and
+[package migration notes](https://github.com/nacos-group/nacos-sdk-nodejs#package-migration-notes).
+The migration notes distinguish this checkout's package/toolchain work from the
+3.x runtime targets; preserving an import does not guarantee unchanged behavior.
 
 ## License
 

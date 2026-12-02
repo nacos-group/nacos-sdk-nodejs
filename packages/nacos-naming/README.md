@@ -1,106 +1,35 @@
 # nacos-naming
 
-[![NPM version][npm-image]][npm-url]
-[![build status][travis-image]][travis-url]
-[![David deps][david-image]][david-url]
-
-[npm-image]: https://img.shields.io/npm/v/ali-ons.svg?style=flat-square
-[npm-url]: https://npmjs.org/package/ali-ons
-[travis-image]: https://img.shields.io/travis/ali-sdk/ali-ons.svg?style=flat-square
-[travis-url]: https://travis-ci.org/ali-sdk/ali-ons
-[david-image]: https://img.shields.io/david/ali-sdk/ali-ons.svg?style=flat-square
-[david-url]: https://david-dm.org/ali-sdk/ali-ons
-
-[Nacos](https://nacos.io/en-us/) Node.js SDK
+The 3.x `nacos-naming` package is an import-compatibility bridge that re-exports
+`@nacos-group/client/naming`, including `NacosNamingClient` and naming models.
 
 ## Install
 
+This checkout prepares unreleased 3.x. Bridges are not published during beta;
+they start at `3.0.0-rc.1`. Use this command only after the corresponding rc and
+dist-tag have been published, not merely after this PR is merged:
+
 ```bash
-npm install nacos-naming --save
+npm install nacos-naming@rc
 ```
-
-## Usage
-
-### Service Discovery
 
 ```js
-'use strict';
-
-const NacosNamingClient = require('nacos-naming').NacosNamingClient;
-const logger = console;
-
-const client = new NacosNamingClient({
-  logger,
-  serverList: '127.0.0.1:8848', // replace to real nacos serverList
-  namespace: 'public',
-});
-await client.ready();
-
-const serviceName = 'nodejs.test.domain';
-
-// registry instance
-await client.registerInstance(serviceName, {
-  ip: '1.1.1.1',
-  port: 8080,
-});
-await client.registerInstance(serviceName, {
-  ip: '2.2.2.2',
-  port: 8080,
-});
-
-// subscribe instance
-client.subscribe(serviceName, (hosts) => {
-  console.log(hosts);
-});
-
-// deregister instance
-await client.deregisterInstance(serviceName, {
-  ip: '1.1.1.1',
-  port: 8080,
-});
+const { NacosNamingClient } = require('nacos-naming');
+// Preferred entry for new code:
+const naming = require('@nacos-group/client/naming');
 ```
 
-## APIs
+Requires Node.js >=18. The bridge preserves the import entry point only; it
+contains no runtime implementation and does not guarantee a transparent
+behavioral upgrade or every old internal export.
 
-### Service Discovery
-
-- `registerInstance(serviceName, instance, [groupName])` Register an instance to service.
-  - serviceName {String} Service name
-  - instance {Instance}
-    - ip {String} IP of instance
-    - port {Number} Port of instance
-    - [weight] {Number} weight of the instance, default is 1.0
-    - [ephemeral] {Boolean} active until the client is alive, default is true
-    - [clusterName] {String} Virtual cluster name
-  - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `deregisterInstance(serviceName, ip, port, [cluster])` Delete instance from service.
-  - serviceName {String} Service name
-  - instance {Instance}
-    - ip {String} IP of instance
-    - port {Number} Port of instance
-    - [weight] {Number} weight of the instance, default is 1.0
-    - [ephemeral] {Boolean} active until the client is alive, default is true
-    - [clusterName] {String} Virtual cluster name
-  - [groupName] {String} group name, default is `DEFAULT_GROUP`
-- `getAllInstances(serviceName, [groupName], [clusters], [subscribe])` Query instance list of service.
-  - serviceName {String} Service name
-  - [groupName] {String} group name, default is `DEFAULT_GROUP`
-  - [clusters] {String} Cluster names
-  - [subscribe] {Boolean} whether subscribe the service, default is true
-- `getServerStatus()` Get the status of nacos server, 'UP' or 'DOWN'.
-- `subscribe(info, listener)` Subscribe the instances of the service
-  - info {Object}|{String} service info, if type is string, it's the serviceName
-  - listener {Function} the listener function
-- `unSubscribe(info, [listener])` Unsubscribe the instances of the service
-  - info {Object}|{String} service info, if type is string, it's the serviceName
-  - listener {Function} the listener function, if not provide, will unSubscribe all listeners under this service
-
-## Questions & Suggestions
-
-Please let us know how can we help. Do check out [issues](https://github.com/nacos-group/nacos-sdk-nodejs/issues) for bug reports or suggestions first.
-
-PR is welcome.
+See the repository README for
+[package migration notes](https://github.com/nacos-group/nacos-sdk-nodejs#package-migration-notes),
+[compatibility](https://github.com/nacos-group/nacos-sdk-nodejs#compatibility), and
+[usage](https://github.com/nacos-group/nacos-sdk-nodejs#usage).
+See the [client README](https://github.com/nacos-group/nacos-sdk-nodejs/blob/master/packages/client/README.md)
+for the supported package entry points.
 
 ## License
 
-[Apache License V2](LICENSE)
+[Apache License V2](https://github.com/nacos-group/nacos-sdk-nodejs/blob/master/LICENSE)

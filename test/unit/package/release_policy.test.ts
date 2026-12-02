@@ -428,6 +428,66 @@ describe('PKG: publish workflow wiring and public manifest', () => {
   });
 });
 
+describe('PKG: independent type checking', () => {
+  it('rejects type errors in source, unit, contract and both integration suites', function () {
+    this.timeout(60000);
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    assert.equal(
+      typeof manifest.scripts.typecheck,
+      'string',
+      'Missing independent typecheck script',
+    );
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nacos-typecheck-'));
+    const files = [
+      'packages/client/src/probe.ts',
+      'test/unit/probe.test.ts',
+      'test/contract/probe.test.ts',
+      'test/integration/grpc/probe.test.ts',
+      'test/integration/http/probe.test.ts',
+    ];
+    const valid = 'export const value: number = 1;\n';
+    try {
+      fs.writeFileSync(
+        path.join(cwd, 'package.json'),
+        JSON.stringify({ scripts: { typecheck: manifest.scripts.typecheck } }),
+      );
+      for (const name of ['tsconfig.json', 'tsconfig.base.json']) {
+        fs.copyFileSync(path.join(root, name), path.join(cwd, name));
+      }
+      fs.symlinkSync(path.join(root, 'node_modules'), path.join(cwd, 'node_modules'), 'junction');
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+        fs.writeFileSync(path.join(cwd, file), valid);
+      }
+      const run = () => {
+        const result = spawnSync(manifest.scripts.typecheck, {
+          cwd,
+          shell: true,
+          env: {
+            ...process.env,
+            PATH: [path.join(root, 'node_modules/.bin'), process.env.PATH].join(path.delimiter),
+          },
+          encoding: 'utf8',
+          timeout: 10000,
+        });
+        assert.ifError(result.error);
+        return result;
+      };
+      const baseline = run();
+      assert.equal(baseline.status, 0, baseline.stdout + baseline.stderr);
+      for (const file of files) {
+        fs.writeFileSync(path.join(cwd, file), "export const value: number = 'not-a-number';\n");
+        const result = run();
+        assert.notEqual(result.status, 0, `Type error was ignored in ${file}`);
+        assert.match(result.stdout + result.stderr, /TS2322/);
+        fs.writeFileSync(path.join(cwd, file), valid);
+      }
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
 function executeLegacyTag(args: string[], versions: string[], manifestNames?: string[]) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'nacos-v2-tag-'));
   const names = bridges;
