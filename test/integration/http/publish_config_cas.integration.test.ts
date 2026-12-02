@@ -24,7 +24,7 @@ import * as assert from 'assert';
 
 const httpclient = require('urllib');
 
-// 需要一个可用的 Nacos server（CI 的 integration-http job 会启动 nacos/nacos-server:v2.5.2）
+// 需要一个可用的 Nacos server（CI 的 integration-http job 会启动 nacos/nacos-server:v2.5.5）
 const SERVER_ADDR = process.env.NACOS_SERVER_ADDR || '127.0.0.1:8848';
 const GROUP = 'DEFAULT_GROUP';
 const cacheDir = path.join(__dirname, '.cache_cas_integration');

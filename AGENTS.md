@@ -76,7 +76,7 @@ Integration tests need a running Nacos server:
 # Nacos 3.2, gRPC transport (default)
 pnpm run test:integration:grpc
 
-# Nacos 2.5.2, transport: 'http' (the 3.x server removed the v1 HTTP API)
+# Nacos 2.5.5, transport: 'http' (the 3.x server removed the v1 HTTP API)
 pnpm run test:integration:http
 ```
 
