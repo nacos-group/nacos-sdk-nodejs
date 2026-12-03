@@ -37,7 +37,7 @@ describe('test/naming/service_info.test.js', () => {
           enabled: true,
           ephemeral: true,
           metadata: {},
-        },
+        } as unknown as ServiceInfo['hosts'][number],
       ],
     });
     assert(serviceInfo.ipCount === 1);

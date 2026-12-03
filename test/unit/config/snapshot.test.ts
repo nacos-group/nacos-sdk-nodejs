@@ -20,13 +20,13 @@ import { createDefaultConfiguration } from '../../support/config';
 const fs = require('mz/fs');
 const path = require('path');
 const mm = require('mm');
-const assert = require('assert');
+import * as assert from 'assert';
 const { rimraf } = require('mz-modules');
 
 const cacheDir = path.join(__dirname, '.cache');
 
 describe('test/snapshot.test.ts', () => {
-  let snapshot;
+  let snapshot: Snapshot;
   before(async () => {
     const configuration = createDefaultConfiguration({
       cacheDir,
@@ -56,36 +56,45 @@ describe('test/snapshot.test.ts', () => {
     it('should delete snapshot ok', async () => {
       const key = 'foo';
       await snapshot.save(key, 'bar');
-      let isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      let isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(isExist);
       await snapshot.delete(key);
-      isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(!isExist);
     });
 
     it('should throw error if  batchSave param not Array', async () => {
-      let error;
+      let error: unknown;
       try {
-        await snapshot.batchSave({ key: 'key', value: 'value' });
+        await snapshot.batchSave({ key: 'key', value: 'value' } as unknown as Parameters<
+          Snapshot['batchSave']
+        >[0]);
       } catch (err) {
         error = err;
       }
-      assert(error);
+      assert(error instanceof Error);
       assert(error.message === '[diamond#Snapshot] batchSave(arr) arr should be an Array.');
     });
 
     it('should emit error when save error', async () => {
       mm.error(fs, 'writeFile', 'mock error');
       const key = 'key';
-      let error;
+      let error: unknown;
       try {
         await Promise.all([snapshot.await('error'), snapshot.save(key, 'content')]);
       } catch (err) {
         error = err;
       }
-      assert(error && error.name === 'SnapshotWriteError');
+      assert(error instanceof Error);
+      assert(error.name === 'SnapshotWriteError');
       assert(error.message === 'mock error');
-      const isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      const isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(!isExist);
     });
 
@@ -93,15 +102,18 @@ describe('test/snapshot.test.ts', () => {
       mm.error(fs, 'readFile', 'mock error');
       const key = 'key';
       await snapshot.save(key, 'content');
-      let error;
+      let error: unknown;
       try {
         await Promise.all([snapshot.await('error'), snapshot.get(key)]);
       } catch (err) {
         error = err;
       }
-      assert(error && error.name === 'SnapshotReadError');
+      assert(error instanceof Error);
+      assert(error.name === 'SnapshotReadError');
       assert(error.message === 'mock error');
-      const isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      const isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(isExist);
     });
 
@@ -110,10 +122,14 @@ describe('test/snapshot.test.ts', () => {
       await snapshot.save(key, 'value');
       const value = await snapshot.get(key);
       assert(value === 'value');
-      let isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      let isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(isExist);
       await snapshot.delete(key);
-      isExist = await fs.exists(snapshot.getSnapshotFile(key));
+      isExist = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
       assert(!isExist);
       await snapshot.delete(key);
     });
@@ -122,14 +138,15 @@ describe('test/snapshot.test.ts', () => {
       mm.error(require('fs'), 'unlink', 'mock error');
       const key = 'foo1';
       await snapshot.save(key, 'value');
-      let error;
+      let error: unknown;
       try {
         await Promise.all([snapshot.await('error'), snapshot.delete(key)]);
       } catch (err) {
         error = err;
       }
-      assert(error && error.name === 'SnapshotDeleteError');
-      assert(error.key === key);
+      assert(error instanceof Error);
+      assert(error.name === 'SnapshotDeleteError');
+      assert('key' in error && error.key === key);
       assert(error.message === 'mock error');
     });
 

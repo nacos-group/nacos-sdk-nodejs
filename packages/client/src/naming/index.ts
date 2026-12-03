@@ -17,10 +17,16 @@
 
 export { NacosNamingClient } from './client';
 export { Instance } from './instance';
-export { NamingProxy } from './proxy';
-export { GrpcNamingProxy } from './grpc_proxy';
-export { HostReactor } from './host_reactor';
-export { BeatReactor } from './beat_reactor';
-export { PushReceiver } from './push_receiver';
 export { ServiceInfo } from './service_info';
-export * from './interface';
+export type {
+  NacosNamingClientOptions,
+  NamingLogger,
+  NamingCredentialsProvider,
+  NamingCredentialsProviderOptions,
+  NamingListener,
+  InstanceOptions,
+  Host,
+  Hosts,
+  SubscribeInfo,
+  ServiceInfoData,
+} from './interface';

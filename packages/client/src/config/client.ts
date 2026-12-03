@@ -18,6 +18,10 @@ import {
   BaseClient,
   ClientOptionKeys,
   ClientOptions,
+  CommonInputOptions,
+  ConfigHttpAgent,
+  ConfigHttpClient,
+  ConfigListener,
   IClientWorker,
   IConfiguration,
   IServerListManager,
@@ -29,7 +33,6 @@ import { ClientWorker } from './client_worker';
 import { Snapshot } from './snapshot';
 import { CURRENT_UNIT, DEFAULT_OPTIONS } from './const';
 
-type ConfigListener = (...args: any[]) => any;
 import { checkParameters } from './utils';
 import { HttpAgent } from './http_agent';
 import { Configuration } from './configuration';
@@ -40,7 +43,9 @@ import { GrpcConnection, GrpcTransportClient } from '../remote';
 import * as assert from 'assert';
 import * as path from 'path';
 
-const Base = require('sdk-base');
+import type SdkBase from 'sdk-base';
+
+const Base: typeof SdkBase = require('sdk-base');
 
 /** gRPC 模式下本地容灾文件的轮询检查间隔（毫秒）。 */
 const FAILOVER_CHECK_INTERVAL = 10000;
@@ -58,18 +63,19 @@ interface GrpcFailoverState {
 }
 
 export class DataClient extends Base implements BaseClient {
+  declare options: ClientOptions & { configuration: IConfiguration };
   private clients: Map<string, IClientWorker>;
   private configuration: IConfiguration;
   protected snapshot: ISnapshot;
   protected serverMgr: IServerListManager | null;
-  protected httpAgent;
+  protected httpAgent: ConfigHttpAgent | null;
   private _transport: 'grpc' | 'http';
   private _grpcConnection: GrpcConnection | null;
   private _grpcTransportClient: GrpcTransportClient | null;
   private _grpcConfigProxy: GrpcConfigProxy | null;
   private _grpcSubscribers: Map<string, ConfigListener[]> | null;
   private _grpcFailoverState: Map<string, GrpcFailoverState> | null;
-  private _failoverWatcher: any;
+  private _failoverWatcher: NodeJS.Timeout | null;
   private _grpcOpQueue: KeyedAsyncQueue | null;
   private _closed: boolean;
   private _failoverChecking: boolean;
@@ -94,7 +100,7 @@ export class DataClient extends Base implements BaseClient {
     this._failoverChecking = false;
 
     this.snapshot = this.getSnapshot();
-    (<any>this.snapshot).on('error', (err) => this.throwError(err));
+    this.snapshot.on('error', (err) => this.throwError(err));
 
     if (this._transport === 'grpc') {
       // gRPC mode: skip ServerListManager and HttpAgent; set up gRPC stack
@@ -139,14 +145,17 @@ export class DataClient extends Base implements BaseClient {
         logger,
       });
 
-      this._grpcConfigProxy.on('configChanged', ({ dataId, group, tenant }) => {
-        // Emit so subscribers can be notified
-        this.emit('configChanged', { dataId, group, tenant });
-      });
+      this._grpcConfigProxy.on(
+        'configChanged',
+        ({ dataId, group, tenant }: { dataId: string; group: string; tenant?: string }) => {
+          // Emit so subscribers can be notified
+          this.emit('configChanged', { dataId, group, tenant });
+        },
+      );
     } else {
       // HTTP mode: original initialization
       this.serverMgr = this.getServerListManager();
-      (<any>this.serverMgr).on('error', (err) => this.throwError(err));
+      this.serverMgr.on('error', (err) => this.throwError(err));
 
       const CustomHttpAgent = this.configuration.get(ClientOptionKeys.HTTP_AGENT);
       this.httpAgent = CustomHttpAgent
@@ -176,11 +185,11 @@ export class DataClient extends Base implements BaseClient {
     }
   }
 
-  get appName() {
+  get appName(): string | undefined {
     return this.configuration.get(ClientOptionKeys.APPNAME);
   }
 
-  get httpclient() {
+  get httpclient(): ConfigHttpClient {
     return this.configuration.get(ClientOptionKeys.HTTPCLIENT);
   }
 
@@ -188,7 +197,7 @@ export class DataClient extends Base implements BaseClient {
    * 获取当前机器所在机房
    * @return {String} currentUnit
    */
-  async getCurrentUnit() {
+  async getCurrentUnit(): Promise<string> {
     if (!this.serverMgr) {
       return 'gRPC';
     }
@@ -199,7 +208,7 @@ export class DataClient extends Base implements BaseClient {
    * 获取所有单元信息
    * @return {Array} units
    */
-  async getAllUnits() {
+  async getAllUnits(): Promise<string[]> {
     if (!this.serverMgr) {
       return [];
     }
@@ -215,7 +224,7 @@ export class DataClient extends Base implements BaseClient {
    * @param {Function} listener - listener
    * @return {DataClient} self
    */
-  subscribe(info, listener) {
+  subscribe(info: CommonInputOptions, listener: ConfigListener): this {
     const { dataId, group } = info;
     checkParameters(dataId, group);
     // 已关闭：subscribe 直接 no-op —— 不新增 listener / 不启动 watcher / 不发起 get / addListener
@@ -227,9 +236,12 @@ export class DataClient extends Base implements BaseClient {
       const key = `${dataId}@@${group}`;
       if (!this._grpcSubscribers) {
         this._grpcSubscribers = new Map();
-        this._grpcConfigProxy.on('configChanged', (evt) => {
-          this._onGrpcConfigChanged(evt);
-        });
+        this._grpcConfigProxy.on(
+          'configChanged',
+          (evt: { dataId: string; group: string; tenant?: string }) => {
+            this._onGrpcConfigChanged(evt);
+          },
+        );
       }
       const listeners = this._grpcSubscribers.get(key) || [];
       listeners.push(listener);
@@ -267,7 +279,7 @@ export class DataClient extends Base implements BaseClient {
     return this;
   }
 
-  unSubscribe(info, listener) {
+  unSubscribe(info: CommonInputOptions, listener?: ConfigListener): this {
     const { dataId, group } = info;
     checkParameters(dataId, group);
 
@@ -323,7 +335,7 @@ export class DataClient extends Base implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {String} value
    */
-  async getConfig(dataId, group, options?) {
+  async getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string | null> {
     checkParameters(dataId, group);
     if (this._grpcConfigProxy) {
       // 带本地容灾读取：failover > 服务端 > 快照（对齐 Java SDK 读优先级）
@@ -342,7 +354,7 @@ export class DataClient extends Base implements BaseClient {
    * 查询租户下的所有的配置
    * @return {Array} config
    */
-  async getConfigs() {
+  async getConfigs(): Promise<null> {
     const client = this.getClient();
     return await client.getConfigs();
   }
@@ -357,7 +369,12 @@ export class DataClient extends Base implements BaseClient {
    *   - {String} type - config type, e.g., 'text', 'json', 'xml', 'html', 'properties', 'yaml', etc.
    * @return {Boolean} success
    */
-  async publishSingle(dataId, group, content, options?: UnitOptions) {
+  async publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group);
     if (this._grpcConfigProxy) {
       return await this._grpcConfigProxy.publishSingle(
@@ -383,7 +400,13 @@ export class DataClient extends Base implements BaseClient {
    *   - {String} type - config type, e.g., 'text', 'json', 'xml', 'html', 'properties', 'yaml', etc.
    * @return {Boolean} success, false when casMd5 mismatched (gRPC transport)
    */
-  async publishConfigCas(dataId, group, content, casMd5, options?: UnitOptions) {
+  async publishConfigCas(
+    dataId: string,
+    group: string,
+    content: string,
+    casMd5: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group);
     if (!casMd5) {
       throw new Error(
@@ -412,7 +435,7 @@ export class DataClient extends Base implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Boolean} success
    */
-  async remove(dataId, group, options?) {
+  async remove(dataId: string, group: string, options?: UnitOptions): Promise<boolean> {
     checkParameters(dataId, group);
     if (this._grpcConfigProxy) {
       const key = this._getSnapshotKey(dataId, group);
@@ -446,7 +469,7 @@ export class DataClient extends Base implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Array} result
    */
-  async batchGetConfig(dataIds, group, options) {
+  async batchGetConfig(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
     const client = this.getClient(options);
     return await client.batchGetConfig(dataIds, group);
@@ -463,7 +486,7 @@ export class DataClient extends Base implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Object} result
    */
-  async batchQuery(dataIds, group, options) {
+  async batchQuery(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
     const client = this.getClient(options);
     return await client.batchQuery(dataIds, group);
@@ -476,7 +499,7 @@ export class DataClient extends Base implements BaseClient {
    * @param {String} content - config value
    * @return {Boolean} success
    */
-  async publishToAllUnit(dataId, group, content) {
+  async publishToAllUnit(dataId: string, group: string, content: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
     await units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content));
@@ -489,7 +512,7 @@ export class DataClient extends Base implements BaseClient {
    * @param {String} group - group name of the data
    * @return {Boolean} success
    */
-  async removeToAllUnit(dataId, group) {
+  async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
     await units.map((unit) => this.getClient({ unit }).remove(dataId, group));
@@ -499,7 +522,13 @@ export class DataClient extends Base implements BaseClient {
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async publishAggr(dataId, group, datumId, content, options) {
+  async publishAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group, datumId);
     const client = this.getClient(options);
     return await client.publishAggr(dataId, group, datumId, content);
@@ -508,13 +537,18 @@ export class DataClient extends Base implements BaseClient {
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async removeAggr(dataId, group, datumId, options) {
+  async removeAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    options?: UnitOptions,
+  ): Promise<null> {
     checkParameters(dataId, group, datumId);
     const client = this.getClient(options);
     return await client.removeAggr(dataId, group, datumId);
   }
 
-  close() {
+  close(): void {
     if (this._closed) {
       return;
     }
@@ -541,7 +575,9 @@ export class DataClient extends Base implements BaseClient {
     this.clients.clear();
   }
 
-  protected getClient(options: { unit?: string; group?; dataId? } = {}): IClientWorker {
+  protected getClient(
+    options: { unit?: string; group?: string; dataId?: string } = {},
+  ): IClientWorker {
     if (!options.unit) {
       options.unit = CURRENT_UNIT;
     }
@@ -570,7 +606,7 @@ export class DataClient extends Base implements BaseClient {
    * @return {void}
    * @private
    */
-  private throwError(err) {
+  private throwError(err: unknown): void {
     if (err) {
       setImmediate(() => this.emit('error', err));
     }
@@ -584,14 +620,14 @@ export class DataClient extends Base implements BaseClient {
    * @param content - 通知内容
    * @private
    */
-  private _notifyGrpcListeners(listeners: ConfigListener[], content: string): void {
+  private _notifyGrpcListeners(listeners: ConfigListener[], content: string | null): void {
     for (const fn of listeners) {
       try {
-        const ret: any = fn(content);
+        const ret = fn(content);
         // 监听器可能是 async：其返回的 rejected promise 不会被 try/catch 捕获，
         // 需显式挂 rejection 分支路由到 throwError，避免泄漏为 unhandledRejection 而击垮进程
-        if (ret && typeof ret.then === 'function') {
-          ret.then(undefined, (err: Error) => this.throwError(err));
+        if (ret && typeof (ret as { then?: unknown }).then === 'function') {
+          (ret as PromiseLike<unknown>).then(undefined, (err: unknown) => this.throwError(err));
         }
       } catch (err) {
         this.throwError(err);
@@ -603,7 +639,7 @@ export class DataClient extends Base implements BaseClient {
    * 供其他包覆盖
    * @param options
    */
-  protected getClientWorker(options): IClientWorker {
+  protected getClientWorker(options: { configuration: IConfiguration }): IClientWorker {
     return new ClientWorker(options);
   }
 

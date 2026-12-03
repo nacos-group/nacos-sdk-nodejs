@@ -15,7 +15,9 @@
  * limitations under the License.
  */
 
-import { ClientWorker, ServerListManager, Snapshot } from '../../../packages/client/src/config';
+import { ClientWorker } from '../../../packages/client/src/config/client_worker';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { DataClient } from '../../../packages/client/src/config/client';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { KeyedAsyncQueue } from '../../../packages/client/src/config/keyed_queue';
@@ -240,15 +242,22 @@ describe('test/local_cache.test.ts', () => {
       await mkdirp(path.dirname(failoverFile));
       await fs.writeFile(failoverFile, 'failover-content');
 
-      let captured;
-      mm(client.httpAgent, 'request', async (path, options) => {
-        captured = options;
-        return '';
-      });
+      let captured: Parameters<HttpAgent['request']>[1];
+      mm(
+        client.httpAgent,
+        'request',
+        async (...[_path, options]: Parameters<HttpAgent['request']>) => {
+          captured = options;
+          return '';
+        },
+      );
       await (client as any).checkServerConfigInfo();
 
       assert((client as any).subscriptions.get(failoverKey).useFailover === true);
+      assert(captured);
+      assert(captured.data);
       const probing = captured.data['Listening-Configs'];
+      assert(typeof probing === 'string');
       assert(probing.includes('probe-keep-data-id'));
       assert(!probing.includes('probe-skip-data-id'));
     });
@@ -350,13 +359,13 @@ describe('test/local_cache.test.ts', () => {
     // 直接种入订阅与容灾状态，绕开异步 subscribe 初始化，确定性地驱动热切换检查
     function seedGrpcSubscription(client: DataClient, dataId: string, group: string) {
       const key = `${dataId}@@${group}`;
-      const received: string[] = [];
+      const received: (string | null)[] = [];
       const anyClient = client as any;
       if (!anyClient._grpcSubscribers) {
         anyClient._grpcSubscribers = new Map();
       }
       anyClient._grpcSubscribers.set(key, [
-        (content: string) => {
+        (content: string | null) => {
           received.push(content);
         },
       ]);
@@ -520,8 +529,8 @@ describe('test/local_cache.test.ts', () => {
       let serverContent = 'server-config';
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
-      const received: string[] = [];
-      client.subscribe({ dataId: 'push-ok-data-id', group: 'fo-group' }, (content: string) =>
+      const received: (string | null)[] = [];
+      client.subscribe({ dataId: 'push-ok-data-id', group: 'fo-group' }, (content: string | null) =>
         received.push(content),
       );
       await sleep(100);
@@ -541,8 +550,8 @@ describe('test/local_cache.test.ts', () => {
       let serverContent = 'server-config';
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
-      const received: string[] = [];
-      client.subscribe({ dataId: 'push-data-id', group: 'fo-group' }, (content: string) =>
+      const received: (string | null)[] = [];
+      client.subscribe({ dataId: 'push-data-id', group: 'fo-group' }, (content: string | null) =>
         received.push(content),
       );
       await sleep(100);
@@ -598,8 +607,8 @@ describe('test/local_cache.test.ts', () => {
         addCalls++;
       });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
-      const received: string[] = [];
-      const listener = (content: string) => received.push(content);
+      const received: (string | null)[] = [];
+      const listener = (content: string | null) => received.push(content);
 
       client.subscribe({ dataId: 'lif-a-data-id', group: 'fo-group' }, listener);
       await flush(); // 初始化停在服务端拉取处
@@ -621,9 +630,9 @@ describe('test/local_cache.test.ts', () => {
         addCalls++;
       });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
-      const received: string[] = [];
+      const received: (string | null)[] = [];
 
-      client.subscribe({ dataId: 'lif-b-data-id', group: 'fo-group' }, (content: string) =>
+      client.subscribe({ dataId: 'lif-b-data-id', group: 'fo-group' }, (content: string | null) =>
         received.push(content),
       );
       await flush();
@@ -651,8 +660,8 @@ describe('test/local_cache.test.ts', () => {
         return 'new'; // event2 -> 'new'
       });
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
-      const received: string[] = [];
-      client.subscribe({ dataId: 'ord-data-id', group: 'fo-group' }, (content: string) =>
+      const received: (string | null)[] = [];
+      client.subscribe({ dataId: 'ord-data-id', group: 'fo-group' }, (content: string | null) =>
         received.push(content),
       );
       await flush(); // 初始化完成（call 1 -> 'init'）
@@ -722,13 +731,13 @@ describe('test/local_cache.test.ts', () => {
         addCalls++;
         listenerAdded.resolve();
       });
-      const received: string[] = [];
+      const received: (string | null)[] = [];
       const dataId = 'init-race-data-id';
       const group = 'fo-group';
       const snapshotKey = (client as any)._getSnapshotKey(dataId, group);
       const failoverFile = (client as any).snapshot.getFailoverFile(snapshotKey);
 
-      client.subscribe({ dataId, group }, (content: string) => received.push(content));
+      client.subscribe({ dataId, group }, (content: string | null) => received.push(content));
       await serverFetchStarted.promise;
       await mkdirp(path.dirname(failoverFile));
       await fs.writeFile(failoverFile, 'failover-v1');
@@ -755,8 +764,8 @@ describe('test/local_cache.test.ts', () => {
       mm((client as any)._grpcConfigProxy, 'addListener', async () => {
         added.resolve();
       });
-      const received: string[] = [];
-      client.subscribe({ dataId: 'pre-fo-data-id', group: 'fo-group' }, (content: string) =>
+      const received: (string | null)[] = [];
+      client.subscribe({ dataId: 'pre-fo-data-id', group: 'fo-group' }, (content: string | null) =>
         received.push(content),
       );
       await added.promise;
@@ -775,10 +784,10 @@ describe('test/local_cache.test.ts', () => {
         addCalls++;
       });
       mm((client as any)._grpcConfigProxy, 'removeListener', async () => {});
-      const r1: string[] = [];
-      const r2: string[] = [];
-      const l1 = (content: string) => r1.push(content);
-      const l2 = (content: string) => r2.push(content);
+      const r1: (string | null)[] = [];
+      const r2: (string | null)[] = [];
+      const l1 = (content: string | null) => r1.push(content);
+      const l2 = (content: string | null) => r2.push(content);
 
       client.subscribe({ dataId: 'dbl-data-id', group: 'fo-group' }, l1);
       client.subscribe({ dataId: 'dbl-data-id', group: 'fo-group' }, l2);
@@ -1075,13 +1084,13 @@ describe('test/local_cache.test.ts', () => {
       const client = createGrpcClient();
       const anyClient = client as any;
       const key = 'p24-fo@@fo-group';
-      const received: string[] = [];
+      const received: (string | null)[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
         () => {
           throw new Error('fo-listener-boom');
         },
-        (c: string) => {
+        (c: string | null) => {
           received.push(c);
         },
       ]);
@@ -1118,13 +1127,13 @@ describe('test/local_cache.test.ts', () => {
       const client = createGrpcClient();
       const anyClient = client as any;
       const key = 'p24-push@@fo-group';
-      const received: string[] = [];
+      const received: (string | null)[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
         () => {
           throw new Error('push-listener-boom');
         },
-        (c: string) => {
+        (c: string | null) => {
           received.push(c);
         },
       ]);
@@ -1156,13 +1165,13 @@ describe('test/local_cache.test.ts', () => {
       const client = createGrpcClient();
       const anyClient = client as any;
       const key = 'p24-async@@fo-group';
-      const received: string[] = [];
+      const received: (string | null)[] = [];
       anyClient._grpcSubscribers = new Map();
       anyClient._grpcSubscribers.set(key, [
         async () => {
           throw new Error('async-push-boom');
         },
-        (c: string) => {
+        (c: string | null) => {
           received.push(c);
         },
       ]);

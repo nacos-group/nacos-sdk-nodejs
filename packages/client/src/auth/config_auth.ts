@@ -103,7 +103,7 @@ function normalizeAliyunCredentials(data: any, signatureRegionId?: string): Aliy
   };
 }
 
-function getExpirationTime(credentials: AliyunCredentials): number {
+function getExpirationTime(credentials: AliyunCredentials): number | undefined {
   if (!credentials.expiration) {
     return undefined;
   }
@@ -133,7 +133,10 @@ function isCacheEnabled(configuration: IConfiguration): boolean {
   return value !== false && value !== 'false';
 }
 
-function getCachedCredentials(configuration: IConfiguration, key: string): AliyunCredentials {
+function getCachedCredentials(
+  configuration: IConfiguration,
+  key: string,
+): AliyunCredentials | null {
   const cache = credentialCache.get(configuration);
   if (!cache || cache.key !== key || !isCacheEnabled(configuration)) {
     return null;
@@ -182,7 +185,7 @@ function hasDynamicCredentials(configuration: IConfiguration): boolean {
 async function resolveFromProvider(
   provider: any,
   configuration: IConfiguration,
-): Promise<AliyunCredentials> {
+): Promise<AliyunCredentials | null> {
   if (!provider) {
     return null;
   }
@@ -224,7 +227,7 @@ async function fetchCredentials(
 
 async function resolveDynamicAliyunCredentials(
   configuration: IConfiguration,
-): Promise<AliyunCredentials> {
+): Promise<AliyunCredentials | null> {
   const baseCredentials = resolveAliyunCredentials(configuration);
   const provider = firstNotEmpty([
     configuration.get(ClientOptionKeys.ALIYUN_CREDENTIALS_PROVIDER),

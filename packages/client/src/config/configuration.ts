@@ -17,35 +17,37 @@
 import { ClientOptionKeys, IConfiguration } from './interface';
 
 export class Configuration implements IConfiguration {
-  private innerConfig;
+  private innerConfig: Record<string, unknown>;
 
-  constructor(initConfig) {
-    this.innerConfig = initConfig || {};
+  constructor(initConfig?: object) {
+    this.innerConfig = (initConfig || {}) as Record<string, unknown>;
   }
 
-  merge(config) {
+  merge(config: object): this {
     this.innerConfig = Object.assign(this.innerConfig, config);
     return this;
   }
 
-  attach(config): Configuration {
+  attach(config: object): Configuration {
     return new Configuration(Object.assign({}, this.innerConfig, config));
   }
 
-  get(configKey?: ClientOptionKeys) {
+  get(): Record<string, unknown>;
+  get(configKey: ClientOptionKeys): unknown;
+  get(configKey?: ClientOptionKeys): unknown {
     return configKey ? this.innerConfig[configKey] : this.innerConfig;
   }
 
-  has(configKey: ClientOptionKeys) {
+  has(configKey: ClientOptionKeys): boolean {
     return !!this.innerConfig[configKey];
   }
 
-  set(configKey: ClientOptionKeys, target: any) {
+  set(configKey: ClientOptionKeys, target: unknown): this {
     this.innerConfig[configKey] = target;
     return this;
   }
 
-  modify(configKey: ClientOptionKeys, changeHandler: (target: any) => any) {
+  modify(configKey: ClientOptionKeys, changeHandler: (target: unknown) => unknown): this {
     this.innerConfig[configKey] = changeHandler.call(this, this.innerConfig[configKey]);
     return this;
   }

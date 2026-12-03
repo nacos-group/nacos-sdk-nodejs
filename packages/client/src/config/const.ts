@@ -16,7 +16,7 @@
  */
 import * as urllib from 'urllib';
 import * as path from 'path';
-import * as osenv from 'osenv';
+const osenv = require('osenv') as { home(): string };
 
 export const DEFAULT_GROUP = 'DEFAULT_GROUP';
 

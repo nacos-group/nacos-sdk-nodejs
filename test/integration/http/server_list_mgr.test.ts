@@ -14,14 +14,14 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { ServerListManager } from '../../../packages/client/src/config';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
 import { createDefaultConfiguration } from '../../support/config';
 
 const fs = require('mz/fs');
 const path = require('path');
-const http = require('http');
+import * as http from 'http';
 const mm = require('mm');
-const assert = require('assert');
+import * as assert from 'assert';
 const pedding = require('pedding');
 const httpclient = require('urllib');
 const { rimraf, sleep } = require('mz-modules');
@@ -95,14 +95,18 @@ describe('test/server_list_mgr.test.ts', () => {
         let host = start;
         for (let i = 0; i < total - 1; i++) {
           await serverManager.updateCurrentServer();
-          host = await serverManager.getCurrentServerAddr();
+          const nextHost = await serverManager.getCurrentServerAddr();
+          assert(nextHost);
+          host = nextHost;
           assert(!seen.has(host), `rotation revisited ${host} before covering all hosts`);
           seen.add(host);
         }
         // After visiting every host exactly once, one more rotation must
         // wrap back to the starting host.
         await serverManager.updateCurrentServer();
-        host = await serverManager.getCurrentServerAddr();
+        const wrappedHost = await serverManager.getCurrentServerAddr();
+        assert(wrappedHost);
+        host = wrappedHost;
         assert(seen.size === total);
         assert(host === start);
       });
@@ -186,13 +190,14 @@ describe('test/server_list_mgr.test.ts', () => {
 
       it('should _syncServers periodically', async () => {
         mm.error(serverManager, 'fetchServerList', 'mock error');
-        let error;
+        let error: unknown;
         try {
           await serverManager.await('error');
         } catch (err) {
           error = err;
         }
-        assert(error && error.name === 'NacosUpdateServersError');
+        assert(error instanceof Error);
+        assert(error.name === 'NacosUpdateServersError');
         assert(error.message.includes('mock error'));
       });
 
@@ -235,6 +240,7 @@ describe('test/server_list_mgr.test.ts', () => {
 
     it('should get server from direct mode', async () => {
       const addr = await serverManager.getServerInCache();
+      assert(addr);
       assert(addr.hosts.length === 1);
       assert(addr.index === 0);
     });
@@ -266,6 +272,7 @@ describe('test/server_list_mgr.test.ts', () => {
 
     it('should support serverAddr as array', async () => {
       const addr = await serverManager.getServerInCache();
+      assert(addr);
       assert(addr.hosts.length === 3);
       assert(addr.hosts[0] === '127.0.0.1:8848');
       assert(addr.hosts[1] === '127.0.0.2:8848');
@@ -312,6 +319,7 @@ describe('test/server_list_mgr.test.ts', () => {
 
     it('should support serverAddr as comma-separated string', async () => {
       const addr = await serverManager.getServerInCache();
+      assert(addr);
       assert(addr.hosts.length === 3);
       assert(addr.hosts[0] === '127.0.0.1:8848');
       assert(addr.hosts[1] === '127.0.0.2:8848');

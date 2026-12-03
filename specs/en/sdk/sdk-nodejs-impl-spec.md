@@ -36,15 +36,47 @@ and does not expand the Client SDK write or management surface.
 
 | Entry | Exports |
 | --- | --- |
-| `@nacos-group/client` | All stable public exports. |
-| `@nacos-group/client/naming` | `NacosNamingClient` and naming models. |
-| `@nacos-group/client/config` | `NacosConfigClient` and config models. |
+| `@nacos-group/client` | The Config and Naming public exports listed below. |
+| `@nacos-group/client/naming` | `NacosNamingClient`, `Instance`, `ServiceInfo`, and the Naming public types listed below. |
+| `@nacos-group/client/config` | `NacosConfigClient` and the Config public types listed below. |
 | `@nacos-group/client/ai` | Later. See the Feature Matrix. |
 | `@nacos-group/client/lock` | Later. See the Feature Matrix. |
 
 The legacy packages `nacos`, `nacos-naming`, and `nacos-config` become bridge
-packages from `3.0.0-rc.1`. A bridge only re-exports `@nacos-group/client`. It
-contains no behavior.
+packages from `3.0.0-rc.1`. `nacos` re-exports the root, `nacos-naming` the Naming
+entry, and `nacos-config` the Config entry. They contain no behavior and expose
+only the same public clients, models, and types. Historical internal names are
+not retained by the 3.x bridges.
+
+Config public types are `ClientOptions`, `CommonInputOptions`, `UnitOptions`,
+`ConfigListener`, `ConfigCredentials`, `ConfigCredentialsResult`,
+`ConfigCredentialsProvider`, `ConfigHttpRequestOptions`, `ConfigHttpResponse`,
+`ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`, and
+`ConfigResponseDecoder`.
+Naming public types are `NacosNamingClientOptions`, `InstanceOptions`, `Host`,
+`Hosts`, `SubscribeInfo`, `ServiceInfoData`, `NamingLogger`,
+`NamingCredentialsProvider`, `NamingCredentialsProviderOptions`, and
+`NamingListener`. Its HTTP and credential dependencies use the Config structural
+types available from the root and Config entries.
+
+Naming loggers include `debug`, `info`, `warn`, and `error`. Credential-provider
+callback options reflect the effective nullable `ak`, `sk`, and `endpoint`
+defaults, rather than only the constructor inputs. Readiness callbacks receive
+`Error | null`; inherited readiness, cluster-leader, and event-await members are
+typed. Config response decoders may return content synchronously or through a
+promise.
+
+Workers, proxies, reactors, snapshots, address parsers, and transport/codec
+classes remain internal. They are neither named exports of these entries nor
+supported deep imports. Runtime and declaration consumers verify both boundaries.
+
+Public methods, options, and listeners have explicit types without `any` in
+public signatures. Source builds and root type checking enable TypeScript
+`strict`; packed declaration consumers additionally disable `skipLibCheck`.
+Valid calls compile under `node` and `node16` resolution, while invalid
+arguments, options, listeners, and internal imports are rejected through each
+applicable new and bridge entry. This type contract does not implement pending
+3.x runtime semantics.
 
 The package requires Node.js 18 or later. `@nacos-group/sdk-proto` is a regular,
 pinned dependency. A missing codec fails at load time and is never silently
@@ -321,9 +353,5 @@ require a published `nacos-common` package or identical legacy package versions.
 
 ## 11. Open Questions
 
-- **Internal exports:** 2.x exports internals such as `ClientWorker`,
-  `ServerListManager`, `Snapshot`, `HttpAgent`, `NamingProxy`, and `HostReactor`.
-  Section 2 limits `@nacos-group/client` to stable public exports. Decide whether
-  the bridges keep the old names for one major version.
 - **`cluster` option:** See the
   [Architecture Spec](../design/architecture-spec.md#5-client-isolation).

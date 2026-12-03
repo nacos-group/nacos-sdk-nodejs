@@ -475,12 +475,23 @@ describe('PKG: independent type checking', () => {
       };
       const baseline = run();
       assert.equal(baseline.status, 0, baseline.stdout + baseline.stderr);
+      const invalid = [
+        { source: "export const value: number = 'not-a-number';\n", diagnostic: /TS2322/ },
+        { source: 'export function value(content) { return content; }\n', diagnostic: /TS7006/ },
+        {
+          source:
+            'export function value(content: string | null) { return content.toUpperCase(); }\n',
+          diagnostic: /TS18047/,
+        },
+      ];
       for (const file of files) {
-        fs.writeFileSync(path.join(cwd, file), "export const value: number = 'not-a-number';\n");
-        const result = run();
-        assert.notEqual(result.status, 0, `Type error was ignored in ${file}`);
-        assert.match(result.stdout + result.stderr, /TS2322/);
-        fs.writeFileSync(path.join(cwd, file), valid);
+        for (const fixture of invalid) {
+          fs.writeFileSync(path.join(cwd, file), fixture.source);
+          const result = run();
+          assert.notEqual(result.status, 0, `Type error was ignored in ${file}`);
+          assert.match(result.stdout + result.stderr, fixture.diagnostic);
+          fs.writeFileSync(path.join(cwd, file), valid);
+        }
       }
     } finally {
       fs.rmSync(cwd, { recursive: true, force: true });

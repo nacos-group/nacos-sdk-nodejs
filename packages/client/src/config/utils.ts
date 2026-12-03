@@ -30,7 +30,7 @@ const REG_VALID_CHAR = /^[a-z0-9A-Z_.\-:]+$/;
  * @param {String} val - 字符串
  * @return {String} md5
  */
-export function getMD5String(val, encodingFormat = 'utf8') {
+export function getMD5String(val: string | null | undefined, encodingFormat = 'utf8'): string {
   if (is.nullOrUndefined(val)) {
     return '';
   }
@@ -40,9 +40,9 @@ export function getMD5String(val, encodingFormat = 'utf8') {
   return md5.digest('hex');
 }
 
-export function encodingParams(data, encodingFormat = 'utf8') {
+export function encodingParams(data: Record<string, unknown>, encodingFormat = 'utf8'): string {
   return qs.stringify(data, sep, eq, {
-    encodeURIComponent(str) {
+    encodeURIComponent(str: string): string {
       // nacos 默认 utf8，其他是 gbk
       return urlencode.encode(str, encodingFormat);
     },
@@ -54,13 +54,13 @@ export function encodingParams(data, encodingFormat = 'utf8') {
  * @param {String} val - 字符串
  * @return {Boolean} valid or not?
  */
-export function isValid(val) {
+export function isValid(val: string | null | undefined): boolean | '' | null | undefined {
   return val && REG_VALID_CHAR.test(val);
 }
 
 // Helper
 // --------------------
-export function checkParameters(dataIds, group, datumId?) {
+export function checkParameters(dataIds: string | string[], group: string, datumId?: string): void {
   if (Array.isArray(dataIds)) {
     const invalidDataIds = dataIds.filter(function (dataId) {
       return !exports.isValid(dataId);
@@ -87,6 +87,6 @@ export function checkParameters(dataIds, group, datumId?) {
   }
 }
 
-export function transformGBKToUTF8(text) {
+export function transformGBKToUTF8(text: string): string {
   return iconv.decode(iconv.encode(text, 'gbk'), 'utf8');
 }

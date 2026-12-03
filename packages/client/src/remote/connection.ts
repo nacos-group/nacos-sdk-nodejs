@@ -370,7 +370,10 @@ export class GrpcConnection extends EventEmitter {
         );
         this.biStream.write(hbPayload);
       } catch (e) {
-        this.options.logger.warn('[GrpcConnection] Heartbeat write failed: %s', e.message);
+        this.options.logger.warn(
+          '[GrpcConnection] Heartbeat write failed: %s',
+          (e as Error).message,
+        );
       }
     }, HEARTBEAT_INTERVAL_MS);
   }
@@ -400,7 +403,7 @@ export class GrpcConnection extends EventEmitter {
       await this.performHandshake();
       this.emit('reconnected');
     } catch (e) {
-      this.options.logger.error('[GrpcConnection] Reconnect failed: %s', e.message);
+      this.options.logger.error('[GrpcConnection] Reconnect failed: %s', (e as Error).message);
       if (!this.closed) {
         this.scheduleReconnect();
       }

@@ -74,8 +74,12 @@ const config = require('@nacos-group/client/config');
   requires `9848`). HTTP is an explicit opt-in via `transport: 'http'` for Nacos
   2.5+ only; it is unavailable on Nacos 3.x.
 - The rc bridges forward `nacos` to the package root, `nacos-naming` to `/naming`,
-  and `nacos-config` to `/config`. They preserve import entry points, not a
-  transparent behavioral upgrade or a guarantee for every old internal export.
+  and `nacos-config` to `/config`. They preserve public import entry points, not
+  a transparent behavioral upgrade. Historical internal exports are not retained.
+- Public runtime exports are `NacosConfigClient` from `/config`, and
+  `NacosNamingClient`, `Instance`, and `ServiceInfo` from `/naming`; the root
+  combines both lists. Workers, proxies, reactors, snapshots, and transport/codec
+  implementation classes are not part of these public entries.
 - This checkout covers toolchain and package migration, not all 3.x runtime
   targets. The full behavioral migration guide will be completed during the rc
   stage; section 9.1 of the
@@ -527,6 +531,14 @@ Tests live under `test/` and their coverage is tracked in `test/COVERAGE.md`.
 Please let us know how can we help. Do check out [issues](https://github.com/nacos-group/nacos-sdk-nodejs/issues) for bug reports or suggestions first.
 
 PR is welcome.
+
+## Contributing
+
+We welcome contributions of all kinds. Read [CONTRIBUTING.md](./CONTRIBUTING.md) (or [中文](./CONTRIBUTING_zh.md)) before you start.
+
+- Look for issues labelled `good first issue` or `help wanted`.
+- Check the roadmap in [#162](https://github.com/nacos-group/nacos-sdk-nodejs/issues/162).
+- Claim an issue by commenting `/assign`; release it with `/unassign`.
 
 ## License
 

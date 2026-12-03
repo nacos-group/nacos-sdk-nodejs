@@ -17,9 +17,12 @@
 import * as assert from 'assert';
 import * as mm from 'mm';
 import { once } from 'events';
-import { ClientWorker, ServerListManager, Snapshot } from '../../../packages/client/src/config';
+import { ClientWorker } from '../../../packages/client/src/config/client_worker';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { createDefaultConfiguration } from '../../support/config';
+import type { ConfigResponseDecoder } from '../../../packages/client/src/config/interface';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -162,10 +165,10 @@ describe('HTTP-02: legacy ClientWorker controlled HTTP errors', () => {
       return { status: 200, data: 'initial value', headers: {} };
     };
     createClient();
-    const deliveries: string[] = [];
+    const deliveries: (string | null)[] = [];
     const errorEvent = once(client as any, 'error');
     const info = { dataId: 'poll-id', group: 'poll-group' };
-    client.subscribe(info, (value) => deliveries.push(value));
+    client.subscribe(info, (value: string | null) => deliveries.push(value));
     await pollStarted.promise;
     now += 40001;
     poll.reject(failure);
@@ -226,22 +229,24 @@ describe('HTTP-02: legacy ClientWorker controlled HTTP errors', () => {
     assert.strictEqual(store.size, 0);
   });
 
-  it('HTTP-02: custom decodeRes receives the response, method and encoding', async () => {
-    const response = { status: 200, data: '10.0.0.1:8080', headers: {} };
-    const decoded: any[][] = [];
-    respond = async () => response;
-    createClient({
-      decodeRes: (res: any, method: string, encoding: string) => {
+  for (const asyncDecoder of [false, true]) {
+    it(`HTTP-02: ${asyncDecoder ? 'async' : 'sync'} decodeRes receives the response, method and encoding`, async () => {
+      const response = { status: 200, data: '10.0.0.1:8080', headers: {} };
+      const decoded: unknown[][] = [];
+      respond = async () => response;
+      const decodeRes: ConfigResponseDecoder = (res, method, encoding) => {
         decoded.push([res, method, encoding]);
-        return `customDecode${res.data}`;
-      },
+        const content = `customDecode${res.data}`;
+        return asyncDecoder ? Promise.resolve(content) : content;
+      };
+      createClient({ decodeRes });
+      assert.strictEqual(
+        await client.getConfig('decode-id', 'decode-group'),
+        'customDecode10.0.0.1:8080',
+      );
+      assert.deepStrictEqual(decoded, [[response, 'GET', 'utf8']]);
+      assert.deepStrictEqual([...store.values()], ['customDecode10.0.0.1:8080']);
+      assert.strictEqual(requests.length, 1);
     });
-    assert.strictEqual(
-      await client.getConfig('decode-id', 'decode-group'),
-      'customDecode10.0.0.1:8080',
-    );
-    assert.deepStrictEqual(decoded, [[response, 'GET', 'utf8']]);
-    assert.deepStrictEqual([...store.values()], ['customDecode10.0.0.1:8080']);
-    assert.strictEqual(requests.length, 1);
-  });
+  }
 });

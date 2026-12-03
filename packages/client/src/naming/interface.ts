@@ -15,6 +15,42 @@
  * limitations under the License.
  */
 
+import type { Instance } from './instance';
+import type {
+  ConfigCredentials,
+  ConfigCredentialsResult,
+  ConfigHttpClient,
+} from '../config/interface';
+
+/** Logger methods used by the naming client and its transports. */
+export interface NamingLogger {
+  debug(...args: unknown[]): void;
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+}
+
+export type NamingCredentialsProviderOptions = Omit<
+  NacosNamingClientOptions,
+  'ak' | 'sk' | 'endpoint'
+> & {
+  ak?: string | null;
+  sk?: string | null;
+  endpoint?: string | null;
+};
+
+export type NamingCredentialsProvider =
+  | ((
+      options: Readonly<NamingCredentialsProviderOptions>,
+    ) => ConfigCredentialsResult | Promise<ConfigCredentialsResult>)
+  | { getCredentials(): ConfigCredentialsResult | Promise<ConfigCredentialsResult> }
+  | { getCredential(): ConfigCredentialsResult | Promise<ConfigCredentialsResult> }
+  | ConfigCredentials
+  | string;
+
+/** Listener receiving the current hosts for a subscribed service. */
+export type NamingListener = (hosts: Host[]) => void;
+
 /** Constructor input for Instance. instanceId, healthy, enabled are optional (fixes #118). */
 export interface InstanceOptions {
   instanceId?: string;
@@ -60,7 +96,7 @@ export interface SubscribeInfo {
  */
 export interface NacosNamingClientOptions {
   /** Logger instance (required) */
-  logger: any;
+  logger: NamingLogger;
   /** Nacos server address list, e.g. ['127.0.0.1:8848'] or ['http://127.0.0.1:8848'] */
   serverList?: string | string[];
   /** Nacos namespace (default: 'public') */
@@ -68,13 +104,23 @@ export interface NacosNamingClientOptions {
   /** Nacos endpoint for server list discovery */
   endpoint?: string;
   /** HTTP client (default: urllib) */
-  httpclient?: any;
+  httpclient?: ConfigHttpClient;
   /** Whether to use SSL (default: false) */
   ssl?: boolean;
   /** Access key for authentication */
   ak?: string;
   /** Secret key for authentication */
   sk?: string;
+  /** Access key alias accepted by Alibaba Cloud authentication */
+  accessKey?: string;
+  /** Secret key alias accepted by Alibaba Cloud authentication */
+  secretKey?: string;
+  /** Access key ID accepted by Alibaba Cloud authentication */
+  accessKeyId?: string;
+  /** Access key secret accepted by Alibaba Cloud authentication */
+  accessKeySecret?: string;
+  /** Credential endpoint request timeout in milliseconds */
+  requestTimeout?: number;
   /** Application name */
   appName?: string;
   /** Alibaba Cloud STS security token */
@@ -88,7 +134,7 @@ export interface NacosNamingClientOptions {
   /** Alibaba Cloud extended auth Credentials URI */
   alibabaCloudCredentialsUri?: string;
   /** STS temporary credentials JSON */
-  securityCredentials?: string | object;
+  securityCredentials?: string | ConfigCredentials;
   /** STS temporary credentials fetch URL */
   securityCredentialsUrl?: string;
   /** ECS RAM role name */
@@ -98,11 +144,21 @@ export interface NacosNamingClientOptions {
   /** Refresh-ahead time (ms) for STS temporary credentials */
   timeToRefreshInMillisecond?: number;
   /** Custom Alibaba Cloud credential provider */
-  aliyunCredentialsProvider?: any;
+  aliyunCredentialsProvider?: NamingCredentialsProvider;
   /** Custom Alibaba Cloud extended credential provider */
-  alibabaCloudCredentialsProvider?: any;
+  alibabaCloudCredentialsProvider?: NamingCredentialsProvider;
   /** Alibaba Cloud v4 signature region ID */
   signatureRegionId?: string;
+  /** Java-style alias for securityCredentials */
+  'security.credentials'?: string | ConfigCredentials;
+  /** Java-style alias for securityCredentialsUrl */
+  'security.credentials.url'?: string;
+  /** Java-style alias for ramRoleName */
+  'ram.role.name'?: string;
+  /** Java-style alias for cacheSecurityCredentials */
+  'cache.security.credentials'?: boolean | 'true' | 'false';
+  /** Java-style alias for timeToRefreshInMillisecond */
+  'time.to.refresh.in.millisecond'?: number | string;
   /** Interval in ms to refresh server list from endpoint (default: 30000) */
   vipSrvRefInterMillis?: number;
   /** Username for authentication */
@@ -138,15 +194,15 @@ export interface ServiceInfoData {
   clusters?: string;
   allIPs?: boolean;
   cacheMillis?: number;
-  hosts?: any[];
+  hosts?: Host[];
   lastRefTime?: number;
   checksum?: string;
 }
 
 /** Transport interface for future gRPC support */
 export interface NamingTransport {
-  registerService(serviceName: string, groupName: string, instance: any): Promise<string>;
-  deregisterService(serviceName: string, instance: any): Promise<string>;
+  registerService(serviceName: string, groupName: string, instance: Instance): Promise<string>;
+  deregisterService(serviceName: string, instance: Instance): Promise<string>;
   queryList(
     serviceName: string,
     clusters: string,

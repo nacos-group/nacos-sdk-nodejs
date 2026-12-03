@@ -1,7 +1,8 @@
 # nacos-naming
 
 The 3.x `nacos-naming` package is an import-compatibility bridge that re-exports
-`@nacos-group/client/naming`, including `NacosNamingClient` and naming models.
+`@nacos-group/client/naming`: `NacosNamingClient`, `Instance`, `ServiceInfo`,
+and their public types.
 
 ## Install
 
@@ -21,7 +22,7 @@ const naming = require('@nacos-group/client/naming');
 
 Requires Node.js >=18. The bridge preserves the import entry point only; it
 contains no runtime implementation and does not guarantee a transparent
-behavioral upgrade or every old internal export.
+behavioral upgrade. Historical internal exports are not retained.
 
 See the repository README for
 [package migration notes](https://github.com/nacos-group/nacos-sdk-nodejs#package-migration-notes),

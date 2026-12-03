@@ -175,7 +175,7 @@ describe('test/utils.test.ts', function () {
     const configuration = createDefaultConfiguration({
       alibabaCloudCredentialsUri: 'http://credentials.local',
       httpclient: {
-        request: async (url) => {
+        request: async (url: string) => {
           count++;
           assert(url === 'http://credentials.local');
           return {

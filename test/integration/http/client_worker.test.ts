@@ -15,7 +15,9 @@
  * limitations under the License.
  */
 
-import { ClientWorker, ServerListManager, Snapshot } from '../../../packages/client/src/config';
+import { ClientWorker } from '../../../packages/client/src/config/client_worker';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
@@ -28,7 +30,7 @@ const { rimraf } = require('mz-modules');
 const runId = randomUUID();
 const cacheDir = path.join(__dirname, `.cache-${runId}`);
 
-function getClient(configuration) {
+function getClient(configuration: ReturnType<typeof createDefaultConfiguration>): ClientWorker {
   return new ClientWorker({ configuration });
 }
 
@@ -102,11 +104,11 @@ describe('HTTP-02: legacy ClientWorker direct mode', () => {
 
   it('HTTP-02: subscribes multiple times with the current value', async () => {
     const info = { dataId, group };
-    const values: string[] = [];
+    const values: (string | null)[] = [];
     try {
-      client.subscribe(info, (value) => values.push(value));
+      client.subscribe(info, (value: string | null) => values.push(value));
       await waitUntil(() => values.length === 1, `first listener for ${dataId} must be called`);
-      client.subscribe(info, (value) => values.push(value));
+      client.subscribe(info, (value: string | null) => values.push(value));
       await waitUntil(() => values.length === 2, `second listener for ${dataId} must be called`);
       assert.deepStrictEqual(values, ['10.123.32.1:8080', '10.123.32.1:8080']);
     } finally {
@@ -129,7 +131,7 @@ describe('HTTP-02: legacy ClientWorker direct mode', () => {
     try {
       await localClient.ready();
       infos.forEach((info, index) =>
-        localClient.subscribe(info, (value) => {
+        localClient.subscribe(info, (value: string | null) => {
           values.push(value);
           counts[index]++;
         }),
@@ -159,9 +161,9 @@ describe('HTTP-02: legacy ClientWorker direct mode', () => {
 
   it('HTTP-02: subscribes a missing config', async () => {
     const info = { dataId: `not-exists-${runId}`, group };
-    const values: string[] = [];
+    const values: (string | null)[] = [];
     try {
-      client.subscribe(info, (value) => values.push(value));
+      client.subscribe(info, (value: string | null) => values.push(value));
       await waitUntil(() => values.length > 0, `missing config ${info.dataId} must notify`);
       assert.deepStrictEqual(values, [null]);
     } finally {
@@ -208,7 +210,7 @@ describe('HTTP-02: legacy ClientWorker direct mode', () => {
     const localClient = getClient(configuration);
     const id = `encoding-${runId}`;
     const info = { dataId: id, group: 'test-group' };
-    const values: string[] = [];
+    const values: (string | null)[] = [];
     try {
       await localClient.ready();
       assert.strictEqual(await publish(localClient, id, info.group, '你好'), true);
@@ -216,7 +218,7 @@ describe('HTTP-02: legacy ClientWorker direct mode', () => {
         async () => (await localClient.getConfig(id, info.group)) === '你好',
         `${id} must be readable before subscription`,
       );
-      localClient.subscribe(info, (value) => values.push(value));
+      localClient.subscribe(info, (value: string | null) => values.push(value));
       await waitUntil(() => values.includes('你好'), `${id} must deliver initial Unicode content`);
       assert.strictEqual(await publish(localClient, id, info.group, '你好啊'), true);
       await waitUntil(

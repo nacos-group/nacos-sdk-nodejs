@@ -25,11 +25,16 @@ const { NacosConfigClient } = require('@nacos-group/client/config');
 
 The package root re-exports both clients. Subpaths:
 
-| Entry                        | Exports                                |
-| ---------------------------- | -------------------------------------- |
-| `@nacos-group/client`        | All stable public exports.             |
-| `@nacos-group/client/naming` | `NacosNamingClient` and naming models. |
-| `@nacos-group/client/config` | `NacosConfigClient` and config models. |
+| Entry                        | Exports                                             |
+| ---------------------------- | --------------------------------------------------- |
+| `@nacos-group/client`        | Both clients, `Instance`, and `ServiceInfo`.        |
+| `@nacos-group/client/naming` | `NacosNamingClient`, `Instance`, and `ServiceInfo`. |
+| `@nacos-group/client/config` | `NacosConfigClient`.                                |
+
+Each entry also exports its public option, listener, and model types. Internal
+workers, proxies, reactors, snapshots, and transport/codec classes are not public
+exports. The rc bridges forward these same public entries without retaining
+historical internal names.
 
 Requires Node.js >=18. See the repository README for
 [compatibility](https://github.com/nacos-group/nacos-sdk-nodejs#compatibility),

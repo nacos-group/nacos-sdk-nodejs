@@ -82,7 +82,7 @@ export function readConfigWithFailover(hooks: DisasterRecoveryHooks): Promise<Co
     } catch (err) {
       const cache = await hooks.readSnapshotFallback();
       if (cache !== null) {
-        hooks.onServerError(err);
+        hooks.onServerError(err as Error);
         return { content: cache, source: 'snapshot' as ConfigContentSource };
       }
       throw err;

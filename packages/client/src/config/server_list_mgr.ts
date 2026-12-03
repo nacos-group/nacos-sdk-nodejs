@@ -17,6 +17,8 @@
 import { Snapshot } from './snapshot';
 import {
   ClientOptionKeys,
+  ConfigHttpClient,
+  ConfigHttpRequestOptions,
   NacosHttpError,
   IConfiguration,
   IServerListManager,
@@ -25,7 +27,21 @@ import {
 import { CURRENT_UNIT } from './const';
 import * as path from 'path';
 
-const Base = require('sdk-base');
+import type { EventEmitter } from 'events';
+
+const Base = require('sdk-base') as new (options: {
+  configuration: IConfiguration;
+}) => EventEmitter & {
+  options: { configuration: IConfiguration };
+  readonly isReady: boolean;
+  ready(): Promise<void>;
+  ready(flag: boolean | Error): void;
+  ready(callback: (err: Error | null) => void): void;
+  await(event: string): Promise<unknown>;
+  await(emitter: EventEmitter, event: string): Promise<unknown>;
+  awaitFirst(events: string[]): Promise<{ event: string; args: unknown[] }>;
+  awaitFirst(emitter: EventEmitter, events: string[]): Promise<{ event: string; args: unknown[] }>;
+};
 const gather = require('co-gather');
 const { random } = require('utility');
 const { sleep } = require('mz-modules');
@@ -38,13 +54,13 @@ interface ServerCacheData {
 export class ServerListManager extends Base implements IServerListManager {
   private isSync = false;
   private isClosed = false;
-  private serverListCache: Map<string, ServerCacheData> = new Map(); // unit => { hosts: [ addr1, addr2 ], index }
+  private serverListCache: Map<string, ServerCacheData | null> = new Map(); // unit => { hosts: [ addr1, addr2 ], index }
   private currentUnit = CURRENT_UNIT;
   private isDirectMode = false;
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
   protected debug = require('debug')(`${this.debugPrefix}:${process.pid}:mgr`);
-  private currentServerAddrMap = new Map();
+  private currentServerAddrMap = new Map<string, string>();
 
   /**
    * 服务地址列表管理器
@@ -55,7 +71,7 @@ export class ServerListManager extends Base implements IServerListManager {
    *   - {String} nameServerAddr - 命名服务器地址 `hostname:port`
    * @constructor
    */
-  constructor(options) {
+  constructor(options: { configuration: IConfiguration }) {
     super(options);
     this.formatOptions();
     this.syncServers();
@@ -107,7 +123,7 @@ export class ServerListManager extends Base implements IServerListManager {
     return this.configuration.get(ClientOptionKeys.SNAPSHOT);
   }
 
-  get httpclient() {
+  get httpclient(): ConfigHttpClient {
     return this.configuration.get(ClientOptionKeys.HTTPCLIENT);
   }
 
@@ -145,7 +161,7 @@ export class ServerListManager extends Base implements IServerListManager {
     this.isClosed = true;
   }
 
-  private async request(url, options) {
+  private async request(url: string, options: ConfigHttpRequestOptions): Promise<string> {
     const res = await this.httpclient.request(url, options);
     const { status, data } = res;
     if (status !== 200) {
@@ -158,7 +174,7 @@ export class ServerListManager extends Base implements IServerListManager {
       err.body = res.data;
       throw err;
     }
-    return data;
+    return data as string;
   }
 
   /*
@@ -204,10 +220,10 @@ export class ServerListManager extends Base implements IServerListManager {
   }
 
   // 获取某个单元的 server 列表
-  async fetchServerList(unit = CURRENT_UNIT) {
+  async fetchServerList(unit = CURRENT_UNIT): Promise<ServerCacheData | null> {
     const key = this.formatKey(unit);
     const url = this.getRequestUrl(unit);
-    let hosts;
+    let hosts: string[] | undefined;
     try {
       let data = await this.request(url, {
         timeout: this.requestTimeout,
@@ -237,9 +253,9 @@ export class ServerListManager extends Base implements IServerListManager {
           hosts = JSON.parse(data);
         } catch (err) {
           await this.snapshot.delete(key);
-          err.name = 'ServerListSnapShotJSONParseError';
-          err.unit = unit;
-          err.data = data;
+          (err as NacosHttpError).name = 'ServerListSnapShotJSONParseError';
+          (err as NacosHttpError).unit = unit;
+          (err as NacosHttpError & { data?: string }).data = data;
           this.emit('error', err);
         }
       }
@@ -257,12 +273,12 @@ export class ServerListManager extends Base implements IServerListManager {
     return serverData;
   }
 
-  formatKey(unit) {
+  formatKey(unit: string): string {
     return path.join('server_list', unit);
   }
 
   // 获取请求 url
-  protected getRequestUrl(unit) {
+  protected getRequestUrl(unit: string): string {
     const endpointQueryParams = this.endpointQueryParams ? `?${this.endpointQueryParams}` : '';
     return `http://${this.nameServerAddr}/${this.contextPath}/${this.clusterName}${endpointQueryParams}`;
   }
@@ -300,7 +316,7 @@ export class ServerListManager extends Base implements IServerListManager {
    * @param {String} unit 单元名，默认为当前单元
    * @return {String} address
    */
-  async getCurrentServerAddr(unit = CURRENT_UNIT) {
+  async getCurrentServerAddr(unit = CURRENT_UNIT): Promise<string | undefined> {
     if (!this.currentServerAddrMap.has(unit)) {
       await this.updateCurrentServer(unit);
     }
@@ -308,7 +324,7 @@ export class ServerListManager extends Base implements IServerListManager {
   }
 
   // for test
-  hasServerInCache(serverName) {
+  hasServerInCache(serverName: string): boolean {
     return this.serverListCache.has(serverName);
   }
 

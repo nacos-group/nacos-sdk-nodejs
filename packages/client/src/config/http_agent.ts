@@ -15,19 +15,34 @@
  * limitations under the License.
  */
 import { HTTP_CONFLICT, HTTP_NOT_FOUND, HTTP_OK, VERSION } from './const';
-import { ClientOptionKeys, IConfiguration, IServerListManager } from './interface';
+import {
+  ClientOptionKeys,
+  ClientOptions,
+  ConfigHttpAgent,
+  ConfigHttpClient,
+  ConfigHttpResponse,
+  IConfiguration,
+  IServerListManager,
+  NacosHttpError,
+} from './interface';
+
+type HttpRequestError = NacosHttpError &
+  NodeJS.ErrnoException & {
+    data?: Record<string, unknown>;
+    headers?: Record<string, string | undefined>;
+  };
 import * as urllib from 'urllib';
 import { encodingParams, transformGBKToUTF8 } from './utils';
 import * as dns from 'dns';
 import { buildConfigAuthHeaders, resolveAliyunCredentialsAsync } from '../auth/config_auth';
 
 export class HttpAgent {
-  options;
+  options: { configuration: IConfiguration };
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
   private debug = require('debug')(`${this.debugPrefix}:${process.pid}:http_agent`);
 
-  constructor(options) {
+  constructor(options: { configuration: IConfiguration }) {
     this.options = options;
   }
 
@@ -42,8 +57,8 @@ export class HttpAgent {
   /**
    * HTTP 请求客户端
    */
-  get httpclient() {
-    return this.configuration.get(ClientOptionKeys.HTTPCLIENT) || urllib;
+  get httpclient(): ConfigHttpClient {
+    return (this.configuration.get(ClientOptionKeys.HTTPCLIENT) || urllib) as ConfigHttpClient;
   }
 
   get unit() {
@@ -105,17 +120,9 @@ export class HttpAgent {
    * @return {String} value
    */
   async request(
-    path,
-    options: {
-      encode?: boolean;
-      method?: string;
-      data?: any;
-      timeout?: number;
-      headers?: any;
-      unit?: string;
-      dataAsQueryString?: boolean;
-    } = {},
-  ) {
+    path: string,
+    options: NonNullable<Parameters<ConfigHttpAgent['request']>[1]> = {},
+  ): Promise<string | null> {
     // 默认为当前单元
     const unit = options.unit || this.unit;
     const ts = String(Date.now());
@@ -129,14 +136,20 @@ export class HttpAgent {
     } = options;
 
     const endTime = Date.now() + timeout;
-    let lastErr;
+    let lastErr: HttpRequestError | undefined;
 
     if (
-      this.options?.configuration?.innerConfig?.username &&
-      this.options?.configuration?.innerConfig?.password
+      (this.options?.configuration as IConfiguration & { innerConfig?: ClientOptions })?.innerConfig
+        ?.username &&
+      (this.options?.configuration as IConfiguration & { innerConfig?: ClientOptions })?.innerConfig
+        ?.password
     ) {
-      data.username = this.options.configuration.innerConfig.username;
-      data.password = this.options.configuration.innerConfig.password;
+      (data as Record<string, unknown>).username = (
+        this.options.configuration as IConfiguration & { innerConfig: ClientOptions }
+      ).innerConfig.username;
+      (data as Record<string, unknown>).password = (
+        this.options.configuration as IConfiguration & { innerConfig: ClientOptions }
+      ).innerConfig.password;
     }
     const credentials = await resolveAliyunCredentialsAsync(this.configuration);
 
@@ -149,9 +162,9 @@ export class HttpAgent {
       ...(this.identityKey ? { [this.identityKey]: this.identityValue } : {}),
     });
 
-    let requestData = data;
+    let requestData: Record<string, unknown> | string | undefined = data;
     if (encode) {
-      requestData = encodingParams(data, this.defaultEncoding);
+      requestData = encodingParams(data as Record<string, unknown>, this.defaultEncoding);
     }
 
     do {
@@ -197,13 +210,13 @@ export class HttpAgent {
             break;
         }
       } catch (err) {
-        if (err.code === dns.NOTFOUND) {
+        if ((err as HttpRequestError).code === dns.NOTFOUND) {
           throw err;
         }
-        err.url = `${method} ${url}`;
-        err.data = data;
-        err.headers = headers;
-        lastErr = err;
+        (err as HttpRequestError).url = `${method} ${url}`;
+        (err as HttpRequestError).data = data;
+        (err as HttpRequestError).headers = headers;
+        lastErr = err as HttpRequestError;
       }
 
       await this.serverListMgr.updateCurrentServer(unit);
@@ -213,9 +226,9 @@ export class HttpAgent {
   }
 
   // 获取请求 url
-  getRequestUrl(currentServer) {
+  getRequestUrl(currentServer: string | undefined): string {
     let url;
-    if (/:/.test(currentServer)) {
+    if (/:/.test(currentServer as string)) {
       url = `http://${currentServer}`;
       if (this.ssl) {
         url = `https://${currentServer}`;
@@ -229,20 +242,22 @@ export class HttpAgent {
     return `${url}/${this.contextPath}`;
   }
 
-  decodeResData(res, method = 'GET') {
+  decodeResData(res: ConfigHttpResponse, method = 'GET'): string {
     if (
       method === 'GET' &&
-      /charset=GBK/.test(res.headers['content-type']) &&
+      /charset=GBK/.test((res.headers as Record<string, string>)['content-type']) &&
       this.defaultEncoding === 'utf8'
     ) {
       try {
-        return transformGBKToUTF8(res.data);
+        return transformGBKToUTF8(res.data as string);
       } catch (err) {
-        console.error(`transform gbk data to utf8 error, msg=${err.messager}`);
-        return res.data;
+        console.error(
+          `transform gbk data to utf8 error, msg=${(err as Error & { messager?: string }).messager}`,
+        );
+        return res.data as string;
       }
     } else {
-      return res.data;
+      return res.data as string;
     }
   }
 }

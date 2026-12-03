@@ -17,6 +17,9 @@
 import {
   API_ROUTE,
   ClientOptionKeys,
+  CommonInputOptions,
+  ConfigHttpAgent,
+  ConfigListener,
   NacosHttpError,
   IClientWorker,
   IConfiguration,
@@ -27,18 +30,32 @@ import { LINE_SEPARATOR, WORD_SEPARATOR } from './const';
 import { getMD5String } from './utils';
 import * as path from 'path';
 import * as is from 'is-type-of';
-import { HttpAgent } from './http_agent';
+import type SdkBase from 'sdk-base';
 import { readConfigWithFailover, withSnapshotLock } from './disaster_recovery';
 
-const Base = require('sdk-base');
-const gather = require('co-gather');
+const Base: typeof SdkBase = require('sdk-base');
+const gather: <T>(
+  tasks: Promise<T>[],
+  parallel?: number,
+) => Promise<
+  ({ isError?: false; value: T } | { isError: true; error: unknown })[]
+> = require('co-gather');
 const { sleep } = require('mz-modules');
+
+interface Subscription {
+  dataId: string;
+  group: string;
+  md5: string | null;
+  content: string | null;
+  useFailover?: boolean;
+  failoverVersion?: number | null;
+}
 
 export class ClientWorker extends Base implements IClientWorker {
   private uuid = (Math.random() * 1000).toFixed(0);
   private isClose = false;
   private isLongPulling = false;
-  private subscriptions = new Map();
+  private subscriptions = new Map<string, Subscription>();
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
   private debug = require('debug')(
@@ -56,7 +73,7 @@ export class ClientWorker extends Base implements IClientWorker {
   };
   protected listenerDataKey = 'Listening-Configs';
 
-  constructor(options) {
+  constructor(options: { configuration: IConfiguration }) {
     super(options);
     // 同一个key可能会被多次订阅，避免不必要的 `warning`
     this.setMaxListeners(100);
@@ -68,7 +85,7 @@ export class ClientWorker extends Base implements IClientWorker {
     return this.options.configuration;
   }
 
-  get appName(): string {
+  get appName(): string | undefined {
     return this.configuration.get(ClientOptionKeys.APPNAME);
   }
 
@@ -80,11 +97,11 @@ export class ClientWorker extends Base implements IClientWorker {
     return this.configuration.get(ClientOptionKeys.UNIT);
   }
 
-  get httpAgent(): HttpAgent {
+  get httpAgent(): ConfigHttpAgent {
     return this.configuration.get(ClientOptionKeys.HTTP_AGENT);
   }
 
-  get namespace(): string {
+  get namespace(): string | undefined {
     return this.configuration.get(ClientOptionKeys.NAMESPACE);
   }
 
@@ -92,7 +109,7 @@ export class ClientWorker extends Base implements IClientWorker {
     return this.configuration.get(ClientOptionKeys.DEFAULT_ENCODING) || 'utf8';
   }
 
-  close() {
+  close(): void {
     this.debug(
       'client worker closing, isClose: %s, subscriptions count: %d',
       this.isClose,
@@ -111,7 +128,7 @@ export class ClientWorker extends Base implements IClientWorker {
    *   - {String} [group] - group name of the data
    * @param {Function} listener - listener
    */
-  subscribe(info, listener) {
+  subscribe(info: CommonInputOptions, listener: ConfigListener): this {
     this.debug('calling subscribe, dataId: %s, group: %s', info.dataId, info.group);
     const { dataId, group } = info;
     const key = this.formatKey(info);
@@ -129,14 +146,14 @@ export class ClientWorker extends Base implements IClientWorker {
 
       (async () => {
         try {
-          await this.syncConfigs([item]);
+          await this.syncConfigs([item!]);
           await this.startLongPulling();
         } catch (err) {
           this._error(err);
         }
       })();
     } else if (!is.nullOrUndefined(item.md5)) {
-      process.nextTick(() => listener(item.content));
+      process.nextTick(() => listener(item!.content));
     }
     return this;
   }
@@ -146,7 +163,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {Array} list - 需要同步的配置列表
    * @return {void}
    */
-  private async syncConfigs(list) {
+  private async syncConfigs(list: CommonInputOptions[]): Promise<void> {
     const tasks = list.map(({ dataId, group }) => this.getConfig(dataId, group));
     const results = await gather(tasks, 5);
     for (let i = 0, len = results.length; i < len; i++) {
@@ -187,7 +204,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {void}
    * @private
    */
-  private async startLongPulling() {
+  private async startLongPulling(): Promise<void> {
     // 防止重入
     if (this.isLongPulling) {
       return;
@@ -200,7 +217,7 @@ export class ClientWorker extends Base implements IClientWorker {
           try {
             await this.checkServerConfigInfo();
           } catch (err) {
-            err.name = `${this.loggerDomain}LongPullingError`;
+            (err as Error).name = `${this.loggerDomain}LongPullingError`;
             this._error(err);
             await sleep(2000);
           }
@@ -213,7 +230,7 @@ export class ClientWorker extends Base implements IClientWorker {
     })();
   }
 
-  private async checkServerConfigInfo() {
+  private async checkServerConfigInfo(): Promise<void> {
     this.debug('start to check update config list');
     if (this.subscriptions.size === 0) {
       return;
@@ -224,7 +241,7 @@ export class ClientWorker extends Base implements IClientWorker {
 
     const beginTime = Date.now();
     const tenant = this.namespace;
-    const probeUpdate = [];
+    const probeUpdate: (string | null)[] = [];
     for (const item of this.subscriptions.values()) {
       // 处于 failover 模式的 key 使用本地容灾内容，跳过服务端探测
       // （对齐 Java SDK executeConfigListen: if (cache.isUseLocalConfigInfo()) continue）
@@ -255,7 +272,7 @@ export class ClientWorker extends Base implements IClientWorker {
       return;
     }
 
-    const postData = {};
+    const postData: Record<string, string> = {};
     // 开启权限验证后需要携带租户，否则没有权限
     if (tenant) {
       Object.assign(postData, { tenant });
@@ -295,7 +312,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * - 文件变更（mtime 变化）→ 重新加载并通知监听器
    * @private
    */
-  private async checkLocalFailover() {
+  private async checkLocalFailover(): Promise<void> {
     for (const [key, item] of this.subscriptions.entries()) {
       const failoverKey = this.getSnapshotKeyEncoded(item.dataId, item.group);
       const mtime = await this.snapshot.getFailoverMtime(failoverKey);
@@ -339,9 +356,10 @@ export class ClientWorker extends Base implements IClientWorker {
   }
 
   // 解析 nacos 返回的 long pulling 结果
-  private parseUpdateDataIdResponse(content) {
-    const updateList = [];
-    decodeURIComponent(content)
+  private parseUpdateDataIdResponse(content: string | null): CommonInputOptions[] {
+    const updateList: CommonInputOptions[] = [];
+    // Preserve decodeURIComponent's legacy coercion if the HTTP response is null.
+    decodeURIComponent(content as string)
       .split(LINE_SEPARATOR)
       .forEach((dataIdAndGroup) => {
         if (dataIdAndGroup) {
@@ -366,7 +384,7 @@ export class ClientWorker extends Base implements IClientWorker {
    *   - {String} group - group name of the data
    * @param {Function} listener - listener
    */
-  unSubscribe(info, listener?) {
+  unSubscribe(info: CommonInputOptions, listener?: ConfigListener): this {
     const key = this.formatKey(info);
     if (listener) {
       this.removeListener(key, listener);
@@ -386,13 +404,13 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {void}
    * @private
    */
-  _error(err) {
+  _error(err: unknown): void {
     if (err) {
       setImmediate(() => this.emit('error', err));
     }
   }
 
-  private formatKey(info) {
+  private formatKey(info: CommonInputOptions): string {
     return `${info.dataId}@${info.group}@${this.unit}`;
   }
 
@@ -400,7 +418,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * Get snapshot key with URL encoding for cross-platform compatibility
    * Encodes special characters (especially ':' for Windows) in group/dataId/tenant/unit
    */
-  private getSnapshotKeyEncoded(dataId: string, group: string, tenant?: string) {
+  private getSnapshotKeyEncoded(dataId: string, group: string, tenant?: string): string {
     tenant = tenant || this.namespace || 'default_tenant';
     const encodedUnit = encodeURIComponent(this.unit);
     const encodedTenant = encodeURIComponent(tenant);
@@ -413,7 +431,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * Get legacy snapshot key without URL encoding (for backward compatibility)
    * @deprecated Only used for migration fallback
    */
-  private getSnapshotKeyLegacy(dataId: string, group: string, tenant?: string) {
+  private getSnapshotKeyLegacy(dataId: string, group: string, tenant?: string): string {
     tenant = tenant || this.namespace || 'default_tenant';
     return path.join('config', this.unit, tenant, group, dataId);
   }
@@ -449,7 +467,7 @@ export class ClientWorker extends Base implements IClientWorker {
         await this.snapshot.save(encodedKey, content);
         this.debug('migrated snapshot from legacy to encoded: %s -> %s', legacyKey, encodedKey);
       } catch (err) {
-        this.debug('migration failed for key %s@%s: %s', dataId, group, err.message);
+        this.debug('migration failed for key %s@%s: %s', dataId, group, (err as Error).message);
       }
 
       return content;
@@ -464,7 +482,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {String} group - group name of the data
    * @return {String} value or null if config exists but is empty
    */
-  async getConfig(dataId, group) {
+  async getConfig(dataId: string, group: string): Promise<string | null> {
     this.debug('calling getConfig, dataId: %s, group: %s', dataId, group);
     const key = this.getSnapshotKeyEncoded(dataId, group);
     const result = await readConfigWithFailover({
@@ -494,7 +512,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * 查询租户下的所有的配置
    * @return {Array} config
    */
-  async getConfigs() {
+  async getConfigs(): Promise<null> {
     return null;
   }
 
@@ -508,8 +526,13 @@ export class ClientWorker extends Base implements IClientWorker {
    *   - {String} casMd5 - CAS md5 of the expected config content, publish fails when mismatched
    * @return {Boolean} success
    */
-  async publishSingle(dataId, group, content, options?: UnitOptions) {
-    const data: { [key: string]: string } = {
+  async publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
+    const data: { [key: string]: string | undefined } = {
       dataId,
       group,
       content,
@@ -542,7 +565,13 @@ export class ClientWorker extends Base implements IClientWorker {
    *   - {String} type - type of the data
    * @return {Boolean} success
    */
-  async publishConfigCas(dataId, group, content, casMd5, options?: UnitOptions) {
+  async publishConfigCas(
+    dataId: string,
+    group: string,
+    content: string,
+    casMd5: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     try {
       return await this.publishSingle(dataId, group, content, { ...options, casMd5 });
     } catch (err) {
@@ -552,7 +581,8 @@ export class ClientWorker extends Base implements IClientWorker {
       // 两种情况都属于 CAS 校验失败，与 gRPC 路径一致返回 false
       const isCasConflict =
         err &&
-        (/ServerConflictError$/.test(err.name) || /cas publish fail/i.test(String(err.body || '')));
+        (/ServerConflictError$/.test((err as NacosHttpError).name) ||
+          /cas publish fail/i.test(String((err as NacosHttpError).body || '')));
       if (isCasConflict) {
         this.debug(
           'publishConfigCas failed, casMd5 mismatched, dataId: %s, group: %s',
@@ -571,7 +601,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {String} group - group name of the data
    * @return {Boolean} success
    */
-  async remove(dataId, group) {
+  async remove(dataId: string, group: string): Promise<boolean> {
     const encodedKey = this.getSnapshotKeyEncoded(dataId, group);
     // 与 getConfig 共用快照锁：远端 remove + 本地清理串行，避免在途 get 晚到后复活快照
     return await withSnapshotLock(this.snapshot, encodedKey, async () => {
@@ -594,14 +624,19 @@ export class ClientWorker extends Base implements IClientWorker {
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async publishAggr(dataId, group, datumId, content) {
+  async publishAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    content: string,
+  ): Promise<boolean> {
     return true;
   }
 
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async removeAggr(dataId, group, datumId) {
+  async removeAggr(dataId: string, group: string, datumId: string): Promise<null> {
     return null;
   }
 
@@ -614,7 +649,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {String} group - group name of the data
    * @return {Array} result
    */
-  async batchGetConfig(dataIds, group) {
+  async batchGetConfig(dataIds: string[], group: string): Promise<null> {
     return null;
   }
 
@@ -627,12 +662,12 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {String} group - group name of the data
    * @return {Object} result
    */
-  async batchQuery(dataIds, group) {
+  async batchQuery(dataIds: string[], group: string): Promise<null> {
     return null;
   }
 
   // for test
-  clearSubscriptions() {
+  clearSubscriptions(): void {
     this.subscriptions.clear();
   }
 }

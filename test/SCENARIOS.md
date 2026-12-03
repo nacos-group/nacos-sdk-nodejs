@@ -330,8 +330,8 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| PKG-01 | `require` and `import` of each entry point | Load and export the public classes. | P | beta | Impl 2 | Covered |
-| PKG-02 | Types with `moduleResolution` `node` and `node16` | Compile. | P | beta | Impl 2 | Covered |
+| PKG-01 | `require` and `import` of each entry point | Export only the explicit public client/model list; internal implementation symbols are absent. | P | beta | Impl 2 | Covered |
+| PKG-02 | Strict consumers with `moduleResolution` `node` and `node16`, without `skipLibCheck` | Valid public calls, inherited lifecycle/event members, and async decoders compile; invalid arguments, options, loggers, listeners, unchecked nullable callback values, and internal imports are rejected through each applicable new and bridge entry. | P | beta | Impl 2 | Covered |
 | PKG-03 | Internal paths | Not reachable through `exports`. | P | beta | Arch 3 | Covered |
 | PKG-04 | Install from the tarball, no workspace | No missing file or dependency. | P | beta | Impl 2 | Covered |
 | PKG-05 | Node.js outside the declared range | The declared `engines` range covers the supported versions, and an `engine-strict` fixture rejects installing on an older Node. Default-install behavior is unchanged. | P | beta | Impl 2 | Covered |

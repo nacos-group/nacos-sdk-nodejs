@@ -82,7 +82,7 @@ export class GrpcConfigProxy extends Base {
     } catch (err) {
       this._logger.error(
         '[GrpcConfigProxy] Failed to re-send listen contexts on reconnect: %s',
-        err.message,
+        (err as Error).message,
       );
     }
   }
@@ -102,7 +102,10 @@ export class GrpcConfigProxy extends Base {
     try {
       await this._transportClient.request(request, 'ConfigBatchListenRequest');
     } catch (err) {
-      this._logger.error('[GrpcConfigProxy] ConfigBatchListenRequest failed: %s', err.message);
+      this._logger.error(
+        '[GrpcConfigProxy] ConfigBatchListenRequest failed: %s',
+        (err as Error).message,
+      );
       throw err;
     }
   }
@@ -212,7 +215,7 @@ export class GrpcConfigProxy extends Base {
     try {
       await this._sendBatchListen([ctx], true);
     } catch (err) {
-      this._logger.error('[GrpcConfigProxy] addListener failed: %s', err.message);
+      this._logger.error('[GrpcConfigProxy] addListener failed: %s', (err as Error).message);
       throw err;
     }
   }
@@ -229,7 +232,7 @@ export class GrpcConfigProxy extends Base {
     try {
       await this._sendBatchListen([ctx], false);
     } catch (err) {
-      this._logger.error('[GrpcConfigProxy] removeListener failed: %s', err.message);
+      this._logger.error('[GrpcConfigProxy] removeListener failed: %s', (err as Error).message);
       // Don't re-throw: already removed from local map
     }
   }

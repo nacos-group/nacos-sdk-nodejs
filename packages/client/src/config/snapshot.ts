@@ -18,7 +18,22 @@ import { ClientOptionKeys, IConfiguration, ISnapshot, SnapShotData } from './int
 import * as path from 'path';
 import * as assert from 'assert';
 
-const Base = require('sdk-base');
+import type { EventEmitter } from 'events';
+
+const Base = require('sdk-base') as new (options: {
+  configuration: IConfiguration;
+}) => EventEmitter & {
+  options: { configuration: IConfiguration };
+  readonly isReady: boolean;
+  ready(): Promise<void>;
+  ready(flag: boolean | Error): void;
+  ready(callback: (err: Error | null) => void): void;
+  await(event: string): Promise<unknown>;
+  await(emitter: EventEmitter, event: string): Promise<unknown>;
+  awaitFirst(events: string[]): Promise<{ event: string; args: unknown[] }>;
+  awaitFirst(emitter: EventEmitter, events: string[]): Promise<{ event: string; args: unknown[] }>;
+  close(): Promise<void>;
+};
 const is = require('is-type-of');
 const { mkdirp, rimraf } = require('mz-modules');
 const debug = require('debug')('diamond-client:snapshot');
@@ -29,7 +44,7 @@ export class Snapshot extends Base implements ISnapshot {
   // 快照写序号：与 pid/随机数共同构成唯一临时文件名，避免同进程并发写撞文件
   private writeSeq = 0;
 
-  constructor(options) {
+  constructor(options: { configuration: IConfiguration }) {
     super(options);
     this.ready(true);
     debug(this.uuid);
@@ -43,7 +58,7 @@ export class Snapshot extends Base implements ISnapshot {
     return this.options.configuration;
   }
 
-  async get(key) {
+  async get(key: string): Promise<string | null> {
     const filepath = this.getSnapshotFile(key);
     try {
       const exists = await fs.exists(filepath);
@@ -51,13 +66,13 @@ export class Snapshot extends Base implements ISnapshot {
         return await fs.readFile(filepath, 'utf8');
       }
     } catch (err) {
-      err.name = 'SnapshotReadError';
+      (err as Error).name = 'SnapshotReadError';
       this.emit('error', err);
     }
     return null;
   }
 
-  async save(key, value) {
+  async save(key: string, value: string | null | undefined): Promise<void> {
     const filepath = this.getSnapshotFile(key);
     // 对齐 Java SDK LocalConfigInfoProcessor.saveSnapshot：空内容视为删除，
     // 避免服务端配置缺失或为空时残留过期快照，导致故障回退读到脏数据
@@ -81,14 +96,14 @@ export class Snapshot extends Base implements ISnapshot {
       } catch (_) {
         // 临时文件可能已被 rename 移走或从未创建，忽略清理失败
       }
-      err.name = 'SnapshotWriteError';
-      err.key = key;
-      err.value = value;
+      (err as Error).name = 'SnapshotWriteError';
+      (err as Error & { key?: string }).key = key;
+      (err as Error & { value?: string | null }).value = value;
       this.emit('error', err);
     }
   }
 
-  async getFailover(key): Promise<string | null> {
+  async getFailover(key: string): Promise<string | null> {
     const filepath = this.getFailoverFile(key);
     try {
       // 仅读取普通文件（对齐 Java SDK: !localPath.isFile() 时返回 null）
@@ -97,15 +112,15 @@ export class Snapshot extends Base implements ISnapshot {
         return await fs.readFile(filepath, 'utf8');
       }
     } catch (err) {
-      if (err.code !== 'ENOENT') {
-        err.name = 'FailoverReadError';
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        (err as Error).name = 'FailoverReadError';
         this.emit('error', err);
       }
     }
     return null;
   }
 
-  async getFailoverMtime(key): Promise<number | null> {
+  async getFailoverMtime(key: string): Promise<number | null> {
     const filepath = this.getFailoverFile(key);
     try {
       const stat = await fs.stat(filepath);
@@ -118,27 +133,27 @@ export class Snapshot extends Base implements ISnapshot {
     return null;
   }
 
-  async delete(key) {
+  async delete(key: string): Promise<void> {
     const filepath = this.getSnapshotFile(key);
     try {
       await rimraf(filepath);
     } catch (err) {
-      err.name = 'SnapshotDeleteError';
-      err.key = key;
+      (err as Error).name = 'SnapshotDeleteError';
+      (err as Error & { key?: string }).key = key;
       this.emit('error', err);
     }
   }
 
-  async batchSave(arr: Array<SnapShotData>) {
+  async batchSave(arr: Array<SnapShotData>): Promise<void> {
     assert(is.array(arr), '[diamond#Snapshot] batchSave(arr) arr should be an Array.');
     await Promise.all(arr.map(({ key, value }) => this.save(key, value)));
   }
 
-  private getSnapshotFile(key) {
+  private getSnapshotFile(key: string): string {
     return path.join(this.cacheDir, 'snapshot', key);
   }
 
-  private getFailoverFile(key) {
+  private getFailoverFile(key: string): string {
     return path.join(this.cacheDir, 'failover', key);
   }
 }

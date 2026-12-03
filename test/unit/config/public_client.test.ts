@@ -25,9 +25,10 @@ interface Registration {
 
 class ControlledWorker extends EventEmitter {
   calls: { method: string; args: unknown[] }[] = [];
-  listener: ((content: string) => void) | undefined;
+  listener: ((content: string | null) => void) | undefined;
   failure: Error | undefined;
   closeCalls = 0;
+  isClusterClientLeader = false;
 
   ready(callback: () => void): void {
     queueMicrotask(callback);
@@ -56,12 +57,12 @@ class ControlledWorker extends EventEmitter {
     return true;
   }
 
-  subscribe(registration: Registration, listener: (content: string) => void): void {
+  subscribe(registration: Registration, listener: (content: string | null) => void): void {
     this.calls.push({ method: 'subscribe', args: [registration, listener] });
     this.listener = listener;
   }
 
-  unSubscribe(registration: Registration, listener: (content: string) => void): void {
+  unSubscribe(registration: Registration, listener: (content: string | null) => void): void {
     this.calls.push({ method: 'unSubscribe', args: [registration, listener] });
     if (this.listener === listener) {
       this.listener = undefined;
@@ -88,6 +89,16 @@ describe('public config client', () => {
     const client = createClient(worker);
     try {
       await client.ready();
+      const readyError = await new Promise<Error | null>((resolve) => client.ready(resolve));
+      assert.equal(readyError, null);
+      assert.equal(client.isReady, true);
+      assert.equal(client.isClusterClientLeader, false);
+      const event = client.await('value');
+      client.emit('value', 'payload');
+      assert.equal(await event, 'payload');
+      const first = client.awaitFirst(['value', 'failure']);
+      client.emit('value', 'first-payload');
+      assert.deepEqual(await first, { event: 'value', args: ['first-payload'] });
       const options = { unit: 'unit-a' };
       assert.equal(await client.getConfig('data', 'group', options), 'configured-value');
       assert.equal(await client.publishSingle('data', 'group', 'new-value', options), true);
@@ -112,15 +123,16 @@ describe('public config client', () => {
     const worker = new ControlledWorker();
     const client = createClient(worker);
     const registration = { dataId: 'data', group: 'group' };
-    const deliveries: string[] = [];
-    const listener = (content: string): void => {
+    const deliveries: (string | null)[] = [];
+    const listener = (content: string | null): void => {
       deliveries.push(content);
     };
     try {
       await client.ready();
       assert.equal(client.subscribe(registration, listener), client);
-      worker.listener!('first');
-      worker.listener!('second');
+      assert(worker.listener);
+      worker.listener('first');
+      worker.listener('second');
       assert.equal(client.unSubscribe(registration, listener), client);
       assert.equal(worker.listener, undefined);
       assert.deepEqual(deliveries, ['first', 'second']);

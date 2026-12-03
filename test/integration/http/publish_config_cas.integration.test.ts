@@ -15,7 +15,9 @@
  * limitations under the License.
  */
 
-import { ClientWorker, ServerListManager, Snapshot } from '../../../packages/client/src/config';
+import { ClientWorker } from '../../../packages/client/src/config/client_worker';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { createDefaultConfiguration } from '../../support/config';
 import * as crypto from 'crypto';

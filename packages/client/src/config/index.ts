@@ -17,16 +17,46 @@
 
 import { DataClient } from './client';
 import { checkParameters } from './utils';
-import { BaseClient, ClientOptions } from './interface';
+import type {
+  BaseClient,
+  ClientOptions,
+  CommonInputOptions,
+  ConfigListener,
+  UnitOptions,
+} from './interface';
+import type { EventEmitter } from 'events';
 
-export * from './interface';
-export { DataClient } from './client';
-export { ClientWorker } from './client_worker';
-export { ServerListManager } from './server_list_mgr';
-export { Snapshot } from './snapshot';
-export { HttpAgent } from './http_agent';
+export type {
+  ClientOptions,
+  CommonInputOptions,
+  UnitOptions,
+  ConfigListener,
+  ConfigCredentials,
+  ConfigCredentialsResult,
+  ConfigCredentialsProvider,
+  ConfigHttpRequestOptions,
+  ConfigHttpResponse,
+  ConfigHttpClient,
+  ConfigHttpAgentOptions,
+  ConfigHttpAgent,
+  ConfigResponseDecoder,
+} from './interface';
 
-const APIClientBase = require('cluster-client').APIClientBase;
+interface ConfigClientRuntime extends EventEmitter {
+  options: ClientOptions;
+  readonly isReady: boolean;
+  readonly isClusterClientLeader: boolean | undefined;
+  ready(): Promise<void>;
+  ready(callback: (err: Error | null) => void): void;
+  ready(result: boolean | Error): void;
+  await(event: string): Promise<unknown>;
+  await(emitter: EventEmitter, event: string): Promise<unknown>;
+  awaitFirst(events: string[]): Promise<{ event: string; args: unknown[] }>;
+  awaitFirst(emitter: EventEmitter, events: string[]): Promise<{ event: string; args: unknown[] }>;
+}
+
+const APIClientBase: new (options: ClientOptions) => ConfigClientRuntime =
+  require('cluster-client').APIClientBase;
 
 export class NacosConfigClient extends APIClientBase implements BaseClient {
   declare protected _client: BaseClient;
@@ -39,11 +69,11 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
     super(options);
   }
 
-  get DataClient() {
+  protected get DataClient(): new (options: ClientOptions) => BaseClient {
     return DataClient;
   }
 
-  get clusterOptions() {
+  protected get clusterOptions(): { name: string } {
     const host = this.options.endpoint;
     return {
       name: `DiamondClient@${host}`,
@@ -59,7 +89,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * @param {Function} listener - listener
    * @return {DiamondClient} self
    */
-  subscribe(reg, listener) {
+  subscribe(reg: CommonInputOptions, listener: ConfigListener): this {
     const { dataId, group } = reg;
     checkParameters(dataId, group);
     this._client.subscribe(reg, listener);
@@ -75,7 +105,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * @param {Function} listener - listener
    * @return {DiamondClient} self
    */
-  unSubscribe(reg, listener) {
+  unSubscribe(reg: CommonInputOptions, listener?: ConfigListener): this {
     const { dataId, group } = reg;
     checkParameters(dataId, group);
     this._client.unSubscribe(reg, listener);
@@ -86,7 +116,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * 获取当前机器所在机房
    * @return {String} currentUnit
    */
-  async getCurrentUnit() {
+  async getCurrentUnit(): Promise<string> {
     return await this._client.getCurrentUnit();
   }
 
@@ -94,7 +124,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * 获取所有单元信息
    * @return {Array} units
    */
-  async getAllUnits() {
+  async getAllUnits(): Promise<string[]> {
     return await this._client.getAllUnits();
   }
 
@@ -102,7 +132,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * 查询租户下的所有的配置
    * @return {Array} config
    */
-  async getConfigs() {
+  async getConfigs(): Promise<null> {
     return await this._client.getConfigs();
   }
 
@@ -114,7 +144,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {String} value
    */
-  async getConfig(dataId, group, options?) {
+  async getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string | null> {
     checkParameters(dataId, group);
     return await this._client.getConfig(dataId, group, options);
   }
@@ -128,7 +158,12 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Boolean} success
    */
-  async publishSingle(dataId, group, content, options?) {
+  async publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.publishSingle(dataId, group, content, options);
   }
@@ -142,7 +177,13 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * @param {Object} [options]
    * @return {Boolean} success
    */
-  async publishConfigCas(dataId, group, content, casMd5, options?) {
+  async publishConfigCas(
+    dataId: string,
+    group: string,
+    content: string,
+    casMd5: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.publishConfigCas(dataId, group, content, casMd5, options);
   }
@@ -155,7 +196,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Boolean} success
    */
-  async remove(dataId, group, options?) {
+  async remove(dataId: string, group: string, options?: UnitOptions): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.remove(dataId, group, options);
   }
@@ -171,7 +212,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Array} result
    */
-  async batchGetConfig(dataIds, group, options?) {
+  async batchGetConfig(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
     return await this._client.batchGetConfig(dataIds, group, options);
   }
@@ -187,7 +228,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    *   - {Stirng} unit - which unit you want to connect, default is current unit
    * @return {Object} result
    */
-  async batchQuery(dataIds, group, options?) {
+  async batchQuery(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
     return await this._client.batchQuery(dataIds, group, options);
   }
@@ -199,7 +240,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * @param {String} content - config value
    * @return {Boolean} success
    */
-  async publishToAllUnit(dataId, group, content?) {
+  async publishToAllUnit(dataId: string, group: string, content: string): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.publishToAllUnit(dataId, group, content);
   }
@@ -210,7 +251,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
    * @param {String} group - group name of the data
    * @return {Boolean} success
    */
-  async removeToAllUnit(dataId, group) {
+  async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.removeToAllUnit(dataId, group);
   }
@@ -218,7 +259,13 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async publishAggr(dataId, group, datumId, content, options) {
+  async publishAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
     checkParameters(dataId, group, datumId);
     return await this._client.publishAggr(dataId, group, datumId, content, options);
   }
@@ -226,16 +273,21 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
   /**
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  async removeAggr(dataId, group, datumId, options) {
+  async removeAggr(
+    dataId: string,
+    group: string,
+    datumId: string,
+    options?: UnitOptions,
+  ): Promise<null> {
     checkParameters(dataId, group, datumId);
     return await this._client.removeAggr(dataId, group, datumId, options);
   }
 
-  close() {
+  close(): void {
     return this._client.close();
   }
 
-  static get DataClient() {
+  protected static get DataClient(): new (options: ClientOptions) => BaseClient {
     return DataClient;
   }
 }

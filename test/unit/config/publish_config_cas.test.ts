@@ -15,10 +15,13 @@
  * limitations under the License.
  */
 
-import { ClientWorker, ServerListManager, Snapshot } from '../../../packages/client/src/config';
+import { ClientWorker } from '../../../packages/client/src/config/client_worker';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 import { DataClient } from '../../../packages/client/src/config/client';
+import { GrpcTransportClient } from '../../../packages/client/src/remote';
 import { createDefaultConfiguration } from '../../support/config';
 import * as path from 'path';
 import * as mm from 'mm';
@@ -46,14 +49,21 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should pass casMd5 in request headers', async () => {
-      let captured;
-      mm(client.httpAgent, 'request', async (path, options) => {
-        captured = options;
-      });
+      let captured: Parameters<HttpAgent['request']>[1];
+      mm(
+        client.httpAgent,
+        'request',
+        async (...[_path, options]: Parameters<HttpAgent['request']>) => {
+          captured = options;
+        },
+      );
       const success = await client.publishSingle('cas-data-id', 'cas-group', 'content-v2', {
         casMd5: 'md5-of-v1',
       });
       assert(success === true);
+      assert(captured);
+      assert(captured.headers);
+      assert(captured.data);
       assert(captured.headers.casMd5 === 'md5-of-v1');
       assert(captured.data.dataId === 'cas-data-id');
       assert(captured.data.content === 'content-v2');
@@ -61,11 +71,18 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should not pass casMd5 when absent', async () => {
-      let captured;
-      mm(client.httpAgent, 'request', async (path, options) => {
-        captured = options;
-      });
+      let captured: Parameters<HttpAgent['request']>[1];
+      mm(
+        client.httpAgent,
+        'request',
+        async (...[_path, options]: Parameters<HttpAgent['request']>) => {
+          captured = options;
+        },
+      );
       await client.publishSingle('cas-data-id', 'cas-group', 'content-v1');
+      assert(captured);
+      assert(captured.headers);
+      assert(captured.data);
       assert(!('casMd5' in captured.headers));
       assert(!('casMd5' in captured.data));
     });
@@ -75,7 +92,7 @@ describe('test/publish_config_cas.test.ts', () => {
     const capturedRequests: any[] = [];
     let resultCode = 200;
     const transportClient: any = {
-      request: async (request, type) => {
+      request: async (...[request, type]: Parameters<GrpcTransportClient['request']>) => {
         capturedRequests.push({ request, type });
         return { resultCode };
       },
@@ -154,9 +171,9 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should delegate to grpc proxy with casMd5', async () => {
-      let capturedArgs;
+      let capturedArgs: Parameters<GrpcConfigProxy['publishSingle']> | undefined;
       (client as any)._grpcConfigProxy = {
-        publishSingle: async (...args) => {
+        publishSingle: async (...args: Parameters<GrpcConfigProxy['publishSingle']>) => {
           capturedArgs = args;
           return true;
         },
@@ -168,14 +185,19 @@ describe('test/publish_config_cas.test.ts', () => {
         'md5-of-v1',
       );
       assert(success === true);
+      assert(capturedArgs);
       assert(capturedArgs[0] === 'cas-data-id');
       assert(capturedArgs[5] === 'md5-of-v1');
     });
 
     it('should delegate to worker with casMd5 in options', async () => {
-      let capturedOptions;
+      let capturedOptions: Parameters<ClientWorker['publishConfigCas']>[4];
       mm(client, 'getClient', () => ({
-        publishConfigCas: async (dataId, group, content, casMd5, options) => {
+        publishConfigCas: async (
+          ...[_dataId, _group, _content, casMd5, options]: Parameters<
+            ClientWorker['publishConfigCas']
+          >
+        ) => {
           capturedOptions = { casMd5, ...options };
           return true;
         },
@@ -188,6 +210,7 @@ describe('test/publish_config_cas.test.ts', () => {
         { type: 'properties' } as any,
       );
       assert(success === true);
+      assert(capturedOptions);
       assert(capturedOptions.casMd5 === 'md5-of-v1');
       assert(capturedOptions.type === 'properties');
     });

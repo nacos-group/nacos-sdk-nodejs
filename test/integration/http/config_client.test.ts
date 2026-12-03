@@ -16,9 +16,12 @@
  */
 import { DataClient } from '../../../packages/client/src/config/client';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
+import { ServerListManager } from '../../../packages/client/src/config/server_list_mgr';
+import { ClientOptions } from '../../../packages/client/src/config/interface';
 
 const mm = require('mm');
-const assert = require('assert');
+import * as assert from 'assert';
 const pedding = require('pedding');
 const httpclient = require('urllib');
 const { sleep } = require('mz-modules');
@@ -40,7 +43,7 @@ async function waitUntil(
 }
 
 describe('test/client.test.ts', () => {
-  let client;
+  let client: DataClient;
   before(async () => {
     client = new DataClient({
       appName: 'test',
@@ -58,18 +61,22 @@ describe('test/client.test.ts', () => {
   it('should have proper properties', () => {
     assert(client.httpclient === httpclient);
     assert(client.appName);
-    assert(client.snapshot);
-    assert(client.serverMgr);
+    assert((client as unknown as { snapshot: Snapshot }).snapshot);
+    assert((client as unknown as { serverMgr: ServerListManager }).serverMgr);
   });
 
   it('should listen error', (done) => {
     done = pedding(done, 2);
-    client.on('error', (err) => {
+    client.on('error', (err: unknown) => {
+      assert(err instanceof Error);
       assert(err.message === 'mock error');
       done();
     });
-    client.snapshot.emit('error', new Error('mock error'));
-    client.serverMgr.emit('error', new Error('mock error'));
+    (client as unknown as { snapshot: Snapshot }).snapshot.emit('error', new Error('mock error'));
+    (client as unknown as { serverMgr: ServerListManager }).serverMgr.emit(
+      'error',
+      new Error('mock error'),
+    );
   });
 
   it('should remove config ok', async () => {
@@ -79,7 +86,7 @@ describe('test/client.test.ts', () => {
 
     let deleted = false;
     let received = false;
-    client.subscribe({ dataId, group: 'test-group' }, (content) => {
+    client.subscribe({ dataId, group: 'test-group' }, (content: string | null) => {
       if (content === null) {
         deleted = true;
       } else {
@@ -118,10 +125,11 @@ describe('test/client.test.ts', () => {
         client.subscribe(
           {
             dataId: 'xxx xxx',
-          },
+          } as unknown as Parameters<DataClient['subscribe']>[0],
           () => {},
         );
       } catch (err) {
+        assert(err instanceof Error);
         assert(
           err.message.indexOf('only allow digital, letter and symbols in [ "_", "-", ".", ":" ]') >
             -1,
@@ -137,6 +145,7 @@ describe('test/client.test.ts', () => {
         );
         assert(false, 'should not run this!');
       } catch (err) {
+        assert(err instanceof Error);
         assert(
           err.message.indexOf('only allow digital, letter and symbols in [ "_", "-", ".", ":" ]') >
             -1,
@@ -147,14 +156,14 @@ describe('test/client.test.ts', () => {
 
   it('support custom httpAgent', async () => {
     class CustomHttpAgent {}
-    assert(client.httpAgent instanceof HttpAgent);
+    assert((client as unknown as { httpAgent: HttpAgent }).httpAgent instanceof HttpAgent);
     const customClient = new DataClient({
       appName: 'test',
       serverAddr: SERVER_ADDR,
       namespace: '',
       transport: 'http',
       httpclient,
-      httpAgent: CustomHttpAgent,
+      httpAgent: CustomHttpAgent as unknown as ClientOptions['httpAgent'],
     });
     try {
       assert((customClient as any).httpAgent instanceof CustomHttpAgent);

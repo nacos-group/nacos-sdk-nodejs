@@ -15,8 +15,24 @@
  * limitations under the License.
  */
 
-declare function require(module: string): any;
-const Base = require('sdk-base');
+import type { EventEmitter } from 'events';
+
+interface NamingBase extends EventEmitter {
+  options: NacosNamingClientOptions;
+  readonly isReady: boolean;
+  ready(): Promise<void>;
+  ready(flag: boolean | Error): void;
+  ready(callback: (err: Error | null) => void): void;
+  await(event: string): Promise<unknown>;
+  await(emitter: EventEmitter, event: string): Promise<unknown>;
+  awaitFirst(events: string[]): Promise<{ event: string; args: unknown[] }>;
+  awaitFirst(emitter: EventEmitter, events: string[]): Promise<{ event: string; args: unknown[] }>;
+  close(): Promise<void>;
+}
+
+const Base = require('sdk-base') as new (
+  options: NacosNamingClientOptions & { initMethod?: string },
+) => NamingBase;
 const assert = require('assert');
 
 import { GrpcConnection, GrpcTransportClient } from '../remote';
@@ -25,7 +41,16 @@ import { NamingProxy } from './proxy';
 import { GrpcNamingProxy } from './grpc_proxy';
 import { BeatReactor } from './beat_reactor';
 import { HostReactor } from './host_reactor';
-import { NacosNamingClientOptions, Host, SubscribeInfo, BeatInfo } from './interface';
+import {
+  NacosNamingClientOptions,
+  NamingLogger,
+  NamingListener,
+  InstanceOptions,
+  Host,
+  SubscribeInfo,
+  BeatInfo,
+} from './interface';
+import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
 
@@ -41,6 +66,7 @@ export class NacosNamingClient extends Base {
   private _connection: GrpcConnection | null;
   private _transportClient: GrpcTransportClient | null;
 
+  constructor(options: NacosNamingClientOptions);
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
     assert(options.logger, '');
     super(Object.assign({}, defaultOptions, options, { initMethod: '_init' }));
@@ -113,13 +139,13 @@ export class NacosNamingClient extends Base {
     await this._hostReactor.ready();
   }
 
-  get logger(): any {
+  get logger(): NamingLogger {
     return this.options.logger;
   }
 
   async registerInstance(
     serviceName: string,
-    instance: any,
+    instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
     if (!(instance instanceof Instance)) {
@@ -131,9 +157,9 @@ export class NacosNamingClient extends Base {
         serviceName: serviceNameWithGroup,
         ip: instance.ip,
         port: instance.port,
-        cluster: instance.clusterName,
-        weight: instance.weight,
-        metadata: instance.metadata,
+        cluster: (instance as Instance).clusterName,
+        weight: (instance as Instance).weight,
+        metadata: (instance as Instance).metadata,
         scheduled: false,
       };
       this._beatReactor.addBeatInfo(serviceNameWithGroup, beatInfo);
@@ -143,7 +169,7 @@ export class NacosNamingClient extends Base {
 
   async deregisterInstance(
     serviceName: string,
-    instance: any,
+    instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
     if (!(instance instanceof Instance)) {
@@ -162,7 +188,7 @@ export class NacosNamingClient extends Base {
     clusters: string = '',
     subscribe: boolean = true,
   ): Promise<Host[]> {
-    let serviceInfo: any;
+    let serviceInfo: ServiceInfo | null | undefined;
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -183,7 +209,7 @@ export class NacosNamingClient extends Base {
     healthy: boolean = true,
     subscribe: boolean = true,
   ): Promise<Host[]> {
-    let serviceInfo: any;
+    let serviceInfo: ServiceInfo | null | undefined;
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -217,12 +243,12 @@ export class NacosNamingClient extends Base {
     return chooseHostByWeight(hosts);
   }
 
-  async getServerStatus(): Promise<string> {
+  async getServerStatus(): Promise<'UP' | 'DOWN'> {
     const isHealthy = await this._serverProxy.serverHealthy();
     return isHealthy ? 'UP' : 'DOWN';
   }
 
-  subscribe(info: string | SubscribeInfo, listener: (hosts: Host[]) => void): void {
+  subscribe(info: string | SubscribeInfo, listener: NamingListener): void {
     if (typeof info === 'string') {
       info = {
         serviceName: info,
@@ -239,7 +265,7 @@ export class NacosNamingClient extends Base {
     );
   }
 
-  unSubscribe(info: string | SubscribeInfo, listener?: (hosts: Host[]) => void): void {
+  unSubscribe(info: string | SubscribeInfo, listener?: NamingListener): void {
     if (typeof info === 'string') {
       info = {
         serviceName: info,

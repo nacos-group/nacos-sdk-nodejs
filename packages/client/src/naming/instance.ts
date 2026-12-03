@@ -30,6 +30,7 @@ export class Instance {
   serviceName?: string;
   metadata: Record<string, string>;
 
+  constructor(data: InstanceOptions);
   constructor(data: InstanceOptions = {} as InstanceOptions) {
     this.instanceId = data.instanceId;
     this.ip = data.ip;

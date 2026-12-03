@@ -14,25 +14,15 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// import { EventEmitter } from 'events';
-
-interface ListenFunc {
-  (): void;
-}
-
-/**
- * @description The subscribe listener
- */
-interface Subscriber {
-  (content: any): void;
-}
+/** Receives configuration content, or null when the configuration is absent. */
+export type ConfigListener = (content: string | null) => unknown;
 
 /**
  * @description common options
  */
 export interface CommonInputOptions {
   dataId: string;
-  group?: string;
+  group: string;
   unit?: string;
 }
 
@@ -93,7 +83,7 @@ export interface IClientWorker {
    *   - {String} unit - which unit you want to connect, default is current unit
    * @returns {Promise<string>} value
    */
-  getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string>;
+  getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string | null>;
 
   /**
    * @description 发布配置
@@ -170,12 +160,7 @@ export interface IClientWorker {
    * @returns {Promise<boolean>} true | false
    * @deprecated This API is not implemented and will be removed in a future version
    */
-  removeAggr(
-    dataId: string,
-    group: string,
-    datumId: string,
-    options?: UnitOptions,
-  ): Promise<boolean>;
+  removeAggr(dataId: string, group: string, datumId: string, options?: UnitOptions): Promise<null>;
 
   /**
    * @description 批量获取配置
@@ -188,7 +173,7 @@ export interface IClientWorker {
    * Nacos server does not support batch configuration retrieval operations.
    * Please use individual getConfig() calls instead.
    */
-  batchGetConfig(dataIds: string[], group: string, options?: UnitOptions): Promise<object>;
+  batchGetConfig(dataIds: string[], group: string, options?: UnitOptions): Promise<null>;
 
   /**
    * @description 批量查询
@@ -201,7 +186,7 @@ export interface IClientWorker {
    * Nacos server does not support batch query operations.
    * Please use individual query methods instead.
    */
-  batchQuery(dataIds: string[], group: string, options?: UnitOptions): Promise<object>;
+  batchQuery(dataIds: string[], group: string, options?: UnitOptions): Promise<null>;
 
   /**
    * @description 订阅
@@ -212,7 +197,7 @@ export interface IClientWorker {
    * @param {Function} listener - listener(content: string)
    * @returns {InstanceType} DiamondClient
    */
-  subscribe(reg: CommonInputOptions, listener: Subscriber);
+  subscribe(reg: CommonInputOptions, listener: ConfigListener): this;
 
   /**
    * @description 取消订阅
@@ -224,19 +209,19 @@ export interface IClientWorker {
    *  - listener(content: string)
    * @returns {InstanceType} DiamondClient
    */
-  unSubscribe(reg: CommonInputOptions, listener?: ListenFunc);
+  unSubscribe(reg: CommonInputOptions, listener?: ConfigListener): this;
 
   /**
    * @description 查询租户下的所有的配置
    */
-  getConfigs(): Promise<Array<string>>;
+  getConfigs(): Promise<null>;
 
   /**
    * @description close connection
    */
   close(): void;
 
-  on?(evt: string, fn: (err: Error) => void): void;
+  on(evt: 'error', fn: (err: Error) => void): this;
 }
 
 /**
@@ -262,22 +247,23 @@ export interface IServerListManager {
    * 获取一个服务器地址
    * @param unit
    */
-  getCurrentServerAddr(unit?: string): Promise<string>;
+  getCurrentServerAddr(unit?: string): Promise<string | undefined>;
 
   /**
    * @description close connection
    */
-  close();
+  close(): void;
 
-  // on(evt: string, fn: (err: Error) => void): void;
+  on(evt: 'error', fn: (err: Error) => void): this;
 }
 
 export interface ISnapshot {
-  cacheDir;
-  get(key: string): any;
-  save(key: string, value: any);
-  delete(key: string);
-  batchSave(arr: Array<SnapShotData>);
+  on(evt: 'error', fn: (err: Error) => void): this;
+  cacheDir: string;
+  get(key: string): Promise<string | null>;
+  save(key: string, value: string | null | undefined): Promise<void>;
+  delete(key: string): Promise<void>;
+  batchSave(arr: Array<SnapShotData>): Promise<void>;
   /**
    * 读取用户手工维护的容灾配置（failover），存在则优先于服务端与快照使用
    * @return 内容，文件不存在返回 null
@@ -292,17 +278,100 @@ export interface ISnapshot {
 
 export interface NacosHttpError extends Error {
   url?: string;
-  params?: any;
-  body?: any;
+  params?: unknown;
+  body?: unknown;
   unit?: string;
   dataId?: string;
   group?: string;
 }
 
 export interface SnapShotData {
-  key?: string;
+  key: string;
   value?: string;
 }
+
+/** Credential field spellings accepted by the Alibaba Cloud HTTP authentication adapter. */
+export interface ConfigCredentials {
+  AccessKeyId?: string;
+  accessKeyId?: string;
+  accessKey?: string;
+  AccessKeySecret?: string;
+  accessKeySecret?: string;
+  secretKey?: string;
+  SecurityToken?: string;
+  securityToken?: string;
+  signatureRegionId?: string;
+  Expiration?: string | Date;
+  expiration?: string | Date;
+}
+
+/** A credential provider may supply JSON, a credential object, or no credentials. */
+export type ConfigCredentialsResult = ConfigCredentials | string | null | undefined;
+
+/** Supported function and object forms of a custom Alibaba Cloud credential provider. */
+export type ConfigCredentialsProvider =
+  | ((
+      options: Readonly<ClientOptions>,
+    ) => ConfigCredentialsResult | Promise<ConfigCredentialsResult>)
+  | { getCredentials(): ConfigCredentialsResult | Promise<ConfigCredentialsResult> }
+  | { getCredential(): ConfigCredentialsResult | Promise<ConfigCredentialsResult> }
+  | ConfigCredentials;
+
+/** HTTP request fields used by config, address discovery, and credential fetches. */
+export interface ConfigHttpRequestOptions {
+  method?: string;
+  data?: unknown;
+  dataType?: 'text';
+  headers?: Record<string, string | undefined>;
+  timeout?: number;
+  rejectUnauthorized?: boolean;
+  httpsAgent?: false;
+  secureProtocol?: string;
+  dataAsQueryString?: boolean;
+}
+
+/** Untrusted HTTP response data is narrowed by the response decoder. */
+export interface ConfigHttpResponse {
+  status?: number;
+  statusCode?: number;
+  data: unknown;
+  headers?: Record<string, string | string[] | undefined>;
+}
+
+/** Structural HTTP client accepted in place of urllib. */
+export interface ConfigHttpClient {
+  request(url: string, options?: ConfigHttpRequestOptions): Promise<ConfigHttpResponse>;
+}
+
+/** Options passed to a custom config HTTP agent constructor. */
+export interface ConfigHttpAgentOptions {
+  configuration: {
+    get(key?: string): unknown;
+  };
+}
+
+/** Domain-level HTTP requests return configuration text, or null for a missing config. */
+export interface ConfigHttpAgent {
+  request(
+    path: string,
+    options?: {
+      encode?: boolean;
+      method?: string;
+      data?: Record<string, unknown>;
+      timeout?: number;
+      headers?: Record<string, string | undefined>;
+      unit?: string;
+      dataAsQueryString?: boolean;
+    },
+  ): Promise<string | null>;
+}
+
+/** Decodes an HTTP response into the content delivered to reads and listeners. */
+export type ConfigResponseDecoder = (
+  response: ConfigHttpResponse,
+  method: string,
+  encoding: string,
+) => string | null | Promise<string | null>;
 
 export interface ClientOptions {
   /** Endpoint host for address discovery mode */
@@ -326,7 +395,7 @@ export interface ClientOptions {
   /** Alibaba Cloud extended auth Credentials URI */
   alibabaCloudCredentialsUri?: string;
   /** STS temporary credentials JSON */
-  securityCredentials?: string | object;
+  securityCredentials?: string | ConfigCredentials;
   /** STS temporary credentials fetch URL */
   securityCredentialsUrl?: string;
   /** ECS RAM role name */
@@ -336,15 +405,15 @@ export interface ClientOptions {
   /** Refresh-ahead time (ms) for STS temporary credentials */
   timeToRefreshInMillisecond?: number;
   /** Custom Alibaba Cloud credential provider */
-  aliyunCredentialsProvider?: any;
+  aliyunCredentialsProvider?: ConfigCredentialsProvider;
   /** Custom Alibaba Cloud extended credential provider */
-  alibabaCloudCredentialsProvider?: any;
+  alibabaCloudCredentialsProvider?: ConfigCredentialsProvider;
   /** Alibaba Cloud v4 signature region ID */
   signatureRegionId?: string;
   /** HTTP request client, defaults to urllib */
-  httpclient?: any;
+  httpclient?: ConfigHttpClient;
   /** HTTP agent */
-  httpAgent?: any;
+  httpAgent?: new (options: ConfigHttpAgentOptions) => ConfigHttpAgent;
   /** Application name (optional) */
   appName?: string;
   /** Whether to use HTTPS */
@@ -378,7 +447,7 @@ export interface ClientOptions {
   /** Extra query parameters appended to the endpoint URL, e.g. "param_1=1&param_2=2" */
   endpointQueryParams?: string;
   /** Custom response decoder */
-  decodeRes?: (res: any, method?: string, encoding?: string) => any;
+  decodeRes?: ConfigResponseDecoder;
   /** Transport protocol: 'grpc' uses gRPC, 'http' uses HTTP long-polling (default: 'http') */
   transport?: 'grpc' | 'http';
 }

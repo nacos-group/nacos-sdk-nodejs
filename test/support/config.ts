@@ -18,6 +18,8 @@
 import { Configuration } from '../../packages/client/src/config/configuration';
 import { DEFAULT_OPTIONS } from '../../packages/client/src/config/const';
 
-export function createDefaultConfiguration(config: any) {
+export function createDefaultConfiguration(
+  config: Parameters<Configuration['merge']>[0],
+): Configuration {
   return new Configuration(Object.assign({}, DEFAULT_OPTIONS)).merge(config);
 }

@@ -6,7 +6,7 @@
     "lib": ["es2022"],
     "declaration": true,
     "sourceMap": true,
-    "strict": false,
+    "strict": true,
     "noImplicitThis": true,
     "esModuleInterop": false,
     "skipLibCheck": true,

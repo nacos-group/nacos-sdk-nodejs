@@ -1,7 +1,8 @@
 # nacos-config
 
 The 3.x `nacos-config` package is an import-compatibility bridge that re-exports
-`@nacos-group/client/config`, including `NacosConfigClient` and config models.
+`@nacos-group/client/config`: `NacosConfigClient` and its public option and
+listener types.
 
 ## Install
 
@@ -21,7 +22,7 @@ const config = require('@nacos-group/client/config');
 
 Requires Node.js >=18. The bridge preserves the import entry point only; it
 contains no runtime implementation and does not guarantee a transparent
-behavioral upgrade or every old internal export.
+behavioral upgrade. Historical internal exports are not retained.
 
 See the repository README for
 [package migration notes](https://github.com/nacos-group/nacos-sdk-nodejs#package-migration-notes),

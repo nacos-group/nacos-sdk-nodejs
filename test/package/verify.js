@@ -207,6 +207,19 @@ function entryConsumerScript(esm) {
       for (const [key, specifier] of Object.entries(specifiers)) {
         entries[key] = ${esm ? 'await import(specifier)' : 'require(specifier)'};
       }
+      const publicExports = {
+        main: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo'],
+        config: ['NacosConfigClient'],
+        naming: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
+        bridge: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo'],
+        configBridge: ['NacosConfigClient'],
+        namingBridge: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
+      };
+      for (const [key, expected] of Object.entries(publicExports)) {
+        assert.deepStrictEqual(Object.keys(require(specifiers[key])).sort(), expected.slice().sort(), specifiers[key] + ': public exports');
+        const named = Object.keys(entries[key]).filter(name => !['default', '__esModule', 'module.exports'].includes(name));
+        assert.deepStrictEqual(named.sort(), expected.slice().sort(), specifiers[key] + ': named exports');
+      }
       const configEntries = [];
       for (const key of ['main', 'config', 'bridge', 'configBridge']) {
         const Client = exported(entries[key], 'NacosConfigClient');
@@ -222,6 +235,7 @@ function entryConsumerScript(esm) {
         assert.strictEqual(Client, exported(entries.main, 'NacosNamingClient'), specifiers[key] + ': naming identity');
         assert.strictEqual(Client, require(specifiers[key]).NacosNamingClient, specifiers[key] + ': CJS/ESM naming identity');
         assert.strictEqual(Model, exported(entries.main, 'Instance'), specifiers[key] + ': model identity');
+        assert.strictEqual(exported(entries[key], 'ServiceInfo'), exported(entries.main, 'ServiceInfo'), specifiers[key] + ': service model identity');
         const instance = new Model({ ip: '127.0.0.1', port: 8080, metadata: { fixture: 'package' } });
         assert.equal(instance.toInetAddr(), '127.0.0.1:8080');
         assert.equal(JSON.parse(instance.toString()).metadata.fixture, 'package');
@@ -265,8 +279,187 @@ import * as Bridge from 'nacos';
 import * as NamingBridge from 'nacos-naming';
 import * as ConfigBridge from 'nacos-config';
 
+${['Root', 'Config', 'Bridge', 'ConfigBridge']
+  .map(
+    (entry) => `
+export function reject${entry}Config(client: ${entry}.NacosConfigClient): void {
+  // @ts-expect-error dataId and group must be strings
+  client.getConfig(123, {});
+  // @ts-expect-error content must be a string
+  client.publishSingle('id', 'group', { invalid: true });
+  // @ts-expect-error registration and listener must have their public types
+  client.subscribe({ dataId: 123 }, false);
+  // @ts-expect-error listeners receive configuration content, not numbers
+  client.subscribe({ dataId: 'id', group: 'group' }, (content: number) => {});
+  // @ts-expect-error listeners must handle confirmed deletion as null
+  client.subscribe({ dataId: 'id', group: 'group' }, (content: string) => {});
+  // @ts-expect-error unsubscribe requires a content listener
+  client.unSubscribe({ dataId: 'id', group: 'group' }, false);
+  // @ts-expect-error casMd5 must be a string
+  client.publishConfigCas('id', 'group', 'content', 123);
+  // @ts-expect-error options have typed fields
+  client.getConfig('id', 'group', { unit: 123 });
+  // @ts-expect-error constructor options have typed fields
+  new ${entry}.NacosConfigClient({ serverAddr: 123 });
+  // @ts-expect-error HTTP clients must implement the request contract
+  new ${entry}.NacosConfigClient({ httpclient: false });
+  // @ts-expect-error credential providers cannot be boolean switches
+  new ${entry}.NacosConfigClient({ aliyunCredentialsProvider: false });
+  // @ts-expect-error response decoders are callable
+  new ${entry}.NacosConfigClient({ decodeRes: false });
+  client.ready((err) => {
+    // @ts-expect-error successful readiness passes null, not undefined
+    if (err !== undefined) err.message;
+  });
+  // @ts-expect-error implementation worker constructors are protected
+  client.DataClient;
+  // @ts-expect-error static implementation worker constructors are protected
+  ${entry}.NacosConfigClient.DataClient;
+}
+`,
+  )
+  .join('')}
+${['Root', 'Naming', 'Bridge', 'NamingBridge']
+  .map(
+    (entry) => `
+export function reject${entry}Naming(client: ${entry}.NacosNamingClient): void {
+  // @ts-expect-error instances require an IP and numeric port
+  client.registerInstance('service', { ip: 123, port: '8080' });
+  // @ts-expect-error deregistration requires a valid instance
+  client.deregisterInstance('service', false);
+  // @ts-expect-error listeners receive hosts, not configuration content
+  client.subscribe('service', (content: string) => {});
+  // @ts-expect-error constructor options have typed fields
+  new ${entry}.NacosNamingClient({ logger: console, serverList: 123 });
+  // @ts-expect-error loggers implement the logging methods
+  new ${entry}.NacosNamingClient({ logger: false });
+  // @ts-expect-error HTTP clients must implement the request contract
+  new ${entry}.NacosNamingClient({ logger: console, httpclient: false });
+  // @ts-expect-error credential providers cannot be boolean switches
+  new ${entry}.NacosNamingClient({ logger: console, aliyunCredentialsProvider: false });
+  // @ts-expect-error discovery also requires the debug logging method
+  new ${entry}.NacosNamingClient({ logger: { info() {}, warn() {}, error() {} } });
+  const unsafeProvider: ${entry}.NamingCredentialsProvider = (options) => {
+    // @ts-expect-error effective access-key defaults can be null
+    options.ak === undefined ? '' : options.ak.toLowerCase();
+    // @ts-expect-error effective secret-key defaults can be null
+    options.sk === undefined ? '' : options.sk.toLowerCase();
+    // @ts-expect-error effective endpoint defaults can be null
+    options.endpoint === undefined ? '' : options.endpoint.toLowerCase();
+    return null;
+  };
+}
+`,
+  )
+  .join('')}
+${Object.entries({
+  Root: [
+    'ClientWorker',
+    'ServerListManager',
+    'Snapshot',
+    'HttpAgent',
+    'DataClient',
+    'NamingProxy',
+    'GrpcNamingProxy',
+    'HostReactor',
+    'BeatReactor',
+    'PushReceiver',
+    'GrpcConnection',
+    'GrpcTransportClient',
+    'PayloadCodec',
+    'parseServerAddress',
+    'ClientOptionKeys',
+  ],
+  Config: [
+    'ClientWorker',
+    'ServerListManager',
+    'Snapshot',
+    'HttpAgent',
+    'DataClient',
+    'ClientOptionKeys',
+  ],
+  Naming: ['NamingProxy', 'GrpcNamingProxy', 'HostReactor', 'BeatReactor', 'PushReceiver'],
+  Bridge: ['ClientWorker', 'NamingProxy', 'GrpcConnection', 'PayloadCodec'],
+  ConfigBridge: ['ClientWorker', 'DataClient'],
+  NamingBridge: ['NamingProxy', 'HostReactor'],
+})
+  .flatMap(([entry, names]) =>
+    names.map(
+      (name) => `// @ts-expect-error internal symbols are not public exports\n${entry}.${name};`,
+    ),
+  )
+  .join('\n')}
+${Object.entries({
+  Root: [
+    'BaseClient',
+    'IClientWorker',
+    'IServerListManager',
+    'ISnapshot',
+    'IConfiguration',
+    'NamingTransport',
+    'BeatInfo',
+  ],
+  Config: [
+    'BaseClient',
+    'IClientWorker',
+    'IServerListManager',
+    'ISnapshot',
+    'IConfiguration',
+    'API_ROUTE',
+  ],
+  Naming: ['NamingTransport', 'BeatInfo'],
+  Bridge: ['IClientWorker', 'NamingTransport'],
+  ConfigBridge: ['IClientWorker', 'ISnapshot'],
+  NamingBridge: ['NamingTransport', 'BeatInfo'],
+})
+  .flatMap(([entry, names]) =>
+    names.map(
+      (name) =>
+        `// @ts-expect-error internal contracts are not public types\ntype Hidden${entry}${name} = ${entry}.${name};`,
+    ),
+  )
+  .join('\n')}
+
+${['Root', 'Naming', 'Bridge', 'NamingBridge']
+  .map(
+    (entry) => `
+export function consume${entry}NamingTypes(): void {
+  const logger: ${entry}.NamingLogger = console;
+  const provider: ${entry}.NamingCredentialsProvider = () => ({ accessKeyId: 'ak', accessKeySecret: 'sk' });
+  const listener: ${entry}.NamingListener = (hosts) => { hosts.map((host) => host.ip); };
+  const options: ${entry}.NacosNamingClientOptions = { logger, aliyunCredentialsProvider: provider };
+  const service: ${entry}.ServiceInfo = new ${entry}.ServiceInfo({ name: 'service', hosts: [] });
+  const hosts: ${entry}.Host[] = service.hosts;
+}
+`,
+  )
+  .join('')}
+
+${['Root', 'Config', 'Bridge', 'ConfigBridge']
+  .map(
+    (entry) => `
+export function consume${entry}ConfigTypes(): void {
+  const credentials: ${entry}.ConfigCredentials = { accessKeyId: 'ak', accessKeySecret: 'sk' };
+  const result: ${entry}.ConfigCredentialsResult = credentials;
+  const provider: ${entry}.ConfigCredentialsProvider = (options) => result;
+  const request: ${entry}.ConfigHttpRequestOptions = { method: 'GET', timeout: 1000 };
+  const response: ${entry}.ConfigHttpResponse = { status: 200, data: 'content' };
+  const httpclient: ${entry}.ConfigHttpClient = { request: async (url, options) => response };
+  const decoder: ${entry}.ConfigResponseDecoder = (res, method, encoding) => typeof res.data === 'string' ? res.data : null;
+  class Agent implements ${entry}.ConfigHttpAgent {
+    constructor(options: ${entry}.ConfigHttpAgentOptions) { options.configuration.get('namespace'); }
+    async request(path: string): Promise<string | null> { return 'content'; }
+  }
+  const asyncDecoder: ${entry}.ConfigResponseDecoder = async (res) => typeof res.data === 'string' ? res.data : null;
+  const options: ${entry}.ClientOptions = { httpclient, httpAgent: Agent, decodeRes: asyncDecoder, aliyunCredentialsProvider: provider };
+  const listener: ${entry}.ConfigListener = (content) => { if (content !== null) content.toUpperCase(); };
+}
+`,
+  )
+  .join('')}
+
 export async function consume(): Promise<void> {
-  const logger = { info(message: string): void {}, warn(message: string): void {}, error(message: string): void {} };
+  const logger = { debug(message: string): void {}, info(message: string): void {}, warn(message: string): void {}, error(message: string): void {} };
   const namingOptions: Naming.NacosNamingClientOptions = {
     logger, serverList: ['127.0.0.1:8848'], namespace: 'public', transport: 'grpc',
   };
@@ -316,6 +509,11 @@ export async function consume(): Promise<void> {
   for (const client of configClients) {
     try {
       await client.ready();
+      client.ready((err: Error | null) => { if (err !== null) err.message; });
+      const ready: boolean = client.isReady;
+      const leader: boolean | undefined = client.isClusterClientLeader;
+      const event: Promise<unknown> = client.await('data');
+      const first: Promise<{ event: string; args: unknown[] }> = client.awaitFirst(['data', 'error']);
       const content: string | null = await client.getConfig('package-data', 'PACKAGE_GROUP', unitOptions);
       const published: boolean = await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content', unitOptions);
       await client.publishSingle('package-data', 'PACKAGE_GROUP', 'content');
@@ -533,9 +731,9 @@ function main() {
     installProject(projectDir, tarballs);
     log('PKG-04 tarballs install into a clean project');
 
+    verifyTypes(projectDir, path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'));
     verifyEntries(projectDir);
     verifyEsmEntries(projectDir);
-    verifyTypes(projectDir, path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'));
     verifyInternalPathsBlocked(projectDir);
     verifyMissingCodec(projectDir);
     verifyOldNodeRejected(tarballs);

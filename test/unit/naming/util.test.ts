@@ -159,7 +159,7 @@ describe('test/util/index.test.js', () => {
     const options = {
       alibabaCloudCredentialsUri: 'http://credentials.local',
       httpclient: {
-        request: async (url) => {
+        request: async (url: string) => {
           count++;
           assert(url === 'http://credentials.local');
           return {
