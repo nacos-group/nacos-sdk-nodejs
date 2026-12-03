@@ -7,39 +7,70 @@ on:
     branches: [master]
 
 jobs:
-  unit-test:
-    name: Unit Tests (Node ${{ matrix.node-version }})
+  lint:
+    name: Lint And Format
+    runs-on: ubuntu-latest
+    env:
+      FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run lint
+      - run: pnpm run format
+
+  test:
+    name: Unit And Contract (Node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [18, 20, 22]
+        node-version: [18, 20, 22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
-      - run: pnpm install
-      - run: pnpm -r run build
-      - name: Run unit tests (nacos-common)
-        working-directory: packages/nacos-common
-        run: npx midway-bin test --ts -- --file test/grpc/payload_codec.test.ts --timeout 30000
-      - name: Run unit tests (nacos-config)
-        working-directory: packages/nacos-config
-        run: npx midway-bin test --ts -- --file test/utils.test.ts --file test/local_cache.test.ts --timeout 30000
-      - name: Run unit tests (nacos-naming)
-        working-directory: packages/nacos-naming
-        run: npx midway-bin test --ts -- --file test/naming/instance.test.ts --file test/naming/service_info.test.ts --file test/naming/grpc_default_parameters.test.ts --file test/naming/client_grpc_controlled.test.ts --file test/util/index.test.ts --timeout 30000
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run test:unit
+      - run: pnpm run test:contract
+
+  package:
+    name: Package (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [18, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run test:package
+        env:
+          PKG_OLD_NODE: ${{ matrix.node-version == 18 && '1' || '0' }}
 
   integration-grpc:
-    name: Integration Tests (gRPC + Nacos 3.x)
+    name: Integration (gRPC, Nacos 3.2)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Start Nacos 3.x
+      - name: Start Nacos 3.2
         run: |
           docker run -d --name nacos3 \
             -e MODE=standalone \
@@ -51,81 +82,62 @@ jobs:
             -p 8848:8848 \
             -p 9848:9848 \
             nacos/nacos-server:v3.2.0
-      - name: Wait for Nacos 3.x to be ready
+      - name: Wait for Nacos 3.2
         run: |
-          echo "Waiting for Nacos 3.x HTTP + gRPC..."
           for i in $(seq 1 90); do
             if curl -sf http://127.0.0.1:8848/nacos/ > /dev/null 2>&1; then
-              echo "Nacos 3.x HTTP ready (attempt $i)"
+              echo "HTTP ready on attempt $i"
               break
             fi
-            echo "Attempt $i: not ready yet..."
             sleep 3
           done
-          echo "Initializing admin user..."
           sleep 5
           curl -sf -X POST 'http://127.0.0.1:8080/v3/auth/user/admin' -d 'password=nacos' || true
-          echo "Verifying login..."
           curl -sf -X POST 'http://127.0.0.1:8848/nacos/v1/auth/login' -d 'username=nacos&password=nacos' || true
-          echo "Waiting for gRPC port..."
           sleep 10
-          echo "Proceeding with tests"
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install
-      - run: pnpm -r run build
-      - name: Naming gRPC tests
-        working-directory: packages/nacos-naming
-        run: npx midway-bin test --ts -- --file test/naming/grpc_proxy.test.ts --file test/naming/client_grpc.test.ts --timeout 60000
-      - name: Config gRPC tests
-        working-directory: packages/nacos-config
-        run: npx midway-bin test --ts -- --file test/grpc_config_proxy.test.ts --timeout 60000
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run test:integration:grpc
       - name: Show Nacos logs on failure
         if: failure()
-        run: docker logs nacos3 --tail 100
+        run: docker logs nacos3 --tail 200
 
   integration-http:
-    name: Integration Tests (HTTP + Nacos 2.x)
+    name: Integration (HTTP, Nacos 2.5.5)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Start Nacos 2.x
+      - name: Start Nacos 2.5.5
         run: |
           docker run -d --name nacos2 \
             -e MODE=standalone \
             -e NACOS_AUTH_ENABLE=false \
             -p 8848:8848 \
             -p 9848:9848 \
-            nacos/nacos-server:v2.5.2
-      - name: Wait for Nacos 2.x to be ready
+            nacos/nacos-server:v2.5.5
+      - name: Wait for Nacos 2.5.5
         run: |
-          echo "Waiting for Nacos 2.x..."
           for i in $(seq 1 60); do
             if curl -sf http://127.0.0.1:8848/nacos/v1/ns/operator/metrics > /dev/null 2>&1; then
-              echo "Nacos 2.x is ready (attempt $i)"
+              echo "HTTP ready on attempt $i"
               break
             fi
-            echo "Attempt $i: not ready yet..."
             sleep 3
           done
           sleep 5
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install
-      - run: pnpm -r run build
-      - name: Naming HTTP tests
-        working-directory: packages/nacos-naming
-        run: npx midway-bin test --ts -- --file test/naming/proxy.test.ts --file test/naming/push_receiver.test.ts --timeout 60000
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run test:integration:http
       - name: Show Nacos logs on failure
         if: failure()
-        run: docker logs nacos2 --tail 100
+        run: docker logs nacos2 --tail 200

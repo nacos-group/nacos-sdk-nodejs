@@ -1,0 +1,9 @@
+dist
+node_modules
+coverage
+pnpm-lock.yaml
+CHANGELOG.md
+AUTHORS
+specs
+test/COVERAGE.md
+test/SCENARIOS.md

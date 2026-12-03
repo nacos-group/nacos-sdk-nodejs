@@ -73,24 +73,58 @@ Do not report security vulnerabilities in GitHub issues. Use [ASRC (Alibaba Secu
 
 ## Development
 
-Node.js 18+ is the supported and tested baseline. CI runs 18, 20, and 22, and the 3.x target matrix adds 24. The current package metadata still declares `engines >=8`; issue [#168](https://github.com/nacos-group/nacos-sdk-nodejs/issues/168) aligns it with the 3.0 baseline.
+Node.js 18+ is required. CI runs unit and contract tests on Node.js 18, 20, 22,
+and 24, package checks on 18 and 24, and integration tests on 22. Use pnpm
+10.34.9, pinned in the root `packageManager` field.
 
-Prerequisites: Node.js 18+ and pnpm.
+The SDK lives in `packages/client`. `packages/nacos`, `packages/nacos-naming`,
+and `packages/nacos-config` are compatibility bridges. Tests run from the
+repository root, not from an individual package directory.
+
+Run these commands from a fresh checkout with Node.js and the pinned pnpm:
 
 ```bash
-pnpm install
-pnpm -r run build
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run typecheck
+pnpm run lint
+pnpm run format
+pnpm run test:unit
+pnpm run test:contract
+pnpm run test:package
 ```
 
-Unit tests, from a package directory:
+`typecheck` checks source and all TypeScript test suites in strict mode.
+`test:package` packs all four packages and installs them outside the workspace;
+its consumer checks also need npm and access to the dependency registry.
+`PKG_OLD_NODE=1 pnpm run test:package` additionally checks actual installation
+rejection on Node.js 16.20.2, bootstrapping that runtime and compatible npm.
+`pnpm run format` checks changed files; use `pnpm run format:fix` to format them.
+
+Integration suites need separate running servers because both CI fixtures use
+port 8848:
+
+- **gRPC:** Nacos 3.2.0 in standalone mode with authentication enabled. Expose
+  ports 8080, 8848, and 9848, and initialize the `nacos` administrator password to
+  `nacos`, as CI does. Tests default to `NACOS_HOST=127.0.0.1`, `NACOS_PORT=8848`,
+  `NACOS_USERNAME=nacos`, and `NACOS_PASSWORD=nacos`. The public Naming fixture
+  uses the HTTP server port in `NACOS_PORT` and derives the gRPC port by adding
+  1000; internal-proxy fixtures use the default local ports.
+- **HTTP:** Nacos 2.5.5 in standalone mode with authentication disabled. Expose
+  port 8848; tests default to `NACOS_SERVER_ADDR=127.0.0.1:8848`. Nacos 3.x removed
+  the v1 HTTP API and cannot run this suite.
+
+After the appropriate server is ready, run the matching command:
 
 ```bash
-npx midway-bin test --ts -- --file <test-file> --timeout 30000
+pnpm run test:integration:grpc
+pnpm run test:integration:http
 ```
 
-Integration tests need a running Nacos server. See the `integration-*` jobs in [.github/workflows/ci.yml](./.github/workflows/ci.yml) for the server setup and test files.
-
-The repository is still on the 2.x layout (lerna, `midway-bin`, several packages). Issue #168 migrates it to the 3.x single-package toolchain and updates these commands; this section changes in that pull request.
+Run them against their respective fixtures, not the same server. Complete
+container setup and readiness steps are in the `integration-*` jobs in
+[.github/workflows/ci.yml](./.github/workflows/ci.yml). See
+[test/COVERAGE.md](./test/COVERAGE.md) for the file-to-gate mapping.
 
 ## Contribution Flow
 

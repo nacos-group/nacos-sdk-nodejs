@@ -1,0 +1,79 @@
+name: Publish
+
+on:
+  push:
+    tags: ['v3.*']
+  workflow_dispatch:
+    inputs:
+      dist-tag:
+        description: npm dist-tag matching the client version (beta=next, rc=rc, stable=latest)
+        required: true
+        type: choice
+        options: [next, rc, latest]
+      dry-run:
+        description: Pack and verify without publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish ${{ github.ref_name }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve dist-tag
+        id: release
+        run: |
+          node scripts/release.js
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ inputs.dist-tag }}
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - run: pnpm run test:unit
+      - run: pnpm run test:contract
+      - run: pnpm run test:package
+        env:
+          PKG_OLD_NODE: 1
+
+      - name: Publish @nacos-group/client
+        run: |
+          FLAGS=(--tag "$RELEASE_TAG" --no-git-checks --provenance)
+          if [ "$RELEASE_DRY_RUN" = "true" ]; then
+            FLAGS+=(--dry-run)
+          fi
+          pnpm --filter @nacos-group/client publish "${FLAGS[@]}"
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_DRY_RUN: ${{ inputs.dry-run }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish bridges (rc and later)
+        if: steps.release.outputs.publishBridges == 'true'
+        run: |
+          FLAGS=(--tag "$RELEASE_TAG" --no-git-checks --provenance)
+          if [ "$RELEASE_DRY_RUN" = "true" ]; then
+            FLAGS+=(--dry-run)
+          fi
+          pnpm -r --filter nacos --filter nacos-naming --filter nacos-config publish "${FLAGS[@]}"
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_DRY_RUN: ${{ inputs.dry-run }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

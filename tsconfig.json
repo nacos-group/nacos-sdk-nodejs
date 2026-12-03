@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "mocha"]
+  },
+  "include": ["test/**/*.ts", "packages/client/src/**/*.ts"],
+  "exclude": ["node_modules", "**/dist"]
+}

@@ -1,41 +1,107 @@
 # nacos-sdk-nodejs
 
 [![NPM version][npm-image]][npm-url]
-[![lerna](https://img.shields.io/badge/maintained%20with-lerna-cc00ff.svg)](https://lernajs.io/)
 
-[npm-image]: https://img.shields.io/npm/v/nacos.svg?style=flat-square
-[npm-url]: https://npmjs.org/package/nacos
+[npm-image]: https://img.shields.io/npm/v/@nacos-group/client.svg?style=flat-square
+[npm-url]: https://www.npmjs.com/package/@nacos-group/client
 
 [Nacos](https://nacos.io/en-us/) Node.js SDK
 
 ## Install
 
+This checkout contains the **unreleased 3.x SDK**. The install commands below
+require the corresponding version and dist-tag to have been published.
+
 ```bash
-npm install nacos --save
+# After a beta release is published:
+npm install @nacos-group/client@next
+
+# After a release candidate is published:
+npm install @nacos-group/client@rc
+
+# After the stable 3.x release is published as latest:
+npm install @nacos-group/client
+```
+
+Beta publishes only `@nacos-group/client`, not the legacy bridge packages.
+Starting with `3.0.0-rc.1`, the legacy names are planned as bridges; only after
+that rc is published can applications install them with:
+
+```bash
+npm install nacos@rc
+npm install nacos-naming@rc
+npm install nacos-config@rc
 ```
 
 ## Compatibility
 
-| Node.js SDK | Nacos Server | Transport |
-|---|---|---|
-| 3.x | 3.x | gRPC (default) |
-| 3.x | 2.x | gRPC (default) / HTTP (opt-in) |
-| 2.x | 2.x / 1.x | HTTP |
+The 3.x rows describe the intended server/transport support, not completion of
+all 3.x runtime targets in this checkout.
 
-> **Note:** Nacos 3.x has removed HTTP API support. When connecting to Nacos 3.x, gRPC is the only available transport.
+| Node.js SDK | Nacos Server | Transport                      |
+| ----------- | ------------ | ------------------------------ |
+| 3.x         | 3.x          | gRPC only (default)            |
+| 3.x         | 2.5+         | gRPC (default) / HTTP (opt-in) |
+| 2.x         | 2.x / 1.x    | HTTP                           |
+
+> **Note:** The 3.x SDK requires Node.js >=18 and Nacos Server >=2.5. HTTP is
+> opt-in for Nacos 2.5+ only; Nacos 3.x supports only gRPC. Earlier 2.x servers
+> are not part of the 3.x compatibility baseline.
+
+## Package migration notes
+
+Replace the legacy package imports with the single package or its domain
+subpaths:
+
+```js
+// Before (legacy packages):
+const { NacosNamingClient, NacosConfigClient } = require('nacos');
+// Or import each domain separately:
+const naming = require('nacos-naming');
+const config = require('nacos-config');
+```
+
+```js
+// After (single package):
+const { NacosNamingClient, NacosConfigClient } = require('@nacos-group/client');
+// Or import each domain separately:
+const naming = require('@nacos-group/client/naming');
+const config = require('@nacos-group/client/config');
+```
+
+- Use Node.js >=18 and Nacos Server >=2.5. With gRPC, the server's gRPC port must
+  be reachable: by default it is the server port +1000 (for example, `8848`
+  requires `9848`). HTTP is an explicit opt-in via `transport: 'http'` for Nacos
+  2.5+ only; it is unavailable on Nacos 3.x.
+- The rc bridges forward `nacos` to the package root, `nacos-naming` to `/naming`,
+  and `nacos-config` to `/config`. They preserve public import entry points, not
+  a transparent behavioral upgrade. Historical internal exports are not retained.
+- Public runtime exports are `NacosConfigClient` from `/config`, and
+  `NacosNamingClient`, `Instance`, and `ServiceInfo` from `/naming`; the root
+  combines both lists. Workers, proxies, reactors, snapshots, and transport/codec
+  implementation classes are not part of these public entries.
+- This checkout covers toolchain and package migration, not all 3.x runtime
+  targets. The full behavioral migration guide will be completed during the rc
+  stage; section 9.1 of the
+  [implementation spec](specs/en/sdk/sdk-nodejs-impl-spec.md#91-released-26x-to-30)
+  describes the target, not behavior already delivered by this checkout.
+- Keep **released npm 2.6.3** and **unreleased `master`** separate. Released 2.6.3
+  is HTTP-only and is the user compatibility baseline. The unreleased gRPC work
+  on `master` is not a released contract; its defects must not be treated as
+  behavior to preserve for 2.6.3 users. Do not mix their examples or guarantees.
 
 ## Usage
 
 ### Service Discovery
 
 ```js
-const { NacosNamingClient } = require('nacos');
+const { NacosNamingClient } = require('@nacos-group/client/naming');
 
 const client = new NacosNamingClient({
   logger: console,
   serverList: '127.0.0.1:8848',
   namespace: 'public',
-  // transport: 'http',  // use HTTP API (Nacos 2.x only, removed in 3.x)
+  // transport: 'http',  // use HTTP API (Nacos 2.5+ only, removed in 3.x)
   // username: 'nacos',
   // password: 'nacos',
 });
@@ -50,7 +116,7 @@ await client.registerInstance(serviceName, {
 });
 
 // subscribe to instance changes (push notification)
-client.subscribe(serviceName, hosts => {
+client.subscribe(serviceName, (hosts) => {
   console.log(hosts);
 });
 
@@ -72,12 +138,12 @@ await client.deregisterInstance(serviceName, {
 ### Config Service
 
 ```js
-const { NacosConfigClient } = require('nacos');
+const { NacosConfigClient } = require('@nacos-group/client/config');
 
 const configClient = new NacosConfigClient({
   serverAddr: '127.0.0.1:8848',
   namespace: 'public',
-  // transport: 'http',  // use HTTP API (Nacos 2.x only, removed in 3.x)
+  // transport: 'http',  // use HTTP API (Nacos 2.5+ only, removed in 3.x)
   // username: 'nacos',
   // password: 'nacos',
 });
@@ -90,8 +156,16 @@ await configClient.publishSingle('test', 'DEFAULT_GROUP', 'hello=world');
 // succeeds only when the md5 of the current server-side config equals casMd5
 const crypto = require('crypto');
 const currentContent = await configClient.getConfig('test', 'DEFAULT_GROUP');
-const casMd5 = crypto.createHash('md5').update(currentContent || '').digest('hex');
-const published = await configClient.publishConfigCas('test', 'DEFAULT_GROUP', 'hello=nacos', casMd5);
+const casMd5 = crypto
+  .createHash('md5')
+  .update(currentContent || '')
+  .digest('hex');
+const published = await configClient.publishConfigCas(
+  'test',
+  'DEFAULT_GROUP',
+  'hello=nacos',
+  casMd5,
+);
 console.log('cas publish:', published); // false when casMd5 mismatched
 
 // get config
@@ -99,7 +173,7 @@ const content = await configClient.getConfig('test', 'DEFAULT_GROUP');
 console.log('content:', content);
 
 // subscribe to config changes (push notification)
-configClient.subscribe({ dataId: 'test', group: 'DEFAULT_GROUP' }, content => {
+configClient.subscribe({ dataId: 'test', group: 'DEFAULT_GROUP' }, (content) => {
   console.log('config changed:', content);
 });
 
@@ -111,12 +185,13 @@ await configClient.remove('test', 'DEFAULT_GROUP');
 
 The SDK supports two transport protocols:
 
-| Transport | Protocol | Server Version | Description |
-|---|---|---|---|
-| `grpc` (default) | gRPC + Protobuf | Nacos 2.x / 3.x | Bidirectional streaming, server push, connection-based heartbeat |
-| `http` | HTTP REST API | Nacos 2.x only | Long-polling, UDP push, explicit heartbeat |
+| Transport        | Protocol        | Server Version   | Description                                                      |
+| ---------------- | --------------- | ---------------- | ---------------------------------------------------------------- |
+| `grpc` (default) | gRPC + Protobuf | Nacos 2.5+ / 3.x | Bidirectional streaming, server push, connection-based heartbeat |
+| `http`           | HTTP REST API   | Nacos 2.5+ only  | Long-polling, UDP push, explicit heartbeat                       |
 
 gRPC advantages over HTTP:
+
 - **Real-time push** — server pushes service/config changes instantly via bidirectional streaming
 - **No UDP dependency** — service discovery push works without UDP port
 - **Connection heartbeat** — no explicit beat API needed for ephemeral instances
@@ -190,26 +265,26 @@ gRPC advantages over HTTP:
 
 #### NacosNamingClient
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| logger | Object | *required* | Logger instance |
-| serverList | String/String[] | *required* | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
-| namespace | String | `'public'` | Namespace ID |
-| transport | String | `'grpc'` | Transport protocol: `'grpc'` or `'http'` |
-| username | String | | Authentication username |
-| password | String | | Authentication password |
-| ssl | Boolean | `false` | Use TLS/SSL |
+| Option     | Type            | Default    | Description                                     |
+| ---------- | --------------- | ---------- | ----------------------------------------------- |
+| logger     | Object          | _required_ | Logger instance                                 |
+| serverList | String/String[] | _required_ | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
+| namespace  | String          | `'public'` | Namespace ID                                    |
+| transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'`        |
+| username   | String          |            | Authentication username                         |
+| password   | String          |            | Authentication password                         |
+| ssl        | Boolean         | `false`    | Use TLS/SSL                                     |
 
 #### NacosConfigClient
 
-| Option | Type | Default | Description |
-|---|---|---|---|
-| serverAddr | String/String[] | *required* | Nacos server addresses |
-| namespace | String | `'public'` | Namespace ID |
-| transport | String | `'grpc'` | Transport protocol: `'grpc'` or `'http'` |
-| username | String | | Authentication username |
-| password | String | | Authentication password |
-| ssl | Boolean | `false` | Use TLS/SSL |
+| Option     | Type            | Default    | Description                              |
+| ---------- | --------------- | ---------- | ---------------------------------------- |
+| serverAddr | String/String[] | _required_ | Nacos server addresses                   |
+| namespace  | String          | `'public'` | Namespace ID                             |
+| transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'` |
+| username   | String          |            | Authentication username                  |
+| password   | String          |            | Authentication password                  |
+| ssl        | Boolean         | `false`    | Use TLS/SSL                              |
 
 ## Aliyun RAM Authentication
 
@@ -350,7 +425,10 @@ const clientOptions = {
 function createRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Call Aliyun STS AssumeRole with options.roleArn, options.roleSessionName,
@@ -384,7 +462,10 @@ const clientOptions = {
 function createOidcRoleArnProvider(options) {
   let cachedCredentials;
   return async () => {
-    if (cachedCredentials && Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000) {
+    if (
+      cachedCredentials &&
+      Date.parse(cachedCredentials.Expiration) - Date.now() > 3 * 60 * 1000
+    ) {
       return cachedCredentials;
     }
     // Read options.oidcTokenFile, then call Aliyun STS AssumeRoleWithOIDC
@@ -400,6 +481,50 @@ function createOidcRoleArnProvider(options) {
   };
 }
 ```
+
+## Release channels
+
+The 3.x publish workflow derives `next` for beta, `rc` for release candidates,
+and `latest` for stable versions. Beta publishes only `@nacos-group/client`;
+the three bridge packages start at rc.
+
+2.x keeps its separate maintenance source checkout and existing build/Lerna
+release flow. From that checkout, `sh scripts/publish.sh --npm-tag v2` builds and
+publishes with the `v2` dist-tag; never use the untagged `latest` default once 3.x
+owns that channel. The 3.x workflow does not build or publish the 2.x source tree.
+
+For already published 2.x versions, invoke this checkout's updated `scripts/tag.sh`
+through `bash`, passing `v2` and using the maintenance checkout as the working
+directory.
+It validates the three published legacy packages (`nacos`, `nacos-naming`,
+`nacos-config`) before assigning `v2`, and refuses other tags or 3.x versions.
+It does not require `nacos-common` or matching package versions. It changes
+registry tags; it does not build or publish packages.
+
+## Development
+
+Use Node.js >=18 and **pnpm 10.34.9** for this checkout.
+
+```bash
+pnpm install
+pnpm run build      # tsc for every package
+pnpm run typecheck  # check TypeScript without emitting files
+pnpm run lint       # ESLint flat config
+pnpm run format     # changed files only
+pnpm run test:unit  # server-free tests
+pnpm run test:contract
+pnpm run test:package
+```
+
+Formatting checks files changed since the merge base with `origin/master`, including
+staged, unstaged, and untracked files. Set `FORMAT_BASE` to choose another comparison
+commit; CI uses the PR base or the previous push commit. `pnpm run format:fix` formats
+the same file set without reformatting unrelated legacy files.
+
+Integration suites need a server: `test:integration:grpc` expects Nacos 3.x and
+`test:integration:http` expects Nacos 2.5.5. Sources live in `packages/client/src`,
+with one directory per domain (`common`, `remote`, `auth`, `address`, `config`, `naming`).
+Tests live under `test/` and their coverage is tracked in `test/COVERAGE.md`.
 
 ## Questions & Suggestions
 
