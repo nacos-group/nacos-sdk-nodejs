@@ -1,3 +1,4 @@
+import type { CommonClientOptions } from '../common/options';
 /**
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -373,7 +374,7 @@ export type ConfigResponseDecoder = (
   encoding: string,
 ) => string | null | Promise<string | null>;
 
-export interface ClientOptions {
+export interface ClientOptions extends CommonClientOptions {
   /** Endpoint host for address discovery mode */
   endpoint?: string;
   /** Server port (default: 8848) */

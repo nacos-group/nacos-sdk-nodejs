@@ -1,3 +1,4 @@
+import type { CommonClientOptions } from '../common/options';
 /**
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -94,7 +95,7 @@ export interface SubscribeInfo {
  * Options for NacosNamingClient constructor.
  * Fixes #109: added JSDoc comments for all options.
  */
-export interface NacosNamingClientOptions {
+export interface NacosNamingClientOptions extends CommonClientOptions {
   /** Logger instance (required) */
   logger: NamingLogger;
   /** Nacos server address list, e.g. ['127.0.0.1:8848'] or ['http://127.0.0.1:8848'] */

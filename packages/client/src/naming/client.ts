@@ -53,6 +53,7 @@ import {
 import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
+import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 
 const defaultOptions = {
   namespace: 'public',
@@ -65,6 +66,7 @@ export class NacosNamingClient extends Base {
   private _transport: 'grpc' | 'http';
   private _connection: GrpcConnection | null;
   private _transportClient: GrpcTransportClient | null;
+  private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: NacosNamingClientOptions);
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
@@ -76,6 +78,10 @@ export class NacosNamingClient extends Base {
     this._beatReactor = null;
     this._connection = null;
     this._transportClient = null;
+    this._commonOptions = normalizeCommonOptions(options, { transport: this._transport });
+    for (const warning of this._commonOptions.warnings) {
+      this.logger.warn(`[NacosNamingClient] ${warning}`);
+    }
 
     if (this._transport === 'http') {
       // HTTP mode: existing behavior

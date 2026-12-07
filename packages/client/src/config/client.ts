@@ -40,6 +40,7 @@ import { GrpcConfigProxy } from './grpc_config_proxy';
 import { readConfigWithFailover, withSnapshotLock, ConfigReadResult } from './disaster_recovery';
 import { KeyedAsyncQueue } from './keyed_queue';
 import { GrpcConnection, GrpcTransportClient } from '../remote';
+import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as assert from 'assert';
 import * as path from 'path';
 
@@ -79,16 +80,22 @@ export class DataClient extends Base implements BaseClient {
   private _grpcOpQueue: KeyedAsyncQueue | null;
   private _closed: boolean;
   private _failoverChecking: boolean;
+  private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: ClientOptions) {
-    if (!options.endpoint && !options.serverAddr) {
-      assert(options.endpoint, '[Client] options.endpoint or options.serverAddr is required');
-    }
+    const rawOptions = options;
 
     options = Object.assign({}, DEFAULT_OPTIONS, options);
     super(options);
     this.configuration = this.options.configuration = new Configuration(options);
     this._transport = options.transport === 'http' ? 'http' : 'grpc';
+    this._commonOptions = normalizeCommonOptions(rawOptions, { transport: this._transport });
+    {
+      const configuredLogger = (this.options as any).logger || console;
+      for (const warning of this._commonOptions.warnings) {
+        configuredLogger.warn(`[NacosConfigClient] ${warning}`);
+      }
+    }
     this._grpcConnection = null;
     this._grpcTransportClient = null;
     this._grpcConfigProxy = null;
