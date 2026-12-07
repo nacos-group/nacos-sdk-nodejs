@@ -1,0 +1,200 @@
+import * as assert from 'assert';
+import { EventEmitter } from 'events';
+import {
+  GrpcClient,
+  GrpcChannel,
+  GrpcChannelFactory,
+  GrpcStream,
+  GrpcClientOptions,
+} from '../../../packages/client/src/remote/grpc_client';
+import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
+import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
+import { NacosConnectionError, NacosServerError } from '../../../packages/client/src/common/errors';
+
+const logger = {
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+};
+
+class FakeStream extends EventEmitter implements GrpcStream {
+  written: Payload[] = [];
+  onWrite?: (payload: Payload) => void;
+
+  write(payload: Payload): void {
+    this.written.push(payload);
+    this.onWrite?.(payload);
+  }
+
+  end(): void {}
+}
+
+class FakeChannel implements GrpcChannel {
+  readonly stream = new FakeStream();
+  readonly requests: Array<{ type: string; body: any; headers: Record<string, string> }> = [];
+  serverCheckResponse: (codec: PayloadCodec) => Payload = (codec) =>
+    codec.encode(
+      {
+        resultCode: 200,
+        errorCode: 0,
+        message: 'ok',
+        requestId: 'server-check',
+        connectionId: 'conn-1',
+        supportAbilityNegotiation: false,
+      },
+      'ServerCheckResponse',
+    );
+
+  private readonly codec: PayloadCodec;
+
+  constructor(codec: PayloadCodec) {
+    this.codec = codec;
+  }
+
+  async request(payload: Payload): Promise<Payload> {
+    const decoded = this.codec.decode(payload);
+    this.requests.push({
+      type: decoded.type,
+      body: decoded.body,
+      headers: payload.metadata.headers,
+    });
+    if (decoded.type === 'ServerCheckRequest') {
+      return this.serverCheckResponse(this.codec);
+    }
+    return this.codec.encode({ resultCode: 200 }, 'ServerCheckResponse');
+  }
+
+  openStream(): GrpcStream {
+    return this.stream;
+  }
+
+  close(): void {}
+}
+
+function createClient(overrides: Partial<GrpcClientOptions> = {}): {
+  client: GrpcClient;
+  channel: FakeChannel;
+  codec: PayloadCodec;
+} {
+  const codec = new PayloadCodec();
+  const channel = new FakeChannel(codec);
+  const factory: GrpcChannelFactory = { create: () => channel };
+  const client = new GrpcClient({
+    common: normalizeCommonOptions({ serverAddr: '127.0.0.1:8848' }),
+    server: '127.0.0.1:9848',
+    module: 'naming',
+    logger,
+    factory,
+    codec,
+    serverCheckTimeout: 100,
+    setupAckTimeout: 100,
+    ...overrides,
+  });
+  return { client, channel, codec };
+}
+
+describe('test/unit/remote/grpc_client.test.ts', () => {
+  it('completes the handshake and sends the setup fields', async () => {
+    const { client, channel, codec } = createClient();
+    const result = await client.connect();
+
+    assert.strictEqual(result.connectionId, 'conn-1');
+    assert.strictEqual(result.supportAbilityNegotiation, false);
+
+    const setup = channel.stream.written.map((payload) => codec.decode(payload));
+    assert.strictEqual(setup.length, 1);
+    assert.strictEqual(setup[0].type, 'ConnectionSetupRequest');
+    assert.ok(setup[0].body.clientVersion.startsWith('Nacos-Node-Client:v'));
+    assert.strictEqual(setup[0].body.tenant, 'public');
+    assert.deepStrictEqual(setup[0].body.labels, { source: 'sdk', module: 'naming' });
+    assert.deepStrictEqual(setup[0].body.abilityTable, {});
+    client.close();
+  });
+
+  it('waits for SetupAck when the server supports negotiation', async () => {
+    const { client, channel, codec } = createClient();
+    channel.serverCheckResponse = (c) =>
+      c.encode(
+        {
+          resultCode: 200,
+          connectionId: 'conn-2',
+          supportAbilityNegotiation: true,
+        },
+        'ServerCheckResponse',
+      );
+    channel.stream.onWrite = (payload) => {
+      if (codec.decode(payload).type === 'ConnectionSetupRequest') {
+        setImmediate(() => {
+          channel.stream.emit(
+            'data',
+            codec.encode(
+              { requestId: 'ack-1', abilityTable: { SERVER_FUZZY_WATCH: true } },
+              'SetupAckRequest',
+            ),
+          );
+        });
+      }
+    };
+
+    const result = await client.connect();
+    assert.strictEqual(result.supportAbilityNegotiation, true);
+    assert.deepStrictEqual(result.abilityTable, { SERVER_FUZZY_WATCH: true });
+    client.close();
+  });
+
+  it('abandons the attempt when SetupAck does not arrive', async () => {
+    const { client, channel } = createClient({ setupAckTimeout: 20 });
+    channel.serverCheckResponse = (c) =>
+      c.encode(
+        { resultCode: 200, connectionId: 'conn-3', supportAbilityNegotiation: true },
+        'ServerCheckResponse',
+      );
+
+    await assert.rejects(() => client.connect(), NacosConnectionError);
+    client.close();
+  });
+
+  it('maps a ServerCheck error response', async () => {
+    const { client, channel } = createClient();
+    channel.serverCheckResponse = (c) =>
+      c.encode(
+        {
+          resultCode: 403,
+          errorCode: 403,
+          message: 'forbidden',
+          requestId: 'server-check',
+        },
+        'ErrorResponse',
+      );
+
+    await assert.rejects(
+      () => client.connect(),
+      (error: unknown) =>
+        error instanceof NacosServerError &&
+        error.resultCode === 403 &&
+        error.errorCode === 403 &&
+        error.message.includes('forbidden'),
+    );
+    client.close();
+  });
+
+  it('acknowledges ConnectReset and ClientDetection', async () => {
+    const { client, channel, codec } = createClient();
+    await client.connect();
+    const resets: string[] = [];
+    client.on('connectReset', (body: { serverIp?: string }) => resets.push(body.serverIp || ''));
+
+    channel.stream.emit(
+      'data',
+      codec.encode({ requestId: 'reset-1', serverIp: '10.0.0.2' }, 'ConnectResetRequest'),
+    );
+    channel.stream.emit('data', codec.encode({ requestId: 'detect-1' }, 'ClientDetectionRequest'));
+
+    const written = channel.stream.written.map((payload) => codec.decode(payload).type);
+    assert(written.includes('ConnectResetResponse'));
+    assert(written.includes('ClientDetectionResponse'));
+    assert.deepStrictEqual(resets, ['10.0.0.2']);
+    client.close();
+  });
+});

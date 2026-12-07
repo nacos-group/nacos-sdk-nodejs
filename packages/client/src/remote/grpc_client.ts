@@ -1,0 +1,313 @@
+import { EventEmitter } from 'events';
+import * as path from 'path';
+import * as crypto from 'crypto';
+import * as grpc from '@grpc/grpc-js';
+import * as protoLoader from '@grpc/proto-loader';
+import { NacosConnectionError, NacosServerError, NacosTimeoutError } from '../common/errors';
+import { NacosLogger, NormalizedCommonOptions } from '../common/options';
+import { Payload, PayloadCodec } from './payload_codec';
+
+const PROTO_PATH = path.join(__dirname, '../../proto/nacos_grpc_service.proto');
+const PACKAGE_VERSION: string = require('../../package.json').version;
+const DEFAULT_SERVER_CHECK_TIMEOUT = 3000;
+const DEFAULT_SETUP_ACK_TIMEOUT = 5000;
+
+function createRequestId(): string {
+  const bytes = crypto.randomBytes(16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function loadProto(): any {
+  return grpc.loadPackageDefinition(
+    protoLoader.loadSync(PROTO_PATH, {
+      keepCase: true,
+      longs: String,
+      enums: String,
+      defaults: true,
+      oneofs: true,
+    }),
+  );
+}
+
+function toBuffer(value: string | Buffer | undefined): Buffer | undefined {
+  if (value === undefined) return undefined;
+  return Buffer.isBuffer(value) ? value : Buffer.from(value);
+}
+
+function createCredentials(common: NormalizedCommonOptions): grpc.ChannelCredentials {
+  if (common.tls) {
+    return grpc.credentials.createSsl(
+      toBuffer(common.tls.ca) ?? null,
+      toBuffer(common.tls.key),
+      toBuffer(common.tls.cert),
+    );
+  }
+  if (common.ssl) {
+    return grpc.credentials.createSsl();
+  }
+  return grpc.credentials.createInsecure();
+}
+
+export interface GrpcStream extends EventEmitter {
+  write(payload: Payload): void;
+  end(): void;
+}
+
+export interface GrpcChannel {
+  request(payload: Payload, timeoutMs: number): Promise<Payload>;
+  openStream(): GrpcStream;
+  close(): void;
+}
+
+export interface GrpcChannelFactory {
+  create(target: string, credentials: grpc.ChannelCredentials): GrpcChannel;
+}
+
+export interface GrpcClientOptions {
+  common: NormalizedCommonOptions;
+  server: string;
+  module: 'config' | 'naming';
+  logger: NacosLogger;
+  factory?: GrpcChannelFactory;
+  codec?: PayloadCodec;
+  labels?: Record<string, string>;
+  authHeaders?: () => Record<string, string>;
+  serverCheckTimeout?: number;
+  setupAckTimeout?: number;
+  clientVersion?: string;
+}
+
+export interface GrpcHandshakeResult {
+  connectionId: string;
+  supportAbilityNegotiation: boolean;
+  abilityTable: Record<string, boolean>;
+}
+
+let cachedDefinition: any = null;
+
+const defaultFactory: GrpcChannelFactory = {
+  create(target, credentials) {
+    if (!cachedDefinition) {
+      cachedDefinition = loadProto();
+    }
+    const RequestService = cachedDefinition.Request;
+    const BiRequestStreamService = cachedDefinition.BiRequestStream;
+    const requestService = new RequestService(target, credentials);
+    const biStreamService = new BiRequestStreamService(target, credentials, {
+      channelOverride: requestService.getChannel(),
+    } as any);
+
+    return {
+      request(payload, timeoutMs) {
+        return new Promise<Payload>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            reject(new NacosTimeoutError(`gRPC unary request timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          requestService.request(payload, (err: unknown, response: Payload) => {
+            clearTimeout(timer);
+            if (err) {
+              reject(err);
+            } else {
+              resolve(response);
+            }
+          });
+        });
+      },
+      openStream() {
+        return biStreamService.requestBiStream();
+      },
+      close() {
+        requestService.close();
+        biStreamService.close();
+      },
+    };
+  },
+};
+
+/**
+ * Low-level gRPC client: channel, stream, ServerCheck and the setup handshake.
+ * Connection state, reconnects, health checks and retries belong to RpcClient.
+ */
+export class GrpcClient extends EventEmitter {
+  private readonly options: GrpcClientOptions;
+  private readonly codec: PayloadCodec;
+  private readonly factory: GrpcChannelFactory;
+  private channel: GrpcChannel | null = null;
+  private stream: GrpcStream | null = null;
+  private closed = false;
+  private pushHandlers: Map<string, (request: any) => any> = new Map();
+  private setupAckWaiter: ((table: Record<string, boolean>) => void) | null = null;
+
+  constructor(options: GrpcClientOptions) {
+    super();
+    this.options = options;
+    this.codec = options.codec || new PayloadCodec();
+    this.factory = options.factory || defaultFactory;
+  }
+
+  async connect(): Promise<GrpcHandshakeResult> {
+    this.channel = this.factory.create(this.options.server, createCredentials(this.options.common));
+
+    const serverCheckPayload = this.encode({ requestId: createRequestId() }, 'ServerCheckRequest');
+    const serverCheckResponse = await this.channel.request(
+      serverCheckPayload,
+      this.options.serverCheckTimeout ?? DEFAULT_SERVER_CHECK_TIMEOUT,
+    );
+    const decoded = this.codec.decode(serverCheckResponse);
+    if (decoded.type === 'ErrorResponse') {
+      const body = decoded.body;
+      throw new NacosServerError(
+        `ServerCheck failed: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`,
+        { resultCode: body.resultCode, errorCode: body.errorCode },
+      );
+    }
+    const body = decoded.body;
+
+    this.stream = this.channel.openStream();
+    this.stream.on('data', (payload: Payload) => this.handleIncoming(payload));
+    this.stream.on('error', (error: Error) => this.emit('disconnected', error));
+    this.stream.on('end', () => this.emit('disconnected'));
+
+    this.stream.write(
+      this.encode(
+        {
+          requestId: createRequestId(),
+          clientVersion: this.options.clientVersion || `Nacos-Node-Client:v${PACKAGE_VERSION}`,
+          tenant: this.options.common.namespace,
+          labels: { source: 'sdk', module: this.options.module, ...(this.options.labels || {}) },
+          abilityTable: {},
+        },
+        'ConnectionSetupRequest',
+      ),
+    );
+
+    let abilityTable: Record<string, boolean> = {};
+    if (body.supportAbilityNegotiation) {
+      abilityTable = await this.waitForSetupAck(
+        this.options.setupAckTimeout ?? DEFAULT_SETUP_ACK_TIMEOUT,
+      );
+    }
+
+    return {
+      connectionId: body.connectionId || '',
+      supportAbilityNegotiation: !!body.supportAbilityNegotiation,
+      abilityTable,
+    };
+  }
+
+  async request(payload: Payload, timeoutMs: number): Promise<Payload> {
+    if (!this.channel) {
+      throw new NacosConnectionError('gRPC client is not connected');
+    }
+    return this.channel.request(payload, timeoutMs);
+  }
+
+  streamWrite(payload: Payload): void {
+    if (!this.stream) {
+      throw new NacosConnectionError('gRPC client is not connected');
+    }
+    this.stream.write(payload);
+  }
+
+  onServerPush(type: string, handler: (request: any) => any): void {
+    this.pushHandlers.set(type, handler);
+  }
+
+  removeServerPushHandler(type: string): void {
+    this.pushHandlers.delete(type);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.setupAckWaiter = null;
+    if (this.stream) {
+      try {
+        this.stream.end();
+      } catch (_error) {
+        // Ignore a stream that already closed.
+      }
+      this.stream = null;
+    }
+    if (this.channel) {
+      try {
+        this.channel.close();
+      } catch (_error) {
+        // Ignore a channel that already closed.
+      }
+      this.channel = null;
+    }
+    this.emit('closed');
+  }
+
+  private encode(message: any, type: string): Payload {
+    const headers = this.options.authHeaders ? this.options.authHeaders() : undefined;
+    return this.codec.encode(message, type, headers);
+  }
+
+  private handleIncoming(payload: Payload): void {
+    let decoded: { type: string; body: any };
+    try {
+      decoded = this.codec.decode(payload);
+    } catch (error) {
+      this.emit('error', error);
+      return;
+    }
+
+    const { type, body } = decoded;
+    if (type === 'SetupAckRequest') {
+      this.writeResponse(body.requestId, 'SetupAckResponse');
+      const waiter = this.setupAckWaiter;
+      this.setupAckWaiter = null;
+      waiter?.(body.abilityTable || {});
+      return;
+    }
+    if (type === 'ConnectResetRequest') {
+      this.writeResponse(body.requestId, 'ConnectResetResponse');
+      this.emit('connectReset', body);
+      return;
+    }
+    if (type === 'ClientDetectionRequest') {
+      this.writeResponse(body.requestId, 'ClientDetectionResponse');
+      return;
+    }
+
+    const handler = this.pushHandlers.get(type);
+    if (handler) {
+      Promise.resolve()
+        .then(() => handler(body))
+        .then((response) => {
+          if (response && body.requestId && this.stream) {
+            this.stream.write(this.codec.encode(response, response.__type || `${type}Response`));
+          }
+        })
+        .catch((error) => this.emit('error', error));
+      return;
+    }
+    this.emit('payload', decoded);
+  }
+
+  private writeResponse(requestId: string, type: string): void {
+    try {
+      this.stream?.write(this.codec.encode({ requestId }, type));
+    } catch (error) {
+      this.emit('error', error);
+    }
+  }
+
+  private waitForSetupAck(timeoutMs: number): Promise<Record<string, boolean>> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.setupAckWaiter = null;
+        reject(new NacosConnectionError(`SetupAckRequest not received within ${timeoutMs}ms`));
+      }, timeoutMs);
+      this.setupAckWaiter = (table) => {
+        clearTimeout(timer);
+        resolve(table);
+      };
+    });
+  }
+}
