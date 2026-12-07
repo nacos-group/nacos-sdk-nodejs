@@ -1,6 +1,12 @@
 import { EventEmitter } from 'events';
 import { randomUUID } from 'crypto';
-import { NacosConnectionError, NacosTimeoutError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosErrorCode,
+  NacosServerError,
+  NacosTimeoutError,
+} from '../common/errors';
 import { NacosLogger, NormalizedCommonOptions } from '../common/options';
 import { Payload, PayloadCodec } from './payload_codec';
 import { ServerListProvider } from './server_list';
@@ -35,6 +41,7 @@ const DEFAULT_RECONNECT_MAX_DELAY = 60000;
 const DEFAULT_HEALTH_CHECK_IDLE = 5000;
 const DEFAULT_HEALTH_CHECK_TIMEOUT = 3000;
 const DEFAULT_HEALTH_CHECK_RETRIES = 3;
+const MAX_ATTEMPTS = 4;
 
 /**
  * Owns the connection state machine, reconnect loop, epoch and health check.
@@ -99,16 +106,85 @@ export class RpcClient extends EventEmitter {
     }
   }
 
-  async request(payload: Payload, timeoutMs: number): Promise<Payload> {
-    return this.requestOnce(payload, timeoutMs);
+  async request(
+    payload: Payload,
+    timeoutMs: number = this.options.common.requestTimeout,
+  ): Promise<Payload> {
+    const start = Date.now();
+    const budget = this.options.common.requestTimeout;
+    let sentAny = false;
+    let lastKind: 'none' | 'server' | 'transport' = 'none';
+    let lastServerBody: any;
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (attempt > 0 && budget > 0 && Date.now() - start >= budget) break;
+
+      if (this._state !== 'RUNNING' || !this.transport) {
+        const remaining = budget > 0 ? budget - (Date.now() - start) : Math.max(timeoutMs, 1);
+        if (remaining <= 0) {
+          lastKind = 'none';
+          lastError = new NacosConnectionError('RPC client is not running');
+          break;
+        }
+        await this.waitForRunning(remaining);
+        if (this._state !== 'RUNNING' || !this.transport) {
+          lastKind = 'none';
+          lastError = new NacosConnectionError('RPC client is not running');
+          continue;
+        }
+      }
+
+      try {
+        const response = await this.transport.request(payload, timeoutMs);
+        const decoded = this.codec.decode(response);
+        if (decoded.type !== 'ErrorResponse') {
+          this.lastActivity = Date.now();
+          return response;
+        }
+        sentAny = true;
+        lastKind = 'server';
+        lastServerBody = decoded.body;
+        lastError = this.toServerError(decoded.body);
+        if (decoded.body.errorCode === 301) {
+          await this.recoverFromUnregister();
+        }
+      } catch (error) {
+        if (!(error instanceof NacosConnectionError)) {
+          sentAny = true;
+        }
+        lastKind = 'transport';
+        lastError = error;
+      }
+    }
+
+    throw this.finalError(sentAny, lastKind, lastServerBody, lastError);
   }
 
-  async requestOnce(payload: Payload, timeoutMs: number): Promise<Payload> {
+  async requestOnce(
+    payload: Payload,
+    timeoutMs: number = this.options.common.requestTimeout,
+  ): Promise<Payload> {
     if (this._state !== 'RUNNING' || !this.transport) {
       throw new NacosConnectionError('RPC client is not running');
     }
-    this.lastActivity = Date.now();
-    return this.transport.request(payload, timeoutMs);
+    try {
+      const response = await this.transport.request(payload, timeoutMs);
+      const decoded = this.codec.decode(response);
+      if (decoded.type !== 'ErrorResponse') {
+        this.lastActivity = Date.now();
+        return response;
+      }
+      throw this.toServerError(decoded.body);
+    } catch (error) {
+      if (error instanceof NacosServerError || error instanceof NacosConnectionError) {
+        throw error;
+      }
+      throw new NacosTimeoutError('request result is unknown', {
+        code: NacosErrorCode.CONNECTION_LOST,
+        cause: error,
+      });
+    }
   }
 
   streamWrite(payload: Payload): void {
@@ -125,6 +201,79 @@ export class RpcClient extends EventEmitter {
 
   removeServerPushHandler(type: string): void {
     this.transport?.removeServerPushHandler?.(type);
+  }
+
+  private waitForRunning(timeoutMs: number): Promise<void> {
+    if (this._state === 'RUNNING') return Promise.resolve();
+    return new Promise((resolve) => {
+      const onConnected = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.off('connected', onConnected);
+        resolve();
+      }, timeoutMs);
+      timer.unref?.();
+      this.once('connected', onConnected);
+    });
+  }
+
+  private async recoverFromUnregister(): Promise<void> {
+    if (this._state === 'SHUTDOWN') return;
+    this._state = 'UNHEALTHY';
+    this._epoch += 1;
+    this.stopHealthCheck();
+    this.closeTransport();
+    this.emit('disconnected', new NacosServerError('UN_REGISTER 301'));
+    const server = this.options.serverList.next();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(
+        resolve,
+        Math.min(100, Math.max(1, this.options.common.requestTimeout / 3)),
+      );
+      timer.unref?.();
+    });
+    if (this.state === 'SHUTDOWN') return;
+    try {
+      await this.attempt(server);
+      this.enterRunning();
+    } catch (error) {
+      this.emitError(error);
+      this.scheduleReconnect();
+    }
+  }
+
+  private toServerError(body: any): NacosServerError {
+    const message = `Nacos server rejected the request: resultCode=${body.resultCode}, errorCode=${body.errorCode}, message=${body.message || ''}`;
+    const options = { resultCode: body.resultCode, errorCode: body.errorCode };
+    if (
+      body.resultCode === 401 ||
+      body.resultCode === 403 ||
+      body.errorCode === 401 ||
+      body.errorCode === 403
+    ) {
+      return new NacosAuthError(message, options);
+    }
+    return new NacosServerError(message, options);
+  }
+
+  private finalError(
+    sentAny: boolean,
+    lastKind: 'none' | 'server' | 'transport',
+    lastServerBody: any,
+    lastError: unknown,
+  ): Error {
+    if (lastKind === 'server' && lastServerBody) {
+      return this.toServerError(lastServerBody);
+    }
+    if (sentAny) {
+      return new NacosTimeoutError('request result is unknown after retries', {
+        code: NacosErrorCode.CONNECTION_LOST,
+        cause: lastError,
+      });
+    }
+    return new NacosConnectionError('request was not sent', { cause: lastError });
   }
 
   close(): void {
