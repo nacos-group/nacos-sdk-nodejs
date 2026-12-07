@@ -18,6 +18,9 @@ export interface RuntimeAuthRequestOptions {
   headers: Record<string, string>;
   timeout: number;
   dataType: 'text';
+  ca?: string | Buffer;
+  cert?: string | Buffer;
+  key?: string | Buffer;
 }
 
 export interface RuntimeAuthResponse {
@@ -64,7 +67,9 @@ export class NacosRuntimeAuth implements RuntimeAuth {
     }
 
     const { host, port } = parseServerAddress(server);
-    const protocol = this.common.ssl ? 'https' : 'http';
+    const tls = this.common.tls;
+    const useTls = this.common.ssl || !!tls;
+    const protocol = useTls ? 'https' : 'http';
     const url = `${protocol}://${host}:${port}/${this.common.contextPath}/v1/auth/login`;
     const data = `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
 
@@ -76,6 +81,7 @@ export class NacosRuntimeAuth implements RuntimeAuth {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         timeout: this.common.requestTimeout,
         dataType: 'text',
+        ...(tls ? { ca: tls.ca, cert: tls.cert, key: tls.key } : {}),
       });
     } catch (error) {
       this.logger.warn(
