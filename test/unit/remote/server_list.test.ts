@@ -31,6 +31,17 @@ describe('test/unit/remote/server_list.test.ts', () => {
     assert.strictEqual(provider.getHttpBaseUrl('a:8848'), 'http://a:8848/nacos');
   });
 
+  it('prefers a named server that is still in the list', () => {
+    const common = normalizeCommonOptions({ serverAddr: 'a:8848,b:8848' });
+    const provider = new ServerListProvider({ common, logger });
+
+    assert.strictEqual(provider.getCurrent(), 'a:8848');
+    assert.strictEqual(provider.prefer('b:8848'), true);
+    assert.strictEqual(provider.getCurrent(), 'b:8848');
+    assert.strictEqual(provider.prefer('missing:8848'), false);
+    assert.strictEqual(provider.getCurrent(), 'b:8848');
+  });
+
   it('applies grpcPortOffset and contextPath normalization', () => {
     const common = normalizeCommonOptions({
       serverAddr: 'a:8848',

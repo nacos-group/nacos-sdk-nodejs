@@ -67,6 +67,14 @@ export class ServerListProvider extends EventEmitter {
     return this.getCurrent();
   }
 
+  /** Prefers a server that is still in the list. */
+  prefer(server: string): boolean {
+    const index = this.servers.indexOf(server);
+    if (index < 0) return false;
+    this.index = index;
+    return true;
+  }
+
   getGrpcTarget(server = this.getCurrent()): { host: string; port: number } | undefined {
     if (!server) return undefined;
     const { host, port } = parseServerAddress(server);
