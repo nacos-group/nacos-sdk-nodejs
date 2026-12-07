@@ -130,11 +130,11 @@ compatibility is verified against the released `v2.6.3` baseline.
 | File | Gate | Scenarios it helps | Notes |
 | --- | --- | --- | --- |
 | `test/contract/payload_codec.test.ts` | `test:contract` | WIRE-01 | Moved from `nacos-common`. Fixed vectors only; Java vectors still pending. |
-| `test/unit/auth/runtime_auth.test.ts` | `test:unit` | AUTH-04, AUTH-08, AUTH-16, CON-05 | v1 login seam: no request without credentials, token headers, contextPath/TLS, 401/403 rejection, auth-off, lenient network failures, and no secrets in logs or errors. |
+| `test/unit/auth/runtime_auth.test.ts` | `test:unit` | AUTH-04, AUTH-08, AUTH-16, CON-05, CON-18 | v1 login seam: no request without credentials, token headers, contextPath/TLS, 401/403 rejection, auth-off, lenient network failures, and no secrets in logs or errors. |
 | `test/unit/common/options.test.ts` | `test:unit` | CON-08, BND-02, BND-05, LC-08 | Shared option normalization: endpoint precedence, required address, deprecated aliases, transport defaults, and TLS pass-through. |
-| `test/unit/remote/grpc_client.test.ts` | `test:unit` | CON-01, CON-02, CON-03, CON-04, CON-10 | Controlled channel handshake: negotiation wait, SetupAck timeout, setup fields and client version, ConnectReset/ClientDetection ACKs, and auth error mapping. |
-| `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, AUTH-17 | State machine, reconnect backoff, ConnectReset preference, health check, endpoint-removal reconnect, push-handler reinstall, and login headers per connection. |
-| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | CON-11, CON-14, CON-19, CON-20, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, and typed business responses that are not retried. |
+| `test/unit/remote/grpc_client.test.ts` | `test:unit` | CON-01, CON-02, CON-03, CON-04, CON-05, CON-10 | Controlled channel handshake: negotiation wait, SetupAck timeout, setup fields and client version, ConnectReset/ClientDetection ACKs, and auth error mapping. |
+| `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, AUTH-04, AUTH-17 | State machine, reconnect backoff, ConnectReset preference, health check, endpoint-removal reconnect, push-handler reinstall, and login headers per connection. |
+| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | CON-11, CON-14, CON-19, CON-20, LC-06, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, and typed business responses that are not retried. |
 | `test/unit/remote/rpc_transport_client.test.ts` | `test:unit` | AUTH-17 | Every request carries the login headers of the current connection. |
 | `test/unit/remote/server_list.test.ts` | `test:unit` | CON-06, CON-07 | Fixed-list rotation, grpcPortOffset/contextPath normalization, endpoint refresh, failed-refresh retention, and reconnect after the current server is removed. |
 | `test/unit/remote/payload_codec.test.ts` | `test:unit` | WIRE-02, WIRE-03 | Strict unknown-type rejection, full runtime registry round-trip, and false/true codec defaults. |
