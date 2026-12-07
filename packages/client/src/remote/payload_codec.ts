@@ -86,6 +86,22 @@ export class PayloadCodec {
         this.registerType(name, fns);
       }
     }
+
+    // Nacos sends SetupAckRequest only when ConnectionSetupRequest.abilityTable is
+    // present on the wire. ts-proto omits empty maps, so keep the empty table.
+    const setup = types.ConnectionSetupRequest;
+    if (setup) {
+      this.registerType('ConnectionSetupRequest', {
+        ...setup,
+        toJSON(message: any) {
+          const json = setup.toJSON(message) as Record<string, unknown>;
+          if (json.abilityTable === undefined) {
+            json.abilityTable = {};
+          }
+          return json;
+        },
+      });
+    }
   }
 
   registerType(name: string, fns: MessageFns<any>): void {

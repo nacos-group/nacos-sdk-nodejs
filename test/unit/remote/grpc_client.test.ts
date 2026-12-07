@@ -113,6 +113,9 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
     assert.strictEqual(setup[0].body.tenant, 'public');
     assert.deepStrictEqual(setup[0].body.labels, { source: 'sdk', module: 'naming' });
     assert.deepStrictEqual(setup[0].body.abilityTable, {});
+    // Nacos only sends SetupAckRequest when the ability table is present on the wire.
+    const rawSetup = JSON.parse(channel.stream.written[0].body.value.toString('utf8'));
+    assert.deepStrictEqual(rawSetup.abilityTable, {});
     client.close();
   });
 
@@ -181,6 +184,33 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
         error.errorCode === 403 &&
         error.message.includes('forbidden'),
     );
+    client.close();
+  });
+
+  it('CON-05: sends the auth headers on ServerCheck and setup', async () => {
+    const { client, channel } = createClient({
+      authHeaders: () => ({ accessToken: 'token-x' }),
+    });
+    await client.connect();
+
+    assert.strictEqual(channel.requests[0].type, 'ServerCheckRequest');
+    assert.strictEqual(channel.requests[0].headers.accessToken, 'token-x');
+    assert.strictEqual(channel.stream.written[0].metadata.headers.accessToken, 'token-x');
+    client.close();
+  });
+
+  it('CON-05: merges the current connection auth headers at send time', async () => {
+    const { client, channel, codec } = createClient({
+      authHeaders: () => ({ accessToken: 'token-live' }),
+    });
+    await client.connect();
+
+    // The payload was encoded without headers (for example during a reconnect).
+    await client.request(codec.encode({ requestId: 'hc-1' }, 'HealthCheckRequest'), 100);
+
+    const sent = channel.requests.find((request) => request.type === 'HealthCheckRequest');
+    assert(sent, 'the health check should reach the channel');
+    assert.strictEqual(sent!.headers.accessToken, 'token-live');
     client.close();
   });
 

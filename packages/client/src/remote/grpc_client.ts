@@ -231,14 +231,33 @@ export class GrpcClient extends EventEmitter {
     if (!this.channel) {
       throw new NacosConnectionError('gRPC client is not connected');
     }
-    return this.channel.request(payload, timeoutMs);
+    return this.channel.request(this.withAuthHeaders(payload), timeoutMs);
   }
 
   streamWrite(payload: Payload): void {
     if (!this.stream) {
       throw new NacosConnectionError('gRPC client is not connected');
     }
-    this.stream.write(payload);
+    this.stream.write(this.withAuthHeaders(payload));
+  }
+
+  /**
+   * Applies the current connection's login headers at send time, so a payload
+   * encoded before a reconnect (or a health check encoded without headers) still
+   * carries the token of the connection that actually sends it.
+   */
+  private withAuthHeaders(payload: Payload): Payload {
+    const headers = this.options.authHeaders ? this.options.authHeaders() : undefined;
+    if (!headers || Object.keys(headers).length === 0) {
+      return payload;
+    }
+    return {
+      ...payload,
+      metadata: {
+        ...payload.metadata,
+        headers: { ...payload.metadata.headers, ...headers },
+      },
+    };
   }
 
   onServerPush(type: string, handler: (request: any) => any): void {
