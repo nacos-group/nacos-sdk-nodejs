@@ -29,6 +29,21 @@ function uniqueDataId(prefix: string): string {
   return `nodejs.${prefix}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 }
 
+async function waitForValue(
+  read: () => Promise<string | null>,
+  expected: string,
+  timeout = 15000,
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if ((await read()) === expected) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`config did not become readable as ${JSON.stringify(expected)}`);
+}
+
 describe('test/integration/grpc/isolation.test.ts', () => {
   it('[ISO-05] closing one client leaves another client running', async function () {
     this.timeout(60000);
@@ -55,6 +70,7 @@ describe('test/integration/grpc/isolation.test.ts', () => {
     try {
       await Promise.all([live.ready(), neighbour.ready()]);
       assert.equal(await live.publishSingle(dataId, group, 'live-value'), true);
+      await waitForValue(() => live.getConfig(dataId, group), 'live-value');
       await neighbour.close();
       assert.equal(await live.getConfig(dataId, group), 'live-value');
       assert.equal(live.isReady, true);

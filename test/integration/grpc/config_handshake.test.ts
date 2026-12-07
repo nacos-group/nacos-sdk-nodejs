@@ -30,6 +30,21 @@ function uniqueDataId(prefix: string): string {
   return `nodejs.${prefix}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
 }
 
+async function waitForValue(
+  read: () => Promise<string | null>,
+  expected: string,
+  timeout = 15000,
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if ((await read()) === expected) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`config did not become readable as ${JSON.stringify(expected)}`);
+}
+
 describe('test/integration/grpc/config_handshake.test.ts', () => {
   it('[LC-02][CFG-01] logs in and serves config through the public gRPC client', async function () {
     this.timeout(60000);
@@ -45,6 +60,7 @@ describe('test/integration/grpc/config_handshake.test.ts', () => {
     try {
       await client.ready();
       assert.equal(await client.publishSingle(dataId, group, 'handshake-value'), true);
+      await waitForValue(() => client.getConfig(dataId, group), 'handshake-value');
       assert.equal(await client.getConfig(dataId, group), 'handshake-value');
     } finally {
       try {
