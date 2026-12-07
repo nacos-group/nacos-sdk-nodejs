@@ -207,11 +207,21 @@ function entryConsumerScript(esm) {
       for (const [key, specifier] of Object.entries(specifiers)) {
         entries[key] = ${esm ? 'await import(specifier)' : 'require(specifier)'};
       }
+      const errorExports = [
+        'NacosAuthError',
+        'NacosConnectionError',
+        'NacosError',
+        'NacosErrorCode',
+        'NacosServerError',
+        'NacosTimeoutError',
+        'NacosUnsupportedError',
+        'NacosValidationError',
+      ];
       const publicExports = {
-        main: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo'],
+        main: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...errorExports],
         config: ['NacosConfigClient'],
         naming: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
-        bridge: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo'],
+        bridge: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...errorExports],
         configBridge: ['NacosConfigClient'],
         namingBridge: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
       };
