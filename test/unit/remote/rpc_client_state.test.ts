@@ -5,6 +5,7 @@ import { ServerListProvider } from '../../../packages/client/src/remote/server_l
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import { RuntimeAuth } from '../../../packages/client/src/auth/runtime_auth';
+import { NacosAuthError } from '../../../packages/client/src/common/errors';
 
 const logger = {
   debug() {},
@@ -178,6 +179,21 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     await disconnected;
     assert.strictEqual(rpc.state, 'UNHEALTHY');
     rpc.close();
+  });
+
+  it('AUTH-04: stops after rejected credentials instead of reconnecting', async () => {
+    const auth: RuntimeAuth = {
+      async login() {
+        throw new NacosAuthError('credentials rejected');
+      },
+    };
+    const { rpc, created } = createRpc({ auth, reconnectBaseDelay: 10 });
+
+    await assert.rejects(() => rpc.connect(), NacosAuthError);
+    assert.strictEqual(rpc.state, 'SHUTDOWN');
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.strictEqual(created.length, 0);
   });
 
   it('reconnects when a server list refresh removes the current server', async () => {

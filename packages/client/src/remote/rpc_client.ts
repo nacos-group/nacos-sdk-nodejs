@@ -76,6 +76,7 @@ export class RpcClient extends EventEmitter {
       new NacosConnectionError('current server was removed from the server list'),
     );
   };
+  private readonly onServerListError = (error: unknown): void => this.emitError(error);
 
   constructor(options: RpcClientOptions) {
     super();
@@ -90,6 +91,7 @@ export class RpcClient extends EventEmitter {
     this.healthCheckRetries = options.healthCheckRetries ?? DEFAULT_HEALTH_CHECK_RETRIES;
     this.backoff = this.baseDelay;
     this.options.serverList.on('reconnect', this.onServerListReconnect);
+    this.options.serverList.on('error', this.onServerListError);
   }
 
   get state(): RpcClientState {
@@ -123,6 +125,11 @@ export class RpcClient extends EventEmitter {
       await this.attempt(server);
       this.enterRunning();
     } catch (error) {
+      if (error instanceof NacosAuthError) {
+        // Rejected credentials will not recover by retrying and can lock the account.
+        this.close();
+        throw error;
+      }
       this._state = 'UNHEALTHY';
       this.scheduleReconnect();
       throw error;
@@ -141,6 +148,9 @@ export class RpcClient extends EventEmitter {
     let lastError: unknown;
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (this._state === 'SHUTDOWN') {
+        throw new NacosConnectionError('RPC client is shut down');
+      }
       if (attempt > 0 && budget > 0 && Date.now() - start >= budget) break;
 
       if (this._state !== 'RUNNING' || !this.transport) {
@@ -231,16 +241,26 @@ export class RpcClient extends EventEmitter {
   private waitForRunning(timeoutMs: number): Promise<void> {
     if (this._state === 'RUNNING') return Promise.resolve();
     return new Promise((resolve) => {
-      const onConnected = () => {
+      const cleanup = (): void => {
         clearTimeout(timer);
+        this.off('connected', onConnected);
+        this.off('closed', onClosed);
+      };
+      const onConnected = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onClosed = (): void => {
+        cleanup();
         resolve();
       };
       const timer = setTimeout(() => {
-        this.off('connected', onConnected);
+        cleanup();
         resolve();
       }, timeoutMs);
       timer.unref?.();
       this.once('connected', onConnected);
+      this.once('closed', onClosed);
     });
   }
 
@@ -264,9 +284,17 @@ export class RpcClient extends EventEmitter {
       await this.attempt(server);
       this.enterRunning();
     } catch (error) {
-      this.emitError(error);
-      this.scheduleReconnect();
+      this.handleAttemptFailure(error);
     }
+  }
+
+  private handleAttemptFailure(error: unknown): void {
+    this.emitError(error);
+    if (error instanceof NacosAuthError) {
+      this.close();
+      return;
+    }
+    this.scheduleReconnect();
   }
 
   private toServerError(body: any): NacosServerError {
@@ -307,6 +335,7 @@ export class RpcClient extends EventEmitter {
     this.stopTimers();
     this.closeTransport();
     this.options.serverList.removeListener('reconnect', this.onServerListReconnect);
+    this.options.serverList.removeListener('error', this.onServerListError);
     this.options.serverList.close();
     this.emit('closed');
   }
@@ -380,8 +409,7 @@ export class RpcClient extends EventEmitter {
         await this.attempt(server);
         this.enterRunning();
       } catch (error) {
-        this.emitError(error);
-        this.scheduleReconnect();
+        this.handleAttemptFailure(error);
       }
     }, delay);
     this.reconnectTimer.unref?.();

@@ -88,11 +88,13 @@ export class ServerListProvider extends EventEmitter {
 
   async start(): Promise<void> {
     if (this.mode !== 'endpoint' || this.timer) return;
-    await this.refresh();
+    // Install the refresh loop before the first fetch so a failed bootstrap does
+    // not leave endpoint mode with no way to recover.
     this.timer = setInterval(() => {
       void this.refresh();
     }, this.refreshInterval);
     this.timer.unref?.();
+    await this.refresh();
   }
 
   async refresh(): Promise<void> {
@@ -105,7 +107,11 @@ export class ServerListProvider extends EventEmitter {
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       this.logger.warn('[ServerListProvider] refresh failed: %s', err.message);
-      this.emit('error', err);
+      // Node throws when 'error' is emitted with no listener. A refresh failure is
+      // expected background behavior, so report it only when someone is listening.
+      if (this.listenerCount('error') > 0) {
+        this.emit('error', err);
+      }
     }
   }
 

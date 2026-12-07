@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { NacosServerError } from '../common/errors';
+import { NacosConnectionError, NacosServerError } from '../common/errors';
 import { Payload, PayloadCodec } from './payload_codec';
 import { RpcClient } from './rpc_client';
 
@@ -44,6 +44,17 @@ export class RpcTransportClient implements NamingTransportClient {
     this.rpc.on('payload', (decoded: { type: string; body: any }) => {
       this.handlePayload(decoded);
     });
+    this.rpc.on('closed', () => {
+      this.rejectPending(new NacosConnectionError('RPC client is shut down'));
+    });
+  }
+
+  private rejectPending(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
   }
 
   async request<Res = any>(

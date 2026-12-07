@@ -94,6 +94,27 @@ describe('test/unit/remote/server_list.test.ts', () => {
     provider.close();
   });
 
+  it('CON-07: survives a failed first refresh and keeps refreshing without an error listener', async () => {
+    let calls = 0;
+    const provider = endpointProvider(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('address server down');
+      }
+      return ['a:8848'];
+    }, 10);
+
+    await provider.start();
+    assert.deepStrictEqual(provider.getServers(), []);
+
+    const deadline = Date.now() + 1000;
+    while (provider.getServers().length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepStrictEqual(provider.getServers(), ['a:8848']);
+    provider.close();
+  });
+
   it('emits reconnect when a refresh removes the current server', async () => {
     let list = ['a:8848', 'b:8848'];
     const provider = endpointProvider(async () => list);

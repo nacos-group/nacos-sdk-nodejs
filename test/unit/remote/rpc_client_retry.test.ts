@@ -211,4 +211,30 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     await assert.rejects(() => rpc.request(payload, 20), NacosConnectionError);
     assert.strictEqual(transport.requests, 0);
   });
+
+  it('LC-06: rejects a request immediately after close without waiting for the budget', async () => {
+    const transport = new ScriptedTransport([{ kind: 'ok' }]);
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 1000);
+    await rpc.connect();
+    rpc.close();
+
+    const start = Date.now();
+    await assert.rejects(() => rpc.request(payload, 50), NacosConnectionError);
+    assert(Date.now() - start < 200, 'a closed runtime must not wait for the budget');
+    assert.strictEqual(transport.requests, 0);
+  });
+
+  it('LC-06: close rejects a request waiting for a reconnect', async () => {
+    const transport = new ScriptedTransport([{ kind: 'ok' }]);
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 5000);
+    await rpc.connect();
+    transport.emit('disconnected', new Error('lost'));
+
+    const pending = rpc.request(payload, 5000);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const start = Date.now();
+    rpc.close();
+    await assert.rejects(pending, NacosConnectionError);
+    assert(Date.now() - start < 200, 'close must reject a waiting request promptly');
+  });
 });
