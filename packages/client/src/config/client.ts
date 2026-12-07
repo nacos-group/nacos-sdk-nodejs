@@ -136,7 +136,7 @@ export class DataClient extends Base implements BaseClient {
         module: 'config',
         logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string) => {
+        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -146,7 +146,7 @@ export class DataClient extends Base implements BaseClient {
             server: `${target.host}:${target.port}`,
             module: 'config',
             logger,
-            authHeaders: () => ({}),
+            authHeaders: () => authHeaders,
           });
         },
       });

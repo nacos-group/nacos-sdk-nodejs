@@ -112,7 +112,7 @@ export class NacosNamingClient extends Base {
         module: 'naming',
         logger: this.logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string) => {
+        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -122,7 +122,7 @@ export class NacosNamingClient extends Base {
             server: `${target.host}:${target.port}`,
             module: 'naming',
             logger: this.logger,
-            authHeaders: () => ({}),
+            authHeaders: () => authHeaders,
           });
         },
       });

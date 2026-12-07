@@ -4,6 +4,7 @@ import { RpcClient, RpcTransport } from '../../../packages/client/src/remote/rpc
 import { ServerListProvider } from '../../../packages/client/src/remote/server_list';
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
+import { RuntimeAuth } from '../../../packages/client/src/auth/runtime_auth';
 
 const logger = {
   debug() {},
@@ -54,12 +55,14 @@ function createRpc(
     healthCheckTimeout?: number;
     healthCheckRetries?: number;
     connectFailures?: number;
+    auth?: RuntimeAuth;
   } = {},
 ) {
   const servers = options.servers || ['a:8848'];
   const common = normalizeCommonOptions({ serverAddr: servers.join(',') });
   const provider = new ServerListProvider({ common, logger });
   const created: Array<{ server: string; transport: FakeTransport }> = [];
+  const authHeaders: Array<Record<string, string>> = [];
   let failures = options.connectFailures || 0;
 
   const rpc = new RpcClient({
@@ -67,7 +70,9 @@ function createRpc(
     module: 'naming',
     logger,
     serverList: provider,
-    createGrpcClient: (server: string) => {
+    auth: options.auth,
+    createGrpcClient: (server: string, headers: Record<string, string>) => {
+      authHeaders.push(headers);
       const transport = new FakeTransport();
       if (failures > 0) {
         failures -= 1;
@@ -82,7 +87,7 @@ function createRpc(
     healthCheckTimeout: options.healthCheckTimeout ?? 10,
     healthCheckRetries: options.healthCheckRetries ?? 3,
   });
-  return { rpc, provider, created };
+  return { rpc, provider, created, authHeaders };
 }
 
 function waitForEvent(emitter: EventEmitter, event: string, timeout = 1000): Promise<unknown> {
@@ -191,6 +196,32 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
       created.map((item) => item.server),
       ['a:8848', 'b:8848'],
     );
+    rpc.close();
+  });
+
+  it('logs in on every connection and passes the token headers to the transport', async () => {
+    const logins: string[] = [];
+    const auth: RuntimeAuth = {
+      async login(server: string) {
+        logins.push(server);
+        return { accessToken: `token-${server}` };
+      },
+    };
+    const { rpc, created, authHeaders } = createRpc({
+      servers: ['a:8848', 'b:8848'],
+      reconnectBaseDelay: 10,
+      auth,
+    });
+
+    await rpc.connect();
+    assert.deepStrictEqual(logins, ['a:8848']);
+    assert.deepStrictEqual(authHeaders[0], { accessToken: 'token-a:8848' });
+
+    const nextConnected = waitForEvent(rpc, 'connected');
+    created[0].transport.emit('disconnected', new Error('lost'));
+    await nextConnected;
+    assert.deepStrictEqual(logins, ['a:8848', 'b:8848']);
+    assert.deepStrictEqual(authHeaders[1], { accessToken: 'token-b:8848' });
     rpc.close();
   });
 

@@ -8,6 +8,7 @@ import {
   NacosTimeoutError,
 } from '../common/errors';
 import { NacosLogger, NormalizedCommonOptions } from '../common/options';
+import { NacosRuntimeAuth, RuntimeAuth } from '../auth/runtime_auth';
 import { Payload, PayloadCodec } from './payload_codec';
 import { ServerListProvider } from './server_list';
 
@@ -27,7 +28,8 @@ export interface RpcClientOptions {
   module: 'config' | 'naming';
   logger: NacosLogger;
   serverList: ServerListProvider;
-  createGrpcClient: (server: string) => RpcTransport;
+  auth?: RuntimeAuth;
+  createGrpcClient: (server: string, authHeaders: Record<string, string>) => RpcTransport;
   codec?: PayloadCodec;
   reconnectBaseDelay?: number;
   reconnectMaxDelay?: number;
@@ -50,6 +52,7 @@ const MAX_ATTEMPTS = 4;
 export class RpcClient extends EventEmitter {
   private readonly options: RpcClientOptions;
   private readonly codec: PayloadCodec;
+  private readonly auth: RuntimeAuth;
   private readonly baseDelay: number;
   private readonly maxDelay: number;
   private readonly healthCheckIdle: number;
@@ -77,6 +80,8 @@ export class RpcClient extends EventEmitter {
     super();
     this.options = options;
     this.codec = options.codec || new PayloadCodec();
+    this.auth =
+      options.auth || new NacosRuntimeAuth({ common: options.common, logger: options.logger });
     this.baseDelay = options.reconnectBaseDelay ?? DEFAULT_RECONNECT_BASE_DELAY;
     this.maxDelay = options.reconnectMaxDelay ?? DEFAULT_RECONNECT_MAX_DELAY;
     this.healthCheckIdle = options.healthCheckIdle ?? DEFAULT_HEALTH_CHECK_IDLE;
@@ -304,7 +309,8 @@ export class RpcClient extends EventEmitter {
     if (!server) {
       throw new NacosConnectionError('No server is available');
     }
-    const transport = this.options.createGrpcClient(server);
+    const authHeaders = await this.auth.login(server);
+    const transport = this.options.createGrpcClient(server, authHeaders);
     this.transport = transport;
     transport.on('disconnected', (error?: Error) => {
       if (this.transport === transport) this.handleTransportDisconnect(error);
