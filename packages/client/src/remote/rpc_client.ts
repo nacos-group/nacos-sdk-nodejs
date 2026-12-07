@@ -68,6 +68,7 @@ export class RpcClient extends EventEmitter {
   private backoff: number;
   private lastActivity = 0;
   private preferredServer: string | undefined;
+  private currentAuthHeaders: Record<string, string> = {};
   private readonly serverPushHandlers = new Map<string, (request: any) => any>();
   private readonly onServerListReconnect = (): void => {
     if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
@@ -105,6 +106,11 @@ export class RpcClient extends EventEmitter {
 
   get requestTimeout(): number {
     return this.options.common.requestTimeout;
+  }
+
+  /** Headers from the login of the current connection. */
+  getAuthHeaders(): Record<string, string> {
+    return this.currentAuthHeaders;
   }
 
   async connect(): Promise<void> {
@@ -310,6 +316,7 @@ export class RpcClient extends EventEmitter {
       throw new NacosConnectionError('No server is available');
     }
     const authHeaders = await this.auth.login(server);
+    this.currentAuthHeaders = authHeaders;
     const transport = this.options.createGrpcClient(server, authHeaders);
     this.transport = transport;
     transport.on('disconnected', (error?: Error) => {
@@ -419,6 +426,7 @@ export class RpcClient extends EventEmitter {
   }
 
   private closeTransport(): void {
+    this.currentAuthHeaders = {};
     if (this.transport) {
       const transport = this.transport;
       this.transport = null;

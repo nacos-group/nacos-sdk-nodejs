@@ -40,7 +40,7 @@ export class RpcTransportClient implements NamingTransportClient {
 
   constructor(rpc: RpcClient, authHeaders?: () => Record<string, string>) {
     this.rpc = rpc;
-    this.authHeaders = authHeaders || (() => ({}));
+    this.authHeaders = authHeaders || (() => this.rpc.getAuthHeaders());
     this.rpc.on('payload', (decoded: { type: string; body: any }) => {
       this.handlePayload(decoded);
     });
