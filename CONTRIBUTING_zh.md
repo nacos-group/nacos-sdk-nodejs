@@ -73,24 +73,54 @@
 
 ## 开发环境
 
-Node.js 18+ 是支持与测试基线。CI 跑 18、20、22，3.x 目标矩阵会加上 24。当前包元数据里的 `engines` 还是 `>=8`，issue [#168](https://github.com/nacos-group/nacos-sdk-nodejs/issues/168) 会对齐到 3.0 基线。
+要求 Node.js 18+。CI 在 Node.js 18、20、22、24 上运行单元与契约测试，
+在 18、24 上运行打包检查，在 22 上运行集成测试。使用根目录
+`packageManager` 固定的 pnpm 10.34.9。
 
-前置条件：Node.js 18+ 和 pnpm。
+SDK 位于 `packages/client`；`packages/nacos`、`packages/nacos-naming` 和
+`packages/nacos-config` 是兼容桥包。测试从仓库根目录运行，不再进入各个
+package 目录执行。
+
+在 fresh checkout 中准备好 Node.js 和指定版本的 pnpm，从根目录运行：
 
 ```bash
-pnpm install
-pnpm -r run build
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run typecheck
+pnpm run lint
+pnpm run format
+pnpm run test:unit
+pnpm run test:contract
+pnpm run test:package
 ```
 
-单元测试，在 package 目录下：
+`typecheck` 以 strict 模式检查源码和所有 TypeScript 测试套件。
+`test:package` 打包四个包并在 workspace 外安装，消费者检查还需要 npm 和依赖
+registry 访问能力。`PKG_OLD_NODE=1 pnpm run test:package` 额外验证
+Node.js 16.20.2 下的实际安装拒绝，会准备对应 Node.js 与兼容 npm。
+`pnpm run format` 检查改动文件；用 `pnpm run format:fix` 格式化这些文件。
+
+集成套件需要分别启动服务端，因为两个 CI fixture 都使用 8848 端口：
+
+- **gRPC：** standalone 模式的 Nacos 3.2.0，开启鉴权，开放 8080、8848、9848
+  端口，并按 CI 步骤将 `nacos` 管理员密码初始化为 `nacos`。测试默认使用
+  `NACOS_HOST=127.0.0.1`、`NACOS_PORT=8848`、`NACOS_USERNAME=nacos`、
+  `NACOS_PASSWORD=nacos`。公开 Naming fixture 的 `NACOS_PORT` 是 HTTP 服务端
+  端口，gRPC 端口由其加 1000 得到；内部 proxy fixture 使用默认本机端口。
+- **HTTP：** standalone 模式的 Nacos 2.5.5，关闭鉴权，开放 8848 端口；测试
+  默认使用 `NACOS_SERVER_ADDR=127.0.0.1:8848`。Nacos 3.x 已移除 v1 HTTP API，
+  不能用于此套件。
+
+对应服务端就绪后，运行匹配的命令：
 
 ```bash
-npx midway-bin test --ts -- --file <test-file> --timeout 30000
+pnpm run test:integration:grpc
+pnpm run test:integration:http
 ```
 
-集成测试需要运行中的 Nacos server。server 搭建和测试文件见 [.github/workflows/ci.yml](./.github/workflows/ci.yml) 里的 `integration-*` job。
-
-仓库目前还是 2.x 布局（lerna、`midway-bin`、多个 package）。issue #168 会迁移到 3.x 单包工具链并更新这些命令；本节会在那个 pull request 里一起改。
+分别连接各自的 fixture，不要使用同一个服务端运行两个套件。完整容器配置和
+就绪步骤见 [.github/workflows/ci.yml](./.github/workflows/ci.yml) 的
+`integration-*` job；文件与检查的对应关系见 [test/COVERAGE.md](./test/COVERAGE.md)。
 
 ## 贡献流程
 

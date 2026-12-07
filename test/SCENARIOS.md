@@ -29,6 +29,10 @@ and the status values.
 `Partial` means that a 2.x test exercises the behavior. See the
 [Coverage Registry](./COVERAGE.md#existing-test-files).
 
+The #168 toolchain migration preserves runtime behavior. LC-07 remains `Partial`
+because legacy heartbeat timers still remain referenced until their interval
+elapses after close; fixing those lifecycle semantics is outside this migration.
+
 ## Lifecycle
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
@@ -39,7 +43,7 @@ and the status values.
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Pending |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
 | LC-06 | Calls after `close()` | Requests reject and no listener is called. | U | beta | Impl 3 | Partial |
-| LC-07 | Exit after `close()` | The process exits with no open handles. | P | beta | Runtime 7 | Pending |
+| LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
 
@@ -304,7 +308,7 @@ ISO-06 depends on the pending decision in the Architecture Spec.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| HTTP-01 | Existing HTTP suite on 2.5.5 | Passes, with 2.x behavior. | I | beta | Impl 8 | Partial |
+| HTTP-01 | Existing HTTP suite on 2.5.5 | Passes, with 2.x behavior. | U, I | beta | Impl 8 | Partial |
 | HTTP-02 | Legacy config APIs on HTTP | Unchanged. | I | beta | Impl 5.3 | Partial |
 | HTTP-03 | New API on HTTP | Rejects with `NacosUnsupportedError`. | U | rc | Impl 8 | Pending |
 
@@ -316,7 +320,7 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 | --- | --- | --- | --- | --- | --- | --- |
 | MIG-01 | 2.6.x usage with only the package changed | Config and naming work on the default transport. | I | rc | Impl 9.1 | Pending |
 | MIG-02 | gRPC port not reachable | `ready()` fails as defined for each client. | I | rc | Impl 9.1 | Pending |
-| MIG-03 | `transport: 'http'` | Writes, legacy APIs, and listeners behave as in 2.6.3. | I | rc | Impl 9.1 | Pending |
+| MIG-03 | `transport: 'http'` | Writes, legacy APIs, and listeners behave as in 2.6.3. | I | rc | Impl 9.1 | Partial |
 | MIG-04 | Snapshot written by 2.6.3 | 3.0 reads it, including an empty file. | U | rc | Config 5 | Pending |
 | MIG-05 | `publishSingle`, `remove` on gRPC | `true` on success and rejection on failure, as in 2.6.3. | U | rc | Impl 9.1 | Pending |
 | MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Pending |
@@ -326,11 +330,11 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| PKG-01 | `require` and `import` of each entry point | Load and export the public classes. | P | beta | Impl 2 | Pending |
-| PKG-02 | Types with `moduleResolution` `node` and `node16` | Compile. | P | beta | Impl 2 | Pending |
-| PKG-03 | Internal paths | Not reachable through `exports`. | P | beta | Arch 3 | Pending |
-| PKG-04 | Install from the tarball, no workspace | No missing file or dependency. | P | beta | Impl 2 | Pending |
-| PKG-05 | Node.js outside the declared range | The declared `engines` range covers the supported versions, and an `engine-strict` fixture rejects installing on an older Node. Default-install behavior is unchanged. | P | beta | Impl 2 | Pending |
-| PKG-06 | `@nacos-group/sdk-proto` | Is a regular pinned dependency, and a missing codec fails at load. | P | beta | Impl 2 | Pending |
-| PKG-07 | Bridges `nacos`, `nacos-naming`, `nacos-config` | Re-export `@nacos-group/client`. | P | rc | Impl 2 | Pending |
+| PKG-01 | `require` and `import` of each entry point | Export only the explicit public client/model list; internal implementation symbols are absent. | P | beta | Impl 2 | Covered |
+| PKG-02 | Strict consumers with `moduleResolution` `node` and `node16`, without `skipLibCheck` | Valid public calls, inherited lifecycle/event members, and async decoders compile; invalid arguments, options, loggers, listeners, unchecked nullable callback values, and internal imports are rejected through each applicable new and bridge entry. | P | beta | Impl 2 | Covered |
+| PKG-03 | Internal paths | Not reachable through `exports`. | P | beta | Arch 3 | Covered |
+| PKG-04 | Install from the tarball, no workspace | No missing file or dependency. | P | beta | Impl 2 | Covered |
+| PKG-05 | Node.js outside the declared range | The declared `engines` range covers the supported versions, and an `engine-strict` fixture rejects installing on an older Node. Default-install behavior is unchanged. | P | beta | Impl 2 | Covered |
+| PKG-06 | `@nacos-group/sdk-proto` | Is a regular pinned dependency, and a missing codec fails at load. | P | beta | Impl 2 | Covered |
+| PKG-07 | Bridges `nacos`, `nacos-naming`, `nacos-config` | Re-export `@nacos-group/client`. | P | rc | Impl 2 | Covered |
 | PKG-08 | No encryption plugin installed | The client loads and the pipeline works. | P | rc | Config 11 | Pending |

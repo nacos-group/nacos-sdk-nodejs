@@ -36,16 +36,17 @@ This file provides guidance to AI coding agents (Claude Code, Cursor, GitHub Cop
 
 This repository contains the Node.js Client SDK for [Nacos](https://github.com/alibaba/nacos).
 
-The 3.x work is tracked in [#162](https://github.com/nacos-group/nacos-sdk-nodejs/issues/162). It moves the SDK to a single `@nacos-group/client` package. Until that migration lands, the repository still has the 2.x layout:
+The 3.x work is tracked in [#162](https://github.com/nacos-group/nacos-sdk-nodejs/issues/162).
+The layout is the single `@nacos-group/client` package ([#168](https://github.com/nacos-group/nacos-sdk-nodejs/issues/168)):
 
-| Package | Role |
-| --- | --- |
-| `packages/nacos` | Aggregate package. |
-| `packages/nacos-common` | gRPC connection, payload codec, and shared transport code. |
-| `packages/nacos-config` | Config client, HTTP agent, snapshot, and failover. |
-| `packages/nacos-naming` | Naming client, proxies, and service cache. |
+| Package                 | Role                                                                  |
+| ----------------------- | --------------------------------------------------------------------- |
+| `packages/client`       | The SDK. `@nacos-group/client` plus `/naming` and `/config` subpaths. |
+| `packages/nacos`        | Bridge package that re-exports `@nacos-group/client`.                 |
+| `packages/nacos-naming` | Bridge package for the naming entry.                                  |
+| `packages/nacos-config` | Bridge package for the config entry.                                  |
 
-**Main Branch**: `master` | **Node.js**: CI runs 18, 20, and 22 | **Package manager**: pnpm
+**Main Branch**: `master` | **Node.js**: CI runs 18, 20, 22, 24 | **Package manager**: pnpm 10
 
 ## Specs
 
@@ -62,18 +63,29 @@ from a spec, do not silently implement the code first.
 Current commands, as run by [CI](./.github/workflows/ci.yml):
 
 ```bash
-pnpm install
-pnpm -r run build
+pnpm install --frozen-lockfile
+pnpm run build
+pnpm run lint
 
-# Unit tests, from a package directory
-npx midway-bin test --ts -- --file <test-file> --timeout 30000
+pnpm run test:unit
+pnpm run test:contract
+pnpm run test:package
 ```
 
-Integration tests need a running Nacos server. See the `integration-*` jobs in
-the CI workflow for the server setup and test files.
+Integration tests need a running Nacos server:
 
-These commands change when the toolchain migration lands. Update this section in
-the same PR.
+```bash
+# Nacos 3.2, gRPC transport (default)
+pnpm run test:integration:grpc
+
+# Nacos 2.5.5, transport: 'http' (the 3.x server removed the v1 HTTP API)
+pnpm run test:integration:http
+```
+
+`test/package/verify.js` packs the publishable packages, installs the tarballs
+into a clean project, and checks entry points, types, `exports`, bridges, the
+codec, and `engines` (`PKG_OLD_NODE=1` also runs the old-Node rejection check).
+See [test/COVERAGE.md](./test/COVERAGE.md) for the file-to-gate mapping.
 
 ## Code Style
 

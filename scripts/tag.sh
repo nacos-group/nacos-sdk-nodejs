@@ -1,23 +1,41 @@
 #!/bin/bash
-pkgs=`find packages -maxdepth 1 -mindepth 1`
-cwd=`pwd`
-TAG=$1;
+set -euo pipefail
 
-if [ -z "$TAG" ]; then
-   echo Please provide a valid tag name!;
-   exit 1;
-fi
+node - "$@" <<'NODE'
+'use strict';
 
-for pkg in $pkgs
-do
-    cd $cwd
-    if [ -f "${pkg}/package.json" ]; then
-      cd $pkg
-      NAME=$(node -pe "require('./package.json').name")
-      VERSION=$(node -pe "require('./package.json').version")
-      SHH="npm dist-tag add ${NAME}@${VERSION} $TAG"
-      echo $SHH
-      $SHH
-    fi
-done
-cd $cwd
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+
+try {
+  if (process.argv.length !== 3 || process.argv[2] !== 'v2') {
+    throw new Error('Usage: bash scripts/tag.sh v2; 2.x releases must not overwrite latest.');
+  }
+  const packages = ['nacos', 'nacos-naming', 'nacos-config'].map((name) => {
+    const manifest = JSON.parse(fs.readFileSync(`packages/${name}/package.json`, 'utf8'));
+    if (
+      manifest.name !== name ||
+      typeof manifest.version !== 'string' ||
+      !/^2\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(manifest.version)
+    ) {
+      throw new Error(`packages/${name} must be the matching legacy package with a stable 2.x version.`);
+    }
+    return manifest;
+  });
+  for (const { name, version } of packages) {
+    const result = spawnSync('npm', ['dist-tag', 'add', `${name}@${version}`, 'v2'], {
+      stdio: 'inherit',
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0) {
+      process.exitCode = result.status === null ? 1 : result.status;
+      break;
+    }
+  }
+} catch (error) {
+  console.error(`Legacy release tags: ${error.message}`);
+  process.exitCode = 1;
+}
+NODE
