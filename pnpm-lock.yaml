@@ -11,6 +11,12 @@ importers:
       '@eslint/js':
         specifier: ^9.39.5
         version: 9.39.5
+      '@grpc/grpc-js':
+        specifier: ^1.9.0
+        version: 1.14.4
+      '@grpc/proto-loader':
+        specifier: ^0.7.0
+        version: 0.7.15
       '@types/mocha':
         specifier: ^10.0.10
         version: 10.0.10

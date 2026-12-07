@@ -6,6 +6,7 @@ import * as protoLoader from '@grpc/proto-loader';
 import {
   NacosAuthError,
   NacosConnectionError,
+  NacosError,
   NacosServerError,
   NacosTimeoutError,
 } from '../common/errors';
@@ -154,6 +155,22 @@ export class GrpcClient extends EventEmitter {
   }
 
   async connect(): Promise<GrpcHandshakeResult> {
+    try {
+      return await this.handshake();
+    } catch (error) {
+      const mapped =
+        error instanceof NacosError
+          ? error
+          : new NacosConnectionError(
+              `gRPC connection failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+      this.close();
+      throw mapped;
+    }
+  }
+
+  private async handshake(): Promise<GrpcHandshakeResult> {
     this.channel = this.factory.create(this.options.server, createCredentials(this.options.common));
 
     const serverCheckPayload = this.encode({ requestId: createRequestId() }, 'ServerCheckRequest');
