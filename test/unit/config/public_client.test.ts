@@ -228,7 +228,7 @@ describe('public config client', () => {
     }
   });
 
-  it('CON-13: rejects ready when the server rejects credentials', async () => {
+  it('AUTH-04: rejects ready when the server rejects credentials', async () => {
     mm(RpcClient.prototype, 'connect', async () => {
       throw new NacosAuthError('credentials rejected');
     });
@@ -244,7 +244,7 @@ describe('public config client', () => {
     }
   });
 
-  it('CON-14: resolves ready and emits the error when the server is unreachable', async () => {
+  it('LC-04: resolves ready and emits the error when the server is unreachable', async () => {
     mm(RpcClient.prototype, 'connect', async () => {
       throw new NacosConnectionError('server unreachable');
     });
