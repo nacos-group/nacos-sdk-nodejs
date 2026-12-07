@@ -1,4 +1,3 @@
-import type { CommonClientOptions } from '../common/options';
 /**
  * Licensed to the Apache Software Foundation (ASF) under one or more
  * contributor license agreements.  See the NOTICE file distributed with
@@ -16,6 +15,7 @@ import type { CommonClientOptions } from '../common/options';
  * limitations under the License.
  */
 
+import type { CommonClientOptions } from '../common/options';
 import type { Instance } from './instance';
 import type {
   ConfigCredentials,
