@@ -35,7 +35,10 @@ const Base = require('sdk-base') as new (
 ) => NamingBase;
 const assert = require('assert');
 
-import { GrpcConnection, GrpcTransportClient } from '../remote';
+import { GrpcClient } from '../remote/grpc_client';
+import { RpcClient } from '../remote/rpc_client';
+import { RpcTransportClient } from '../remote/rpc_transport_client';
+import { ServerListProvider } from '../remote/server_list';
 import { Instance } from './instance';
 import { NamingProxy } from './proxy';
 import { GrpcNamingProxy } from './grpc_proxy';
@@ -64,8 +67,9 @@ export class NacosNamingClient extends Base {
   private _beatReactor: BeatReactor | null;
   private _hostReactor: HostReactor;
   private _transport: 'grpc' | 'http';
-  private _connection: GrpcConnection | null;
-  private _transportClient: GrpcTransportClient | null;
+  private _connection: RpcClient | null;
+  private _transportClient: RpcTransportClient | null;
+  private _serverList: ServerListProvider | null;
   private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: NacosNamingClientOptions);
@@ -78,6 +82,7 @@ export class NacosNamingClient extends Base {
     this._beatReactor = null;
     this._connection = null;
     this._transportClient = null;
+    this._serverList = null;
     this._commonOptions = normalizeCommonOptions(options, { transport: this._transport });
     for (const warning of this._commonOptions.warnings) {
       this.logger.warn(`[NacosNamingClient] ${warning}`);
@@ -96,26 +101,33 @@ export class NacosNamingClient extends Base {
         logger: this.logger,
       });
     } else {
-      // gRPC mode: use GrpcConnection + GrpcTransportClient + GrpcNamingProxy
-      const rawServerList: string[] =
-        typeof options.serverList === 'string'
-          ? (options.serverList as string)
-              .split(',')
-              .map((s: string) => s.trim())
-              .filter(Boolean)
-          : (options.serverList as string[]) || [];
-
-      this._connection = new GrpcConnection({
-        serverList: rawServerList,
-        namespace: options.namespace || 'public',
-        ssl: options.ssl,
-        logger: options.logger,
-        username: options.username,
-        password: options.password,
-        labels: { source: 'sdk', module: 'naming' },
+      // gRPC mode: ServerListProvider -> RpcClient -> RpcTransportClient
+      this._serverList = new ServerListProvider({
+        common: this._commonOptions,
+        logger: this.logger,
       });
 
-      this._transportClient = new GrpcTransportClient(this._connection);
+      this._connection = new RpcClient({
+        common: this._commonOptions,
+        module: 'naming',
+        logger: this.logger,
+        serverList: this._serverList,
+        createGrpcClient: (server: string) => {
+          const target = this._serverList!.getGrpcTarget(server);
+          if (!target) {
+            throw new Error(`No gRPC target for ${server}`);
+          }
+          return new GrpcClient({
+            common: this._commonOptions,
+            server: `${target.host}:${target.port}`,
+            module: 'naming',
+            logger: this.logger,
+            authHeaders: () => ({}),
+          });
+        },
+      });
+
+      this._transportClient = new RpcTransportClient(this._connection);
 
       const grpcProxy = new GrpcNamingProxy({
         transportClient: this._transportClient,
@@ -140,6 +152,9 @@ export class NacosNamingClient extends Base {
 
   async _init(): Promise<void> {
     if (this._transport === 'grpc' && this._connection) {
+      if (this._serverList?.mode === 'endpoint') {
+        await this._serverList.start();
+      }
       await this._connection.connect();
     }
     await this._hostReactor.ready();

@@ -90,6 +90,10 @@ export class RpcClient extends EventEmitter {
     return this.options.serverList;
   }
 
+  get requestTimeout(): number {
+    return this.options.common.requestTimeout;
+  }
+
   async connect(): Promise<void> {
     if (this._state === 'SHUTDOWN') {
       throw new NacosConnectionError('RPC client is shut down');

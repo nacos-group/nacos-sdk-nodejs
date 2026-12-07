@@ -19,7 +19,7 @@ declare function require(module: string): any;
 const Base = require('sdk-base');
 const assert = require('assert');
 
-import { GrpcTransportClient } from '../remote';
+import { NamingTransportClient } from '../remote/rpc_transport_client';
 import { BeatInfo, ServiceListResult, NamingTransport } from './interface';
 import { SERVICE_INFO_SPLITER, DEFAULT_GROUP } from './const';
 import { getGroupedName } from './utils';
@@ -43,7 +43,7 @@ function groupedViewName(si: any, fallbackServiceName: string, fallbackGroupName
 }
 
 export class GrpcNamingProxy extends Base implements NamingTransport {
-  private _transportClient: GrpcTransportClient;
+  private _transportClient: NamingTransportClient;
   private _namespace: string;
   private _logger: any;
   private _registeredInstances: Map<
@@ -55,7 +55,11 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     { serviceName: string; groupName: string; clusters: string }
   >;
 
-  constructor(options: { transportClient: GrpcTransportClient; namespace?: string; logger: any }) {
+  constructor(options: {
+    transportClient: NamingTransportClient;
+    namespace?: string;
+    logger: any;
+  }) {
     assert(options.logger, '[GrpcNamingProxy] options.logger is required');
     assert(options.transportClient, '[GrpcNamingProxy] options.transportClient is required');
     super({ logger: options.logger });
