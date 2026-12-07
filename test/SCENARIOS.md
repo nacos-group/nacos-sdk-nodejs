@@ -74,24 +74,24 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| CON-01 | Handshake with negotiation | `RUNNING` only after `SetupAckRequest`. | U | beta | Runtime 3.1 | Pending |
-| CON-02 | No `SetupAckRequest` in 5 seconds | The attempt is abandoned. | U | beta | Runtime 3.1 | Pending |
-| CON-03 | Server without negotiation | Abilities are `UNKNOWN`, and setup completes. | U | beta | Runtime 4 | Pending |
-| CON-04 | Client version | `Nacos-Node-Client:v<version>` is sent. | U | beta | Runtime 3.1 | Pending |
-| CON-05 | Custom `contextPath` | Login uses it. | U | beta | Runtime 2 | Pending |
-| CON-06 | Custom `grpcPortOffset` | The gRPC target uses it. | U | beta | Runtime 2 | Pending |
-| CON-07 | `endpoint` refresh | A removed current server triggers reconnect. A failed refresh keeps the list. | U | beta | Runtime 2 | Pending |
-| CON-08 | `endpoint` and `serverAddr` set | `endpoint` wins. | U | beta | Runtime 2 | Pending |
-| CON-09 | Reconnect delay | Rotates servers, doubles to 60 seconds, and resets on success. | U | beta | Runtime 3.2 | Pending |
-| CON-10 | `ConnectResetRequest` | It is acknowledged, and a listed target is tried first. | U | beta | Runtime 3.2 | Pending |
-| CON-11 | Error `301` | Triggers reconnect, selects the next server, and retries the request within the budget. If it still fails, Naming intent remains. | U | beta | Runtime 3.2, 3.5 | Pending |
-| CON-12 | Half-open connection | The health check fails and the client reconnects. | U | beta | Runtime 3.3 | Pending |
+| CON-01 | Handshake with negotiation | `RUNNING` only after `SetupAckRequest`. | U | beta | Runtime 3.1 | Covered |
+| CON-02 | No `SetupAckRequest` in 5 seconds | The attempt is abandoned. | U | beta | Runtime 3.1 | Covered |
+| CON-03 | Server without negotiation | Abilities are `UNKNOWN`, and setup completes. | U | beta | Runtime 4 | Covered |
+| CON-04 | Client version | `Nacos-Node-Client:v<version>` is sent. | U | beta | Runtime 3.1 | Covered |
+| CON-05 | Custom `contextPath` | Login uses it. | U | beta | Runtime 2 | Covered |
+| CON-06 | Custom `grpcPortOffset` | The gRPC target uses it. | U | beta | Runtime 2 | Covered |
+| CON-07 | `endpoint` refresh | A removed current server triggers reconnect. A failed refresh keeps the list. | U | beta | Runtime 2 | Covered |
+| CON-08 | `endpoint` and `serverAddr` set | `endpoint` wins. | U | beta | Runtime 2 | Covered |
+| CON-09 | Reconnect delay | Rotates servers, doubles to 60 seconds, and resets on success. | U | beta | Runtime 3.2 | Partial |
+| CON-10 | `ConnectResetRequest` | It is acknowledged, and a listed target is tried first. | U | beta | Runtime 3.2 | Covered |
+| CON-11 | Error `301` | Triggers reconnect, selects the next server, and retries the request within the budget. If it still fails, Naming intent remains. | U | beta | Runtime 3.2, 3.5 | Partial |
+| CON-12 | Half-open connection | The health check fails and the client reconnects. | U | beta | Runtime 3.3 | Covered |
 | CON-13 | Request during an outage | Waits until `requestTimeout`, then `NacosConnectionError`. | U | beta | Runtime 3.5 | Pending |
-| CON-14 | Connection drops with a request in flight | The runtime makes its bounded attempts; if they are exhausted, the call rejects with `NACOS_CONNECTION_LOST` as a result-unknown failure. | U | beta | Runtime 3.5 | Pending |
+| CON-14 | Connection drops with a request in flight | The runtime makes its bounded attempts; if they are exhausted, the call rejects with `NACOS_CONNECTION_LOST` as a result-unknown failure. | U | beta | Runtime 3.5 | Covered |
 | CON-15 | Naming registration times out | The runtime makes the bounded attempts, the call rejects as result unknown, and the latest Naming intent stays for redo. | U | beta | Runtime 3.5, Naming 2.3 | Pending |
 | CON-16 | Reconnect resets abilities | No value carries over. | U | beta | Runtime 4 | Pending |
 | CON-17 | Server restart | The original clients recover. | R | rc | Runtime 3.2 | Pending |
-| CON-18 | TLS with a private CA and with a client certificate | A real `@grpc/grpc-js` TLS fixture accepts a trusted CA and a valid client certificate; an untrusted CA, a hostname mismatch, and a missing or wrong client certificate map to `NacosConnectionError` and clean up the connection. | U, I | rc | Runtime 6 | Pending |
+| CON-18 | TLS with a private CA and with a client certificate | A real `@grpc/grpc-js` TLS fixture accepts a trusted CA and a valid client certificate; an untrusted CA, a hostname mismatch, and a missing or wrong client certificate map to `NacosConnectionError` and clean up the connection. | U, I | rc | Runtime 6 | Covered |
 | CON-19 | Config write replay policy | A publish/cas whose attempt fails with a connection failure, unknown result, or protocol `ErrorResponse` is retried within the budget; a later successful attempt completes the call. If all attempts fail the call rejects. A CAS retry after an applied write may return `false`; this false negative is asserted on the call's final outcome. | U | beta | Runtime 3.5, Impl 5.1 | Pending |
 | CON-20 | Protocol `ErrorResponse` and typed business failures | A protocol `ErrorResponse` is retried within the budget; a later success completes the call. If all attempts fail, the call rejects with the final server error and preserves its fields. A typed business response is returned to the domain layer and is not retried by the runtime. Attempt count and outcome are asserted. | U | beta | Runtime 3.5 | Pending |
 | CON-21 | Read retry with mixed attempts | A Config query and a Naming query retry on a connection-class failure or a protocol `ErrorResponse` within the budget. A later success completes the call; an exhausted sequence rejects with the documented final error. Assert attempt count and final outcome. | U | beta | Runtime 3.5 | Pending |
@@ -104,11 +104,11 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | AUTH-01 | Read-write identity | The functional suite passes. | I | beta | Runtime 5.1 | Partial |
 | AUTH-02 | v3 login | The v3 path is used. | U | beta | Runtime 5.1 | Pending |
 | AUTH-03 | v3 answers 404 or 501 | Falls back to v1. | U | beta | Runtime 5.1 | Pending |
-| AUTH-04 | Wrong password | `ready()` rejects with `NacosAuthError`, and the client stops. | I | beta | Runtime 5.4 | Pending |
+| AUTH-04 | Wrong password | `ready()` rejects with `NacosAuthError`, and the client stops. | I | beta | Runtime 5.4 | Covered |
 | AUTH-05 | Anonymous, auth on | Calls reject with `NacosAuthError`. | I | beta | Impl 6 | Pending |
 | AUTH-06 | Identity with no permission | Rejects. Not a timeout, empty data, or snapshot. | I | beta | Impl 6 | Pending |
 | AUTH-07 | Read-only identity | Reads pass and writes reject. | I | beta | Impl 6 | Pending |
-| AUTH-08 | Auth off on the server | No token header. No refresh runs. | U | beta | Runtime 5.1 | Pending |
+| AUTH-08 | Auth off on the server | No token header. No refresh runs. | U | beta | Runtime 5.1 | Covered |
 | AUTH-09 | Token refresh timing | Refreshes inside the window, with jitter. | U | beta | Runtime 5.2 | Pending |
 | AUTH-10 | Short token TTL | Reads, writes, registration, and subscription keep working. | R | beta | Runtime 5.2 | Pending |
 | AUTH-11 | Refresh, server unreachable | Keeps the token and retries. | U | beta | Runtime 5.2 | Pending |
@@ -116,7 +116,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | AUTH-13 | 403 response | The attempt that got the 403 fails and refresh is marked, at most once per 60 seconds. If the call ultimately fails it rejects with `NacosAuthError`; a later attempt after a successful refresh may complete the call. | U | beta | Runtime 5.2 | Pending |
 | AUTH-14 | AK/SK over gRPC | Options match `aliyun_auth`, on Config and Naming. | U | beta | Runtime 5.3 | Pending |
 | AUTH-15 | AK/SK on a real MSE instance | Works end to end. | I | ga | Runtime 5.3 | Documented gap |
-| AUTH-16 | Secrets in logs and errors | Passwords, tokens, and keys do not appear. | U | beta | Impl 6 | Pending |
+| AUTH-16 | Secrets in logs and errors | Passwords, tokens, and keys do not appear. | U | beta | Impl 6 | Covered |
 | AUTH-17 | Reconnect and redo | The same identity is kept, with no new client. | R | rc | Runtime 5 | Pending |
 
 AUTH-15 needs an MSE account, which CI does not have. Maintainers have been asked to help at
@@ -127,8 +127,8 @@ rc. Without that, release notes must say that only signature vectors were tested
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | WIRE-01 | Request and response JSON | Matches vectors generated by Java. | W | beta | Test 2.2 | Pending |
-| WIRE-02 | Fields that default to `false` or `true` | `healthy` and `enabled` survive the codec. | W | beta | Test 2.2 | Pending |
-| WIRE-03 | Type registry | Every request and response in use is registered, including `PersistentInstanceRequest`, `BatchInstanceRequest`, and `NotifySubscriberResponse`. | W | beta | Runtime 3.1 | Pending |
+| WIRE-02 | Fields that default to `false` or `true` | `healthy` and `enabled` survive the codec. | W | beta | Test 2.2 | Covered |
+| WIRE-03 | Type registry | Every request and response in use is registered, including `PersistentInstanceRequest`, `BatchInstanceRequest`, and `NotifySubscriberResponse`. | W | beta | Runtime 3.1 | Covered |
 | WIRE-04 | AK/SK signatures | Match fixed vectors. | W | beta | Runtime 5.3 | Pending |
 
 ## Config
@@ -295,12 +295,12 @@ identities and the wider server matrix stay in
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ISO-01 | Two clients, two namespaces, one process | No data crosses. | I | beta | Arch 5 | Pending |
-| ISO-02 | Two clients, two servers, one process | Each reaches its own server. | R | beta | Arch 5 | Pending |
+| ISO-01 | Two clients, two namespaces, one process | No data crosses. | I | beta | Arch 5 | Partial |
+| ISO-02 | Two clients, two servers, one process | Each reaches its own server. | R | beta | Arch 5 | Partial |
 | ISO-03 | Two processes, two servers | Each reaches its own server. | R | beta | Arch 5 | Pending |
-| ISO-04 | Two identities, one process | Tokens are not shared. | I | beta | Arch 5 | Pending |
-| ISO-05 | Closing one client | The other keeps working. | I | beta | Arch 5 | Pending |
-| ISO-06 | Explicit `options.cluster` | Sharing stays, and the name includes address, namespace, and username. | U | beta | Arch 5 | Pending |
+| ISO-04 | Two identities, one process | Tokens are not shared. | I | beta | Arch 5 | Partial |
+| ISO-05 | Closing one client | The other keeps working. | I | beta | Arch 5 | Covered |
+| ISO-06 | Explicit `options.cluster` | Sharing stays, and the name includes address, namespace, and username. | U | beta | Arch 5 | Covered |
 
 ISO-06 depends on the pending decision in the Architecture Spec.
 

@@ -105,15 +105,15 @@ These scenarios have no single public method. They cover behavior that every cal
 | Reconnect and health | CON-09, CON-10, CON-11, CON-12, CON-17 |
 | Request replay policy | CON-14, CON-15, CON-19, CON-20, CON-21 |
 | TLS handshake | CON-18 |
-| Login and token refresh | AUTH-02, AUTH-03, AUTH-08, AUTH-09, AUTH-10, AUTH-11, AUTH-13, AUTH-17 |
+| Login and token refresh | AUTH-02, AUTH-03, AUTH-04, AUTH-08, AUTH-09, AUTH-10, AUTH-11, AUTH-13, AUTH-16, AUTH-17 |
 | Error model | ERR-05, ERR-07 |
-| Wire compatibility | WIRE-02, WIRE-03 |
+| Wire compatibility | WIRE-01, WIRE-02, WIRE-03, WIRE-04 |
 | Config sync and delivery | CFG-14, CFG-17, CFG-18, CFG-19, CFG-21, CFG-22, CFG-24, CFG-26, CFG-27, CFG-28, CFG-34, CFG-48, CFG-62, CFG-63, CFG-64, CFG-65, CFG-66, CFG-67 |
 | Encryption plugin | ENC-01, ENC-02, ENC-03, ENC-04, ENC-05, ENC-06, ENC-07, ENC-08, ENC-09 |
 | Naming cache | NAM-30, NAM-32 |
 | Naming selection | NAM-03, NAM-71 |
 | Naming redo | NAM-50, NAM-51, NAM-52, NAM-53, NAM-54, NAM-56, NAM-59, NAM-60, NAM-61, NAM-63 |
-| Client isolation | ISO-02, ISO-03, ISO-05, ISO-06 |
+| Client isolation | ISO-01, ISO-02, ISO-03, ISO-04, ISO-05, ISO-06 |
 | Packaging | PKG-03, PKG-05, PKG-06, PKG-08 |
 ## Existing Test Files
 
@@ -130,8 +130,16 @@ compatibility is verified against the released `v2.6.3` baseline.
 | File | Gate | Scenarios it helps | Notes |
 | --- | --- | --- | --- |
 | `test/contract/payload_codec.test.ts` | `test:contract` | WIRE-01 | Moved from `nacos-common`. Fixed vectors only; Java vectors still pending. |
+| `test/unit/auth/runtime_auth.test.ts` | `test:unit` | AUTH-04, AUTH-08, AUTH-16, CON-05 | v1 login seam: no request without credentials, token headers, contextPath/TLS, 401/403 rejection, auth-off, lenient network failures, and no secrets in logs or errors. |
+| `test/unit/common/options.test.ts` | `test:unit` | CON-08, BND-02, BND-05, LC-08 | Shared option normalization: endpoint precedence, required address, deprecated aliases, transport defaults, and TLS pass-through. |
+| `test/unit/remote/grpc_client.test.ts` | `test:unit` | CON-01, CON-02, CON-03, CON-04, CON-10 | Controlled channel handshake: negotiation wait, SetupAck timeout, setup fields and client version, ConnectReset/ClientDetection ACKs, and auth error mapping. |
+| `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, AUTH-17 | State machine, reconnect backoff, ConnectReset preference, health check, endpoint-removal reconnect, push-handler reinstall, and login headers per connection. |
+| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | CON-11, CON-14, CON-19, CON-20, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, and typed business responses that are not retried. |
+| `test/unit/remote/rpc_transport_client.test.ts` | `test:unit` | AUTH-17 | Every request carries the login headers of the current connection. |
+| `test/unit/remote/server_list.test.ts` | `test:unit` | CON-06, CON-07 | Fixed-list rotation, grpcPortOffset/contextPath normalization, endpoint refresh, failed-refresh retention, and reconnect after the current server is removed. |
+| `test/unit/remote/payload_codec.test.ts` | `test:unit` | WIRE-02, WIRE-03 | Strict unknown-type rejection, full runtime registry round-trip, and false/true codec defaults. |
 | `test/unit/config/local_cache.test.ts` | `test:unit` | CFG-04 to CFG-08, CFG-11, CFG-13, CFG-15, CFG-16, CFG-23, CFG-30, CFG-32, CFG-50, CFG-53, LC-06, ERR-08 | Base for the pipeline tests. The blank-content case now asserts deletion, matching #154. |
-| `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, HTTP-02 | Public Config wrapper over a controlled worker: construction, readiness including nullable callbacks and inherited event-await/leader members, request arguments/results/errors, parameter checks, subscriptions, and close. Does not establish Config pipeline or auth parity. |
+| `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, PKG-02, HTTP-02, AUTH-04, LC-04, ISO-01, ISO-02, ISO-04, ISO-05, ISO-06 | Public Config wrapper: direct `DataClient` by default, cluster only on explicit `options.cluster` with an address/namespace/username-scoped name, request delegation, parameter checks, subscriptions, ready failure semantics, and construction-level client isolation. Does not establish cross-process data separation. |
 | `test/unit/config/client_worker_http_errors.test.ts` | `test:unit` | HTTP-02 | Restores legacy HTTP remove/query errors, empty server list, polling error events, sync timeout diagnostics, and synchronous/asynchronous custom decoding without an external ACM endpoint. |
 | `test/unit/config/publish_config_cas.test.ts` | `test:unit` | ERR-03 | Server-free; now runs on every PR. |
 | `test/unit/config/snapshot.test.ts` | `test:unit` | CFG-05 | Now runs on every PR. The empty-save case follows #154: saving empty content removes the snapshot. |
@@ -146,9 +154,12 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/unit/naming/select_one_healthy_instance.test.ts` | `test:unit` | NAM-03 | Now runs on every PR and closes every client it creates. |
 | `test/unit/naming/service_info.test.ts` | `test:unit` | - | Model behavior. |
 | `test/unit/naming/util.test.ts` | `test:unit` | - | Helpers. |
-| `test/integration/grpc/grpc_config_proxy.test.ts` | `test:integration:grpc` | LC-02, CFG-01, CFG-02, CFG-11, AUTH-01 | Internal-transport regression against a real 3.x server. Remove once the public config client covers the same paths. |
-| `test/integration/grpc/grpc_proxy.test.ts` | `test:integration:grpc` | LC-02 | Internal-transport regression against a real 3.x server. Remove once the public naming client covers the same paths. |
+| `test/integration/grpc/grpc_config_proxy.test.ts` | `test:integration:grpc` | LC-02, CFG-01, CFG-02, CFG-11, AUTH-01 | Internal-transport regression against a real 3.x server, now on the `RpcClient` runtime. The public handshake/publish/read paths are covered by `config_handshake.test.ts`; subscribe/push remains here. |
+| `test/integration/grpc/grpc_proxy.test.ts` | `test:integration:grpc` | LC-02 | Internal-transport regression against a real 3.x server, now on the `RpcClient` runtime. Proxy-level register/query/push remains here. |
 | `test/integration/grpc/naming_client_grpc.test.ts` | `test:integration:grpc` | NAM-01, NAM-02, NAM-03 | Public naming client against a real 3.x server. Reads `NACOS_HOST`/`NACOS_PORT` and credentials from the environment. |
+| `test/integration/grpc/config_handshake.test.ts` | `test:integration:grpc` | LC-02, CFG-01, AUTH-04 | Public config client: v1 login, publish/read, and wrong-password ready rejection against a real 3.x server. |
+| `test/integration/grpc/isolation.test.ts` | `test:integration:grpc` | ISO-05 | Closing an unreachable neighbour client leaves a live public config client working. |
+| `test/integration/grpc/tls.test.ts` | `test:integration:grpc` | CON-18 | In-process `@grpc/grpc-js` TLS server: trusted and untrusted CA, hostname mismatch, valid/missing/wrong client certificates, error mapping, and cleanup. |
 | `test/integration/http/client_worker.test.ts` | `test:integration:http` | HTTP-02 | Runs against Nacos 2.5.5, which still serves the v1 HTTP API. |
 | `test/integration/http/config_client.test.ts` | `test:integration:http` | HTTP-01, HTTP-02 | 2.6.x config behavior over HTTP, including removal reaching the listener as `null`. |
 | `test/integration/http/naming_client.test.ts` | `test:integration:http` | HTTP-01 | Public HTTP naming: cold subscription verifies later nonempty 2-to-1 callback payloads and instance identities independently of query results. Last-instance removal is verified through the server because the legacy cache retains its last non-empty view. |
@@ -160,7 +171,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/package/verify.js` | `test:package` | PKG-01 to PKG-07 | Clean installation of four actual tarballs; CJS and ESM through all six entries; explicit runtime public export lists and strict consumer types with `skipLibCheck=false` under node/node16 resolution, including negative arguments/options/listeners/internal imports through new and bridge entries; bridge/model identity, actual public Config delegation and bounded natural exit over controlled workers; blocked internal paths and missing codec. `PKG_OLD_NODE=1` verifies client-specific rejection on Node 16.20.2 with compatible npm 8.19.4. Does not complete real gRPC LC-07. |
 
 The migration accounts for 23 formal package test files at its base: 17 moves,
-four rewritten replacements and two removals with reasons. All 28 current formal
+four rewritten replacements and two removals with reasons. All 40 current formal
 suite files are collected by CI. The three formerly skipped HTTP Config cases
 now assert unchanged legacy stub results: batch retrieval/query return `null`,
 aggregate publish returns `true`, and aggregate remove returns `null`. Their old

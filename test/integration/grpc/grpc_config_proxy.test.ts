@@ -1,30 +1,49 @@
 import * as assert from 'assert';
-import { GrpcConnection, GrpcTransportClient } from '../../../packages/client/src/remote';
+import { GrpcClient } from '../../../packages/client/src/remote/grpc_client';
+import { RpcClient } from '../../../packages/client/src/remote/rpc_client';
+import { RpcTransportClient } from '../../../packages/client/src/remote/rpc_transport_client';
+import { ServerListProvider } from '../../../packages/client/src/remote/server_list';
+import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 
 const { sleep } = require('mz-modules');
 const logger = console;
 
 describe('test/grpc_config_proxy.test.ts', () => {
-  let connection: GrpcConnection;
-  let transportClient: GrpcTransportClient;
+  let connection: RpcClient;
+  let transportClient: RpcTransportClient;
   let proxy: GrpcConfigProxy;
   const dataId = 'nodejs.grpc.config.test';
   const group = 'DEFAULT_GROUP';
 
   before(async function () {
     this.timeout(10000);
-    connection = new GrpcConnection({
-      serverList: ['127.0.0.1:8848'],
+    const common = normalizeCommonOptions({
+      serverAddr: '127.0.0.1:8848',
       namespace: 'public',
       username: 'nacos',
       password: 'nacos',
+    });
+    const serverList = new ServerListProvider({ common, logger });
+    connection = new RpcClient({
+      common,
+      module: 'config',
       logger,
-      labels: { source: 'sdk', module: 'config' },
+      serverList,
+      createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        const target = serverList.getGrpcTarget(server)!;
+        return new GrpcClient({
+          common,
+          server: `${target.host}:${target.port}`,
+          module: 'config',
+          logger,
+          authHeaders: () => authHeaders,
+        });
+      },
     });
     await connection.connect();
     await sleep(500);
-    transportClient = new GrpcTransportClient(connection);
+    transportClient = new RpcTransportClient(connection);
     proxy = new GrpcConfigProxy({
       transportClient,
       namespace: 'public',
