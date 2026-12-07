@@ -3,7 +3,12 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
-import { NacosConnectionError, NacosServerError, NacosTimeoutError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosServerError,
+  NacosTimeoutError,
+} from '../common/errors';
 import { NacosLogger, NormalizedCommonOptions } from '../common/options';
 import { Payload, PayloadCodec } from './payload_codec';
 
@@ -159,10 +164,17 @@ export class GrpcClient extends EventEmitter {
     const decoded = this.codec.decode(serverCheckResponse);
     if (decoded.type === 'ErrorResponse') {
       const body = decoded.body;
-      throw new NacosServerError(
-        `ServerCheck failed: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`,
-        { resultCode: body.resultCode, errorCode: body.errorCode },
-      );
+      const message = `ServerCheck failed: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`;
+      const options = { resultCode: body.resultCode, errorCode: body.errorCode };
+      if (
+        body.resultCode === 401 ||
+        body.resultCode === 403 ||
+        body.errorCode === 401 ||
+        body.errorCode === 403
+      ) {
+        throw new NacosAuthError(message, options);
+      }
+      throw new NacosServerError(message, options);
     }
     const body = decoded.body;
 

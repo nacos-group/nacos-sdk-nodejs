@@ -21,7 +21,7 @@ import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { DataClient } from '../../../packages/client/src/config/client';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { KeyedAsyncQueue } from '../../../packages/client/src/config/keyed_queue';
-import { GrpcConnection } from '../../../packages/client/src/remote';
+import { RpcClient } from '../../../packages/client/src/remote/rpc_client';
 import { createDefaultConfiguration } from '../../support/config';
 import * as path from 'path';
 import * as mm from 'mm';
@@ -343,7 +343,7 @@ describe('test/local_cache.test.ts', () => {
     const grpcClients: DataClient[] = [];
 
     function createGrpcClient(): DataClient {
-      mm(GrpcConnection.prototype, 'connect', async () => {});
+      mm(RpcClient.prototype, 'connect', async () => {});
       const client = new DataClient({
         appName: 'test',
         serverAddr: '127.0.0.1:8848',

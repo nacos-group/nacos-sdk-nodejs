@@ -45,7 +45,7 @@ export type {
 interface ConfigClientRuntime extends EventEmitter {
   options: ClientOptions;
   readonly isReady: boolean;
-  readonly isClusterClientLeader: boolean | undefined;
+  readonly isClusterClientLeader?: boolean;
   ready(): Promise<void>;
   ready(callback: (err: Error | null) => void): void;
   ready(result: boolean | Error): void;
@@ -53,31 +53,72 @@ interface ConfigClientRuntime extends EventEmitter {
   await(emitter: EventEmitter, event: string): Promise<unknown>;
   awaitFirst(events: string[]): Promise<{ event: string; args: unknown[] }>;
   awaitFirst(emitter: EventEmitter, events: string[]): Promise<{ event: string; args: unknown[] }>;
+  close(): void | Promise<void>;
 }
 
-const APIClientBase: new (options: ClientOptions) => ConfigClientRuntime =
-  require('cluster-client').APIClientBase;
+type DataClientConstructor = new (options: ClientOptions) => BaseClient;
+type ClusterFactory = (
+  clientClass: DataClientConstructor,
+  options: { name: string },
+) => { create(options: ClientOptions): ConfigClientRuntime };
 
-export class NacosConfigClient extends APIClientBase implements BaseClient {
+const Base = require('sdk-base') as new (options?: ClientOptions) => ConfigClientRuntime;
+
+export class NacosConfigClient extends Base implements BaseClient {
   declare protected _client: BaseClient;
 
   /**
-   * cluster-client wrapper client
-   * set after constructor
+   * Each client owns its runtime. The cluster wrapper is used only when the caller
+   * passes `options.cluster` explicitly (SDK Impl Spec §3, Architecture Spec §5).
    */
   constructor(options: ClientOptions = {}) {
     super(options);
+    const DataClientClass = this.DataClient;
+    const cluster = options.cluster as ClusterFactory | undefined;
+    const runtime: ConfigClientRuntime = cluster
+      ? cluster(DataClientClass, this.clusterOptions).create(options)
+      : (new DataClientClass(options) as unknown as ConfigClientRuntime);
+    this._client = runtime as unknown as BaseClient;
+    this.delegateRuntimeEvents(runtime);
+    runtime.ready((err) => this.ready(err ? err : true));
   }
 
-  protected get DataClient(): new (options: ClientOptions) => BaseClient {
+  protected get DataClient(): DataClientConstructor {
     return DataClient;
   }
 
   protected get clusterOptions(): { name: string } {
-    const host = this.options.endpoint;
+    const rawAddress = this.options.serverAddr ?? this.options.serverList;
+    const address =
+      this.options.endpoint ||
+      (Array.isArray(rawAddress) ? rawAddress.join(',') : rawAddress) ||
+      '';
+    const namespace = this.options.namespace || 'public';
+    const username = this.options.username || '';
     return {
-      name: `DiamondClient@${host}`,
+      name: `DiamondClient@${address}@${namespace}@${username}`,
     };
+  }
+
+  /**
+   * Forwards runtime events (notably `error`) to the public client, matching the
+   * event behavior the cluster wrapper used to provide.
+   */
+  private delegateRuntimeEvents(runtime: ConfigClientRuntime): void {
+    if (runtime.listeners('error').length <= 1) {
+      runtime.on('error', () => {
+        /* the forwarded error is delivered through the public client */
+      });
+    }
+    const forward = runtime.emit.bind(runtime);
+    (runtime as any).emit = (...args: unknown[]): boolean => {
+      (forward as any)(...args);
+      return (this.emit as any)(...args);
+    };
+  }
+
+  get isClusterClientLeader(): boolean | undefined {
+    return (this._client as any).isClusterClientLeader;
   }
 
   /**
@@ -287,7 +328,7 @@ export class NacosConfigClient extends APIClientBase implements BaseClient {
     return this._client.close();
   }
 
-  protected static get DataClient(): new (options: ClientOptions) => BaseClient {
+  protected static get DataClient(): DataClientConstructor {
     return DataClient;
   }
 }

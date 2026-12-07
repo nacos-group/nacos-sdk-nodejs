@@ -16,6 +16,7 @@ class FakeTransport extends EventEmitter implements RpcTransport {
   connectError: Error | null = null;
   requestError: Error | null = null;
   requests: Payload[] = [];
+  pushHandlers = new Map<string, (request: any) => any>();
   closed = false;
   private codec = new PayloadCodec();
 
@@ -30,6 +31,14 @@ class FakeTransport extends EventEmitter implements RpcTransport {
   }
 
   streamWrite(): void {}
+
+  onServerPush(type: string, handler: (request: any) => any): void {
+    this.pushHandlers.set(type, handler);
+  }
+
+  removeServerPushHandler(type: string): void {
+    this.pushHandlers.delete(type);
+  }
 
   close(): void {
     this.closed = true;
@@ -163,6 +172,51 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
 
     await disconnected;
     assert.strictEqual(rpc.state, 'UNHEALTHY');
+    rpc.close();
+  });
+
+  it('reconnects when a server list refresh removes the current server', async () => {
+    const { rpc, provider, created } = createRpc({
+      servers: ['a:8848', 'b:8848'],
+      reconnectBaseDelay: 10,
+    });
+    await rpc.connect();
+    const nextConnected = waitForEvent(rpc, 'connected');
+
+    provider.emit('reconnect', 'a:8848');
+    await nextConnected;
+
+    assert.strictEqual(rpc.state, 'RUNNING');
+    assert.deepStrictEqual(
+      created.map((item) => item.server),
+      ['a:8848', 'b:8848'],
+    );
+    rpc.close();
+  });
+
+  it('installs server push handlers on the current and reconnected transports', async () => {
+    const { rpc, created } = createRpc({ reconnectBaseDelay: 10 });
+    const handler = (): { resultCode: number } => ({ resultCode: 200 });
+    rpc.onServerPush('ConfigChangeNotifyRequest', handler);
+
+    await rpc.connect();
+    assert.strictEqual(
+      created[0].transport.pushHandlers.get('ConfigChangeNotifyRequest'),
+      handler,
+      'a handler registered before connect must reach the first transport',
+    );
+
+    const nextConnected = waitForEvent(rpc, 'connected');
+    created[0].transport.emit('disconnected', new Error('lost'));
+    await nextConnected;
+    assert.strictEqual(
+      created[1].transport.pushHandlers.get('ConfigChangeNotifyRequest'),
+      handler,
+      'a reconnect must reinstall the handler on the new transport',
+    );
+
+    rpc.removeServerPushHandler('ConfigChangeNotifyRequest');
+    assert.strictEqual(created[1].transport.pushHandlers.has('ConfigChangeNotifyRequest'), false);
     rpc.close();
   });
 

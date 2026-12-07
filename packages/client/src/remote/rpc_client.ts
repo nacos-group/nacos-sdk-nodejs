@@ -65,6 +65,13 @@ export class RpcClient extends EventEmitter {
   private backoff: number;
   private lastActivity = 0;
   private preferredServer: string | undefined;
+  private readonly serverPushHandlers = new Map<string, (request: any) => any>();
+  private readonly onServerListReconnect = (): void => {
+    if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
+    this.handleTransportDisconnect(
+      new NacosConnectionError('current server was removed from the server list'),
+    );
+  };
 
   constructor(options: RpcClientOptions) {
     super();
@@ -76,6 +83,7 @@ export class RpcClient extends EventEmitter {
     this.healthCheckTimeout = options.healthCheckTimeout ?? DEFAULT_HEALTH_CHECK_TIMEOUT;
     this.healthCheckRetries = options.healthCheckRetries ?? DEFAULT_HEALTH_CHECK_RETRIES;
     this.backoff = this.baseDelay;
+    this.options.serverList.on('reconnect', this.onServerListReconnect);
   }
 
   get state(): RpcClientState {
@@ -200,10 +208,12 @@ export class RpcClient extends EventEmitter {
   }
 
   onServerPush(type: string, handler: (request: any) => any): void {
+    this.serverPushHandlers.set(type, handler);
     this.transport?.onServerPush?.(type, handler);
   }
 
   removeServerPushHandler(type: string): void {
+    this.serverPushHandlers.delete(type);
     this.transport?.removeServerPushHandler?.(type);
   }
 
@@ -285,6 +295,7 @@ export class RpcClient extends EventEmitter {
     this._state = 'SHUTDOWN';
     this.stopTimers();
     this.closeTransport();
+    this.options.serverList.removeListener('reconnect', this.onServerListReconnect);
     this.options.serverList.close();
     this.emit('closed');
   }
@@ -303,6 +314,9 @@ export class RpcClient extends EventEmitter {
     });
     transport.on('payload', (decoded: unknown) => this.emit('payload', decoded));
     transport.on('error', (error: unknown) => this.emitError(error));
+    for (const [type, handler] of this.serverPushHandlers) {
+      transport.onServerPush?.(type, handler);
+    }
 
     try {
       await transport.connect();

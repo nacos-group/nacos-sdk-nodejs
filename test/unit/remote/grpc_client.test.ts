@@ -9,7 +9,11 @@ import {
 } from '../../../packages/client/src/remote/grpc_client';
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
-import { NacosConnectionError, NacosServerError } from '../../../packages/client/src/common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosServerError,
+} from '../../../packages/client/src/common/errors';
 
 const logger = {
   debug() {},
@@ -171,6 +175,7 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
     await assert.rejects(
       () => client.connect(),
       (error: unknown) =>
+        error instanceof NacosAuthError &&
         error instanceof NacosServerError &&
         error.resultCode === 403 &&
         error.errorCode === 403 &&

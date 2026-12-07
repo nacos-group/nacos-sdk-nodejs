@@ -17,7 +17,7 @@
 
 const Base = require('sdk-base');
 
-import { GrpcTransportClient } from '../remote';
+import { NamingTransportClient } from '../remote/rpc_transport_client';
 
 interface ListenContext {
   dataId: string;
@@ -31,13 +31,17 @@ interface ListenContext {
  * Emits 'configChanged' event when the server pushes a config change notification.
  */
 export class GrpcConfigProxy extends Base {
-  private _transportClient: GrpcTransportClient;
+  private _transportClient: NamingTransportClient;
   private _namespace: string;
   private _logger: any;
   /** key: `${dataId}@@${group}@@${tenant}` → ListenContext */
   private _listenContexts: Map<string, ListenContext>;
 
-  constructor(options: { transportClient: GrpcTransportClient; namespace?: string; logger: any }) {
+  constructor(options: {
+    transportClient: NamingTransportClient;
+    namespace?: string;
+    logger: any;
+  }) {
     super({ logger: options.logger });
     this._transportClient = options.transportClient;
     this._namespace = options.namespace || 'public';

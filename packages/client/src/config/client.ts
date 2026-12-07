@@ -39,7 +39,11 @@ import { Configuration } from './configuration';
 import { GrpcConfigProxy } from './grpc_config_proxy';
 import { readConfigWithFailover, withSnapshotLock, ConfigReadResult } from './disaster_recovery';
 import { KeyedAsyncQueue } from './keyed_queue';
-import { GrpcConnection, GrpcTransportClient } from '../remote';
+import { GrpcClient } from '../remote/grpc_client';
+import { RpcClient } from '../remote/rpc_client';
+import { RpcTransportClient } from '../remote/rpc_transport_client';
+import { ServerListProvider } from '../remote/server_list';
+import { NacosAuthError } from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as assert from 'assert';
 import * as path from 'path';
@@ -71,8 +75,9 @@ export class DataClient extends Base implements BaseClient {
   protected serverMgr: IServerListManager | null;
   protected httpAgent: ConfigHttpAgent | null;
   private _transport: 'grpc' | 'http';
-  private _grpcConnection: GrpcConnection | null;
-  private _grpcTransportClient: GrpcTransportClient | null;
+  private _serverList: ServerListProvider | null;
+  private _grpcConnection: RpcClient | null;
+  private _grpcTransportClient: RpcTransportClient | null;
   private _grpcConfigProxy: GrpcConfigProxy | null;
   private _grpcSubscribers: Map<string, ConfigListener[]> | null;
   private _grpcFailoverState: Map<string, GrpcFailoverState> | null;
@@ -96,6 +101,7 @@ export class DataClient extends Base implements BaseClient {
         configuredLogger.warn(`[NacosConfigClient] ${warning}`);
       }
     }
+    this._serverList = null;
     this._grpcConnection = null;
     this._grpcTransportClient = null;
     this._grpcConfigProxy = null;
@@ -118,31 +124,34 @@ export class DataClient extends Base implements BaseClient {
         snapshot: this.snapshot,
       });
 
-      // Normalise serverAddr to a string array
-      const rawAddr = options.serverAddr;
-      let serverList: string[];
-      if (Array.isArray(rawAddr)) {
-        serverList = rawAddr;
-      } else if (rawAddr) {
-        serverList = [rawAddr];
-      } else {
-        serverList = [`${options.endpoint || 'localhost'}:8848`];
-      }
-
       const logger = (this.options as any).logger || console;
-      this._grpcConnection = new GrpcConnection({
-        serverList,
-        namespace: options.namespace || 'public',
-        ssl: options.ssl,
+      // gRPC mode: ServerListProvider -> RpcClient -> RpcTransportClient
+      this._serverList = new ServerListProvider({
+        common: this._commonOptions,
         logger,
-        accessKey: options.accessKey,
-        secretKey: options.secretKey,
-        username: options.username,
-        password: options.password,
-        labels: { source: 'sdk', module: 'config' },
       });
 
-      this._grpcTransportClient = new GrpcTransportClient(this._grpcConnection);
+      this._grpcConnection = new RpcClient({
+        common: this._commonOptions,
+        module: 'config',
+        logger,
+        serverList: this._serverList,
+        createGrpcClient: (server: string) => {
+          const target = this._serverList!.getGrpcTarget(server);
+          if (!target) {
+            throw new Error(`No gRPC target for ${server}`);
+          }
+          return new GrpcClient({
+            common: this._commonOptions,
+            server: `${target.host}:${target.port}`,
+            module: 'config',
+            logger,
+            authHeaders: () => ({}),
+          });
+        },
+      });
+
+      this._grpcTransportClient = new RpcTransportClient(this._grpcConnection);
 
       this._grpcOpQueue = new KeyedAsyncQueue();
 
@@ -179,15 +188,31 @@ export class DataClient extends Base implements BaseClient {
     this.clients = new Map();
 
     if (this._transport === 'grpc') {
-      this._grpcConnection!.connect()
-        .then(() => {
-          this.ready(true);
-        })
-        .catch((err) => {
-          this.throwError(err);
-          this.ready(true);
-        });
+      void this._initializeGrpc();
     } else {
+      this.ready(true);
+    }
+  }
+
+  /**
+   * Starts the gRPC runtime in the background.
+   * Rejected credentials reject ready() and stop the runtime; an unreachable server
+   * emits `error`, resolves ready() and keeps reconnecting (SDK Impl Spec §3.1).
+   */
+  private async _initializeGrpc(): Promise<void> {
+    try {
+      if (this._serverList?.mode === 'endpoint') {
+        await this._serverList.start();
+      }
+      await this._grpcConnection!.connect();
+      this.ready(true);
+    } catch (error) {
+      if (error instanceof NacosAuthError) {
+        this._grpcConnection!.close();
+        this.ready(error);
+        return;
+      }
+      this.throwError(error);
       this.ready(true);
     }
   }
