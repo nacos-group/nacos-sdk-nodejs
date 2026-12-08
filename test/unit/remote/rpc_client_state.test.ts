@@ -5,7 +5,7 @@ import { ServerListProvider } from '../../../packages/client/src/remote/server_l
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import { RuntimeAuth } from '../../../packages/client/src/auth/runtime_auth';
-import { NacosAuthError } from '../../../packages/client/src/common/errors';
+import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
 
 const logger = {
   debug() {},
@@ -17,18 +17,36 @@ const logger = {
 class FakeTransport extends EventEmitter implements RpcTransport {
   connectError: Error | null = null;
   requestError: Error | null = null;
+  connectGate: Promise<void> | null = null;
+  abilityTable: Record<string, boolean> = {};
+  supportAbilityNegotiation = false;
+  healthOutcome: 'ok' | 'throw' | { errorCode: number; resultCode: number } = 'ok';
   requests: Payload[] = [];
   pushHandlers = new Map<string, (request: any) => any>();
   closed = false;
   private codec = new PayloadCodec();
 
-  async connect(): Promise<void> {
+  async connect(): Promise<unknown> {
+    if (this.connectGate) await this.connectGate;
     if (this.connectError) throw this.connectError;
+    return {
+      connectionId: 'fake',
+      supportAbilityNegotiation: this.supportAbilityNegotiation,
+      abilityTable: this.abilityTable,
+    };
   }
 
   async request(payload: Payload): Promise<Payload> {
     if (this.requestError) throw this.requestError;
     this.requests.push(payload);
+    const decoded = this.codec.decode(payload);
+    if (decoded.type === 'HealthCheckRequest') {
+      if (this.healthOutcome === 'throw') throw new Error('health check failed');
+      if (this.healthOutcome === 'ok') {
+        return this.codec.encode({ resultCode: 200, errorCode: 0 }, 'HealthCheckResponse');
+      }
+      return this.codec.encode({ requestId: 'health', ...this.healthOutcome }, 'ErrorResponse');
+    }
     return this.codec.encode({ resultCode: 200 }, 'HealthCheckResponse');
   }
 
@@ -57,6 +75,11 @@ function createRpc(
     healthCheckRetries?: number;
     connectFailures?: number;
     auth?: RuntimeAuth;
+    connectGates?: Record<string, Promise<void>>;
+    transportAbilities?: Record<
+      string,
+      { abilityTable?: Record<string, boolean>; supportAbilityNegotiation?: boolean }
+    >;
   } = {},
 ) {
   const servers = options.servers || ['a:8848'];
@@ -75,6 +98,12 @@ function createRpc(
     createGrpcClient: (server: string, headers: Record<string, string>) => {
       authHeaders.push(headers);
       const transport = new FakeTransport();
+      transport.connectGate = options.connectGates?.[server] || null;
+      const abilities = options.transportAbilities?.[server];
+      if (abilities) {
+        transport.abilityTable = abilities.abilityTable || {};
+        transport.supportAbilityNegotiation = abilities.supportAbilityNegotiation ?? false;
+      }
       if (failures > 0) {
         failures -= 1;
         transport.connectError = new Error('connect failed');
@@ -277,5 +306,129 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
 
     assert.strictEqual(rpc.state, 'SHUTDOWN');
     assert.strictEqual(created.length, 1);
+  });
+
+  it('LC-06: close during login settles the attempt and stays shut down', async () => {
+    let releaseLogin!: (headers: Record<string, string>) => void;
+    const login = new Promise<Record<string, string>>((resolve) => {
+      releaseLogin = resolve;
+    });
+    const auth: RuntimeAuth = { login: () => login };
+    const { rpc, created } = createRpc({ auth });
+    const events: string[] = [];
+    rpc.on('connected', () => events.push('connected'));
+
+    const pending = rpc.connect();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    rpc.close();
+    releaseLogin({ accessToken: 'late' });
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert.strictEqual(rpc.state, 'SHUTDOWN');
+    assert.strictEqual(created.length, 0);
+    assert.deepStrictEqual(events, []);
+  });
+
+  it('LC-06: close during the handshake closes the transport and never emits connected', async () => {
+    let releaseConnect!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseConnect = resolve;
+    });
+    const { rpc, created } = createRpc({ connectGates: { 'a:8848': gate } });
+    const events: string[] = [];
+    rpc.on('connected', () => events.push('connected'));
+
+    const pending = rpc.connect();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.strictEqual(created.length, 1);
+    rpc.close();
+    releaseConnect();
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert.strictEqual(rpc.state, 'SHUTDOWN');
+    assert.strictEqual(created[0].transport.closed, true);
+    assert.deepStrictEqual(events, []);
+  });
+
+  it('LC-06: close during a background reconnect stays shut down', async () => {
+    let releaseConnect!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseConnect = resolve;
+    });
+    const { rpc, created } = createRpc({
+      servers: ['a:8848', 'b:8848'],
+      reconnectBaseDelay: 10,
+      connectGates: { 'b:8848': gate },
+    });
+    await rpc.connect();
+    created[0].transport.emit('disconnected');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.strictEqual(created.length, 2);
+
+    const events: string[] = [];
+    rpc.on('connected', () => events.push('connected'));
+    rpc.close();
+    releaseConnect();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.strictEqual(rpc.state, 'SHUTDOWN');
+    assert.strictEqual(created[1].transport.closed, true);
+    assert.deepStrictEqual(events, []);
+  });
+
+  it('CON-16: keeps negotiated abilities per connection and resets on reconnect', async () => {
+    const { rpc, created } = createRpc({
+      servers: ['a:8848', 'b:8848'],
+      reconnectBaseDelay: 10,
+      transportAbilities: {
+        'a:8848': { abilityTable: { FEATURE: true, OFF: false }, supportAbilityNegotiation: true },
+        'b:8848': { abilityTable: { FEATURE: false }, supportAbilityNegotiation: true },
+      },
+    });
+    await rpc.connect();
+
+    assert.strictEqual(rpc.supports('FEATURE'), true);
+    assert.strictEqual(rpc.supports('OFF'), false);
+    assert.strictEqual(rpc.supports('MISSING'), false);
+    assert.deepStrictEqual(rpc.abilities, { FEATURE: true, OFF: false });
+
+    const nextConnected = waitForEvent(rpc, 'connected');
+    created[0].transport.emit('disconnected');
+    assert.deepStrictEqual(rpc.abilities, {});
+    assert.strictEqual(rpc.supports('FEATURE'), false);
+
+    await nextConnected;
+    assert.deepStrictEqual(rpc.abilities, { FEATURE: false });
+    rpc.close();
+  });
+
+  it('CON-12: a 301 health response triggers recovery', async () => {
+    const { rpc, created } = createRpc({
+      healthCheckIdle: 10,
+      healthCheckTimeout: 5,
+      healthCheckRetries: 2,
+      reconnectBaseDelay: 1000,
+    });
+    await rpc.connect();
+    created[0].transport.healthOutcome = { errorCode: 301, resultCode: 500 };
+
+    await waitForEvent(rpc, 'disconnected');
+    assert.notStrictEqual(rpc.state, 'RUNNING');
+    rpc.close();
+  });
+
+  it('CON-12: a non-success health response triggers recovery after the retries', async () => {
+    const { rpc, created } = createRpc({
+      healthCheckIdle: 10,
+      healthCheckTimeout: 5,
+      healthCheckRetries: 2,
+      reconnectBaseDelay: 1000,
+    });
+    await rpc.connect();
+    created[0].transport.healthOutcome = { errorCode: 500, resultCode: 500 };
+
+    await waitForEvent(rpc, 'disconnected');
+    assert.notStrictEqual(rpc.state, 'RUNNING');
+    rpc.close();
   });
 });

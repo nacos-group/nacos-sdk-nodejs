@@ -69,6 +69,10 @@ export class RpcClient extends EventEmitter {
   private lastActivity = 0;
   private preferredServer: string | undefined;
   private currentAuthHeaders: Record<string, string> = {};
+  /** Invalidates in-flight connection work after close or a connection change. */
+  private generation = 0;
+  private recoveryPromise: Promise<void> | null = null;
+  private connectionAbilities: Record<string, boolean> = {};
   private readonly serverPushHandlers = new Map<string, (request: any) => any>();
   private readonly onServerListReconnect = (): void => {
     if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
@@ -115,19 +119,36 @@ export class RpcClient extends EventEmitter {
     return this.currentAuthHeaders;
   }
 
+  /** Abilities the current connection negotiated. Reset on every connection change. */
+  get abilities(): Record<string, boolean> {
+    return { ...this.connectionAbilities };
+  }
+
+  /** UNKNOWN is never treated as support. */
+  supports(ability: string): boolean {
+    return this.connectionAbilities[ability] === true;
+  }
+
   async connect(): Promise<void> {
     if (this._state === 'SHUTDOWN') {
       throw new NacosConnectionError('RPC client is shut down');
     }
     this._state = 'STARTING';
+    const generation = this.nextGeneration();
     const server = this.options.serverList.getCurrent() || this.options.serverList.next();
     try {
-      await this.attempt(server);
-      this.enterRunning();
+      await this.attempt(server, generation);
+      if (!this.isCurrentGeneration(generation)) {
+        throw new NacosConnectionError('RPC client is shut down');
+      }
+      this.enterRunning(generation);
     } catch (error) {
       if (error instanceof NacosAuthError) {
         // Rejected credentials will not recover by retrying and can lock the account.
         this.close();
+        throw error;
+      }
+      if (!this.isCurrentGeneration(generation)) {
         throw error;
       }
       this._state = 'UNHEALTHY';
@@ -180,7 +201,9 @@ export class RpcClient extends EventEmitter {
         lastServerBody = decoded.body;
         lastError = this.toServerError(decoded.body);
         if (decoded.body.errorCode === 301) {
-          await this.recoverFromUnregister();
+          // Recover in the background; the foreground loop only waits within
+          // its remaining budget. Concurrent 301s share one recovery.
+          void this.startRecovery(lastError);
         }
       } catch (error) {
         if (!(error instanceof NacosConnectionError)) {
@@ -264,28 +287,56 @@ export class RpcClient extends EventEmitter {
     });
   }
 
-  private async recoverFromUnregister(): Promise<void> {
-    if (this._state === 'SHUTDOWN') return;
+  private nextGeneration(): number {
+    this.generation += 1;
+    return this.generation;
+  }
+
+  private isCurrentGeneration(generation: number): boolean {
+    return this._state !== 'SHUTDOWN' && this.generation === generation;
+  }
+
+  /**
+   * Starts one guarded background recovery (for 301 or a failed health check).
+   * Concurrent callers share the same in-flight recovery.
+   */
+  private startRecovery(reason: unknown): Promise<void> {
+    if (this._state === 'SHUTDOWN') return Promise.resolve();
+    if (this.recoveryPromise) return this.recoveryPromise;
+
+    const generation = this.nextGeneration();
     this._state = 'UNHEALTHY';
     this._epoch += 1;
+    this.connectionAbilities = {};
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.stopHealthCheck();
     this.closeTransport();
-    this.emit('disconnected', new NacosServerError('UN_REGISTER 301'));
+    this.emit('disconnected', reason);
     const server = this.options.serverList.next();
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(
-        resolve,
-        Math.min(100, Math.max(1, this.options.common.requestTimeout / 3)),
-      );
-      timer.unref?.();
+    const delay = Math.min(100, Math.max(1, this.options.common.requestTimeout / 3));
+
+    const recovery = (async () => {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        timer.unref?.();
+      });
+      if (!this.isCurrentGeneration(generation)) return;
+      try {
+        await this.attempt(server, generation);
+        this.enterRunning(generation);
+      } catch (error) {
+        this.handleAttemptFailure(error);
+      }
+    })().finally(() => {
+      if (this.recoveryPromise === recovery) {
+        this.recoveryPromise = null;
+      }
     });
-    if (this.state === 'SHUTDOWN') return;
-    try {
-      await this.attempt(server);
-      this.enterRunning();
-    } catch (error) {
-      this.handleAttemptFailure(error);
-    }
+    this.recoveryPromise = recovery;
+    return recovery;
   }
 
   private handleAttemptFailure(error: unknown): void {
@@ -294,6 +345,7 @@ export class RpcClient extends EventEmitter {
       this.close();
       return;
     }
+    if (this._state === 'SHUTDOWN') return;
     this.scheduleReconnect();
   }
 
@@ -332,6 +384,9 @@ export class RpcClient extends EventEmitter {
   close(): void {
     if (this._state === 'SHUTDOWN') return;
     this._state = 'SHUTDOWN';
+    this.nextGeneration();
+    this.connectionAbilities = {};
+    this.recoveryPromise = null;
     this.stopTimers();
     this.closeTransport();
     this.options.serverList.removeListener('reconnect', this.onServerListReconnect);
@@ -340,11 +395,17 @@ export class RpcClient extends EventEmitter {
     this.emit('closed');
   }
 
-  private async attempt(server: string | undefined): Promise<void> {
+  private async attempt(server: string | undefined, generation: number): Promise<void> {
     if (!server) {
       throw new NacosConnectionError('No server is available');
     }
+    if (!this.isCurrentGeneration(generation)) {
+      throw new NacosConnectionError('RPC client is shut down');
+    }
     const authHeaders = await this.auth.login(server);
+    if (!this.isCurrentGeneration(generation)) {
+      throw new NacosConnectionError('RPC client is shut down');
+    }
     this.currentAuthHeaders = authHeaders;
     const transport = this.options.createGrpcClient(server, authHeaders);
     this.transport = transport;
@@ -361,7 +422,13 @@ export class RpcClient extends EventEmitter {
     }
 
     try {
-      await transport.connect();
+      const result = (await transport.connect()) as
+        { abilityTable?: Record<string, boolean> } | undefined;
+      if (!this.isCurrentGeneration(generation)) {
+        if (this.transport === transport) this.closeTransport();
+        throw new NacosConnectionError('RPC client is shut down');
+      }
+      this.connectionAbilities = result?.abilityTable ? { ...result.abilityTable } : {};
       this.lastActivity = Date.now();
     } catch (error) {
       if (this.transport === transport) this.closeTransport();
@@ -369,7 +436,8 @@ export class RpcClient extends EventEmitter {
     }
   }
 
-  private enterRunning(): void {
+  private enterRunning(generation: number): void {
+    if (!this.isCurrentGeneration(generation)) return;
     this._state = 'RUNNING';
     this._epoch += 1;
     this.backoff = this.baseDelay;
@@ -380,6 +448,8 @@ export class RpcClient extends EventEmitter {
 
   private handleTransportDisconnect(error?: Error): void {
     if (this._state === 'SHUTDOWN') return;
+    this.nextGeneration();
+    this.connectionAbilities = {};
     this._state = 'UNHEALTHY';
     this._epoch += 1;
     this.stopHealthCheck();
@@ -403,11 +473,12 @@ export class RpcClient extends EventEmitter {
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this._state === 'SHUTDOWN') return;
+      const generation = this.nextGeneration();
       const server = this.preferredServer || this.options.serverList.next();
       this.preferredServer = undefined;
       try {
-        await this.attempt(server);
-        this.enterRunning();
+        await this.attempt(server, generation);
+        this.enterRunning(generation);
       } catch (error) {
         this.handleAttemptFailure(error);
       }
@@ -436,21 +507,48 @@ export class RpcClient extends EventEmitter {
   private async checkHealth(): Promise<void> {
     if (this.healthChecking || this._state !== 'RUNNING' || !this.transport) return;
     this.healthChecking = true;
+    const transport = this.transport;
+    const generation = this.generation;
     const payload = this.codec.encode({ requestId: randomUUID() }, 'HealthCheckRequest');
     try {
       for (let attempt = 0; attempt < this.healthCheckRetries; attempt += 1) {
+        if (this.transport !== transport || this.generation !== generation) return;
         try {
-          await this.transport.request(payload, this.healthCheckTimeout);
-          this.lastActivity = Date.now();
-          return;
+          const response = await transport.request(payload, this.healthCheckTimeout);
+          if (this.transport !== transport || this.generation !== generation) return;
+          const decoded = this.codec.decode(response);
+          if (decoded.type === 'ErrorResponse') {
+            if (decoded.body.errorCode === 301 || decoded.body.resultCode === 301) {
+              void this.startRecovery(this.toServerError(decoded.body));
+              return;
+            }
+            continue;
+          }
+          if (this.isSuccessResponse(decoded.body)) {
+            this.lastActivity = Date.now();
+            return;
+          }
         } catch (_error) {
           // Try the next health-check attempt.
         }
       }
-      this.handleTransportDisconnect(new NacosTimeoutError('Nacos health check failed'));
+      if (this.transport === transport && this.generation === generation) {
+        this.handleTransportDisconnect(new NacosTimeoutError('Nacos health check failed'));
+      }
     } finally {
       this.healthChecking = false;
     }
+  }
+
+  private isSuccessResponse(body: any): boolean {
+    if (!body) return false;
+    if (typeof body.resultCode === 'number' && body.resultCode !== 0 && body.resultCode !== 200) {
+      return false;
+    }
+    if (typeof body.errorCode === 'number' && body.errorCode !== 0) {
+      return false;
+    }
+    return true;
   }
 
   private closeTransport(): void {

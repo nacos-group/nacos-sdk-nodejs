@@ -27,6 +27,7 @@ class ScriptedTransport extends EventEmitter implements RpcTransport {
   outcomes: Outcome[];
   requests = 0;
   closed = false;
+  connectGate: Promise<void> | null = null;
   private codec = new PayloadCodec();
 
   constructor(outcomes: Outcome[]) {
@@ -34,7 +35,9 @@ class ScriptedTransport extends EventEmitter implements RpcTransport {
     this.outcomes = outcomes;
   }
 
-  async connect(): Promise<void> {}
+  async connect(): Promise<void> {
+    if (this.connectGate) await this.connectGate;
+  }
 
   async request(): Promise<Payload> {
     const outcome = this.outcomes[Math.min(this.requests, this.outcomes.length - 1)];
@@ -222,6 +225,64 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     await assert.rejects(() => rpc.request(payload, 50), NacosConnectionError);
     assert(Date.now() - start < 200, 'a closed runtime must not wait for the budget');
     assert.strictEqual(transport.requests, 0);
+  });
+
+  it('CON-11: a 301 recovery does not block the foreground call beyond its budget', async () => {
+    const first = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 301, resultCode: 500 } },
+    ]);
+    const second = new ScriptedTransport([{ kind: 'ok', type: 'InstanceResponse' }]);
+    let releaseConnect!: () => void;
+    second.connectGate = new Promise<void>((resolve) => {
+      releaseConnect = resolve;
+    });
+    const { rpc, created } = createRpc(
+      ['a:8848', 'b:8848'],
+      { 'a:8848': first, 'b:8848': second },
+      30,
+    );
+    await rpc.connect();
+
+    const start = Date.now();
+    await assert.rejects(() => rpc.request(payload, 20), NacosTimeoutError);
+    assert(Date.now() - start < 1000, 'the foreground call must stop at its budget');
+    assert(created.includes('b:8848'), 'recovery should continue in the background');
+
+    const connected = new Promise<void>((resolve) => {
+      rpc.once('connected', () => resolve());
+    });
+    releaseConnect();
+    await connected;
+    assert.strictEqual(rpc.state, 'RUNNING');
+    rpc.close();
+  });
+
+  it('CON-11: concurrent recoveries share one connection attempt', async () => {
+    const first = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 301, resultCode: 500 } },
+    ]);
+    const second = new ScriptedTransport([{ kind: 'ok', type: 'InstanceResponse' }]);
+    let releaseConnect!: () => void;
+    second.connectGate = new Promise<void>((resolve) => {
+      releaseConnect = resolve;
+    });
+    const { rpc, created } = createRpc(
+      ['a:8848', 'b:8848'],
+      { 'a:8848': first, 'b:8848': second },
+      30,
+    );
+    await rpc.connect();
+
+    const firstRecovery = (rpc as any).startRecovery(new Error('301'));
+    const secondRecovery = (rpc as any).startRecovery(new Error('301'));
+    assert.strictEqual(firstRecovery, secondRecovery);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepStrictEqual(created, ['a:8848', 'b:8848']);
+    assert.strictEqual((rpc as any).startRecovery(new Error('301')), firstRecovery);
+
+    releaseConnect();
+    await firstRecovery;
+    rpc.close();
   });
 
   it('LC-06: close rejects a request waiting for a reconnect', async () => {

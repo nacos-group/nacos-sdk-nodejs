@@ -162,6 +162,40 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
     client.close();
   });
 
+  it('CON-02: close settles a pending SetupAck wait promptly', async () => {
+    const { client, channel } = createClient({ setupAckTimeout: 5000 });
+    channel.serverCheckResponse = (c) =>
+      c.encode(
+        { resultCode: 200, connectionId: 'conn-close', supportAbilityNegotiation: true },
+        'ServerCheckResponse',
+      );
+
+    const pending = client.connect();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const start = Date.now();
+    client.close();
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert(Date.now() - start < 500, 'close must not wait for the SetupAck timeout');
+  });
+
+  it('CON-02: a stream error settles a pending SetupAck wait', async () => {
+    const { client, channel } = createClient({ setupAckTimeout: 5000 });
+    channel.serverCheckResponse = (c) =>
+      c.encode(
+        { resultCode: 200, connectionId: 'conn-stream', supportAbilityNegotiation: true },
+        'ServerCheckResponse',
+      );
+
+    const pending = client.connect();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const start = Date.now();
+    channel.stream.emit('error', new NacosConnectionError('stream lost'));
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert(Date.now() - start < 500, 'a stream error must not wait for the SetupAck timeout');
+  });
+
   it('maps a ServerCheck error response', async () => {
     const { client, channel } = createClient();
     channel.serverCheckResponse = (c) =>

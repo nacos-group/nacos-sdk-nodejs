@@ -17,6 +17,10 @@ const PROTO_PATH = path.join(__dirname, '../../proto/nacos_grpc_service.proto');
 const PACKAGE_VERSION: string = require('../../package.json').version;
 const DEFAULT_SERVER_CHECK_TIMEOUT = 3000;
 const DEFAULT_SETUP_ACK_TIMEOUT = 5000;
+// grpc-js pools subchannels globally by default, so every client in one process
+// would share one TCP connection and one server-side connectionId. Nacos binds
+// a connection to that id, so each client needs its own subchannel pool.
+const CHANNEL_OPTIONS = { 'grpc.use_local_subchannel_pool': 1 };
 
 function createRequestId(): string {
   const bytes = crypto.randomBytes(16);
@@ -101,8 +105,9 @@ const defaultFactory: GrpcChannelFactory = {
     }
     const RequestService = cachedDefinition.Request;
     const BiRequestStreamService = cachedDefinition.BiRequestStream;
-    const requestService = new RequestService(target, credentials);
+    const requestService = new RequestService(target, credentials, CHANNEL_OPTIONS);
     const biStreamService = new BiRequestStreamService(target, credentials, {
+      ...CHANNEL_OPTIONS,
       channelOverride: requestService.getChannel(),
     } as any);
 
@@ -145,7 +150,10 @@ export class GrpcClient extends EventEmitter {
   private stream: GrpcStream | null = null;
   private closed = false;
   private pushHandlers: Map<string, (request: any) => any> = new Map();
-  private setupAckWaiter: ((table: Record<string, boolean>) => void) | null = null;
+  private setupAckWaiter: {
+    resolve: (table: Record<string, boolean>) => void;
+    reject: (error: Error) => void;
+  } | null = null;
 
   constructor(options: GrpcClientOptions) {
     super();
@@ -197,8 +205,16 @@ export class GrpcClient extends EventEmitter {
 
     this.stream = this.channel.openStream();
     this.stream.on('data', (payload: Payload) => this.handleIncoming(payload));
-    this.stream.on('error', (error: Error) => this.emit('disconnected', error));
-    this.stream.on('end', () => this.emit('disconnected'));
+    this.stream.on('error', (error: Error) => {
+      this.failSetupAck(
+        new NacosConnectionError('gRPC stream failed during setup', { cause: error }),
+      );
+      this.emit('disconnected', error);
+    });
+    this.stream.on('end', () => {
+      this.failSetupAck(new NacosConnectionError('gRPC stream ended during setup'));
+      this.emit('disconnected');
+    });
 
     this.stream.write(
       this.encode(
@@ -271,7 +287,7 @@ export class GrpcClient extends EventEmitter {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.setupAckWaiter = null;
+    this.failSetupAck(new NacosConnectionError('gRPC client closed during setup'));
     if (this.stream) {
       try {
         this.stream.end();
@@ -310,7 +326,7 @@ export class GrpcClient extends EventEmitter {
       this.writeResponse(body.requestId, 'SetupAckResponse');
       const waiter = this.setupAckWaiter;
       this.setupAckWaiter = null;
-      waiter?.(body.abilityTable || {});
+      waiter?.resolve(body.abilityTable || {});
       return;
     }
     if (type === 'ConnectResetRequest') {
@@ -352,10 +368,26 @@ export class GrpcClient extends EventEmitter {
         this.setupAckWaiter = null;
         reject(new NacosConnectionError(`SetupAckRequest not received within ${timeoutMs}ms`));
       }, timeoutMs);
-      this.setupAckWaiter = (table) => {
-        clearTimeout(timer);
-        resolve(table);
+      timer.unref?.();
+      this.setupAckWaiter = {
+        resolve: (table) => {
+          clearTimeout(timer);
+          this.setupAckWaiter = null;
+          resolve(table);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          this.setupAckWaiter = null;
+          reject(error);
+        },
       };
     });
+  }
+
+  private failSetupAck(error: Error): void {
+    const waiter = this.setupAckWaiter;
+    if (!waiter) return;
+    this.setupAckWaiter = null;
+    waiter.reject(error);
   }
 }
