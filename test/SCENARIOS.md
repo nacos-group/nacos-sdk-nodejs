@@ -42,7 +42,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-03 | Naming, server unreachable | `ready()` rejects. | U | beta | Impl 3.1 | Pending |
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Pending |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
-| LC-06 | Calls after `close()` | Requests reject and no listener is called. | U | beta | Impl 3 | Partial |
+| LC-06 | Calls after `close()` | Requests reject and no listener is called. | U | beta | Impl 3 | Covered |
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
@@ -89,7 +89,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-13 | Request during an outage | Waits until `requestTimeout`, then `NacosConnectionError`. | U | beta | Runtime 3.5 | Pending |
 | CON-14 | Connection drops with a request in flight | The runtime makes its bounded attempts; if they are exhausted, the call rejects with `NACOS_CONNECTION_LOST` as a result-unknown failure. | U | beta | Runtime 3.5 | Covered |
 | CON-15 | Naming registration times out | The runtime makes the bounded attempts, the call rejects as result unknown, and the latest Naming intent stays for redo. | U | beta | Runtime 3.5, Naming 2.3 | Pending |
-| CON-16 | Reconnect resets abilities | No value carries over. | U | beta | Runtime 4 | Pending |
+| CON-16 | Reconnect resets abilities | No value carries over. | U | beta | Runtime 4 | Covered |
 | CON-17 | Server restart | The original clients recover. | R | rc | Runtime 3.2 | Pending |
 | CON-18 | TLS with a private CA and with a client certificate | A real `@grpc/grpc-js` TLS fixture accepts a trusted CA and a valid client certificate; an untrusted CA, a hostname mismatch, and a missing or wrong client certificate map to `NacosConnectionError` and clean up the connection. | U, I | rc | Runtime 6 | Covered |
 | CON-19 | Config write replay policy | A publish/cas whose attempt fails with a connection failure, unknown result, or protocol `ErrorResponse` is retried within the budget; a later successful attempt completes the call. If all attempts fail the call rejects. A CAS retry after an applied write may return `false`; this false negative is asserted on the call's final outcome. | U | beta | Runtime 3.5, Impl 5.1 | Pending |
@@ -295,9 +295,9 @@ identities and the wider server matrix stay in
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ISO-01 | Two clients, two namespaces, one process | No data crosses. | I | beta | Arch 5 | Partial |
+| ISO-01 | Two clients, two namespaces, one process | No data crosses. | I | beta | Arch 5 | Covered |
 | ISO-02 | Two clients, two servers, one process | Each reaches its own server. | R | beta | Arch 5 | Partial |
-| ISO-03 | Two processes, two servers | Each reaches its own server. | R | beta | Arch 5 | Pending |
+| ISO-03 | Two processes, two servers | Each reaches its own server. | R | beta | Arch 5 | Partial |
 | ISO-04 | Two identities, one process | Tokens are not shared. | I | beta | Arch 5 | Partial |
 | ISO-05 | Closing one client | The other keeps working. | I | beta | Arch 5 | Covered |
 | ISO-06 | Explicit `options.cluster` | Sharing stays, and the name includes address, namespace, and username. | U | beta | Arch 5 | Covered |
