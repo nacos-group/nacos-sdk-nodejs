@@ -134,8 +134,9 @@ export class ServerListProvider extends EventEmitter {
     if (current && !servers.includes(current)) {
       this.index = 0;
       this.emit('reconnect', current);
-    } else if (this.index >= servers.length) {
-      this.index = 0;
+      return;
     }
+    // Keep the identity of the connected server when the list only reorders.
+    this.index = current ? servers.indexOf(current) : 0;
   }
 }

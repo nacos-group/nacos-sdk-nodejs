@@ -115,6 +115,30 @@ describe('test/unit/remote/server_list.test.ts', () => {
     provider.close();
   });
 
+  it('CON-07: preserves the connected server across a reorder and detects its removal', async () => {
+    let list = ['a:8848', 'b:8848'];
+    const provider = endpointProvider(async () => list);
+    await provider.refresh();
+    assert.strictEqual(provider.getCurrent(), 'a:8848');
+
+    list = ['b:8848', 'a:8848'];
+    await provider.refresh();
+    assert.strictEqual(
+      provider.getCurrent(),
+      'a:8848',
+      'reordering must keep the connected server',
+    );
+
+    const reconnects: string[] = [];
+    provider.on('reconnect', (server: string) => reconnects.push(server));
+    list = ['b:8848'];
+    await provider.refresh();
+
+    assert.deepStrictEqual(reconnects, ['a:8848']);
+    assert.strictEqual(provider.getCurrent(), 'b:8848');
+    provider.close();
+  });
+
   it('emits reconnect when a refresh removes the current server', async () => {
     let list = ['a:8848', 'b:8848'];
     const provider = endpointProvider(async () => list);
