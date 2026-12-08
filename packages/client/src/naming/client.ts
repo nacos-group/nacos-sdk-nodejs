@@ -89,8 +89,13 @@ export class NacosNamingClient extends Base {
     }
 
     if (this._transport === 'http') {
-      // HTTP mode: existing behavior
-      const proxy = new NamingProxy(this.options);
+      // HTTP mode: feed the normalized address choice into the legacy proxy so
+      // `serverAddr` and endpoint precedence apply to HTTP as well.
+      const httpOptions = Object.assign({}, this.options, {
+        serverList: this._commonOptions.servers,
+        endpoint: this._commonOptions.endpoint || null,
+      });
+      const proxy = new NamingProxy(httpOptions);
       this._serverProxy = proxy;
       this._beatReactor = new BeatReactor({
         serverProxy: proxy,
