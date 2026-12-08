@@ -18,6 +18,7 @@ class FakeTransport extends EventEmitter implements RpcTransport {
   connectError: Error | null = null;
   requestError: Error | null = null;
   connectGate: Promise<void> | null = null;
+  healthGate: Promise<void> | null = null;
   abilityTable: Record<string, boolean> = {};
   supportAbilityNegotiation = false;
   healthOutcome: 'ok' | 'throw' | { errorCode: number; resultCode: number } = 'ok';
@@ -41,6 +42,7 @@ class FakeTransport extends EventEmitter implements RpcTransport {
     this.requests.push(payload);
     const decoded = this.codec.decode(payload);
     if (decoded.type === 'HealthCheckRequest') {
+      if (this.healthGate) await this.healthGate;
       if (this.healthOutcome === 'throw') throw new Error('health check failed');
       if (this.healthOutcome === 'ok') {
         return this.codec.encode({ resultCode: 200, errorCode: 0 }, 'HealthCheckResponse');
@@ -429,6 +431,52 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
 
     await waitForEvent(rpc, 'disconnected');
     assert.notStrictEqual(rpc.state, 'RUNNING');
+    rpc.close();
+  });
+
+  it('CON-12: a successful health response keeps the connection running', async () => {
+    const { rpc, created } = createRpc({
+      healthCheckIdle: 10,
+      healthCheckTimeout: 5,
+      healthCheckRetries: 2,
+    });
+    await rpc.connect();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.strictEqual(rpc.state, 'RUNNING');
+    assert.ok(
+      created[0].transport.requests.length > 0,
+      'the idle connection should have received a health check',
+    );
+    rpc.close();
+  });
+
+  it('CON-12: a late health response after a connection change has no effect', async () => {
+    let releaseHealth!: () => void;
+    const healthGate = new Promise<void>((resolve) => {
+      releaseHealth = resolve;
+    });
+    const { rpc, created } = createRpc({
+      reconnectBaseDelay: 10,
+      healthCheckIdle: 10,
+      healthCheckTimeout: 1000,
+      healthCheckRetries: 2,
+    });
+    await rpc.connect();
+    created[0].transport.healthGate = healthGate;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Force a new connection while the old health request is still pending.
+    const nextConnected = waitForEvent(rpc, 'connected');
+    created[0].transport.emit('disconnected', new Error('lost'));
+    await nextConnected;
+    const epoch = rpc.epoch;
+    assert.strictEqual(rpc.state, 'RUNNING');
+
+    releaseHealth();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.strictEqual(rpc.state, 'RUNNING');
+    assert.strictEqual(rpc.epoch, epoch, 'a late result must not advance the new connection');
     rpc.close();
   });
 });
