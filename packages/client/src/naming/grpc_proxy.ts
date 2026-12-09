@@ -104,7 +104,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     for (const { serviceName, instance } of this._registeredInstances.values()) {
       try {
         const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-        await this._transportClient.request(
+        const response = await this._transportClient.request(
           {
             namespace: this._namespace,
             serviceName: svc,
@@ -126,6 +126,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
           'InstanceRequest',
           5000,
         );
+        assertSuccess('re-registerService', serviceName, response);
         this._logger.info(
           '[GrpcNamingProxy] re-registered instance %s:%d for %s',
           instance.ip,
@@ -133,18 +134,14 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
           serviceName,
         );
       } catch (err) {
-        this._logger.warn(
-          '[GrpcNamingProxy] re-register failed for %s: %s',
-          serviceName,
-          (err as Error).message,
-        );
+        this.logReplayFailure('re-register', serviceName, err);
       }
     }
 
     for (const { serviceName, clusters } of this._activeSubscriptions.values()) {
       try {
         const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-        await this._transportClient.request(
+        const response = await this._transportClient.request(
           {
             namespace: this._namespace,
             serviceName: svc,
@@ -155,14 +152,29 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
           'SubscribeServiceRequest',
           5000,
         );
+        assertSuccess('re-subscribe', serviceName, response);
         this._logger.info('[GrpcNamingProxy] re-subscribed %s', serviceName);
       } catch (err) {
-        this._logger.warn(
-          '[GrpcNamingProxy] re-subscribe failed for %s: %s',
-          serviceName,
-          (err as Error).message,
-        );
+        this.logReplayFailure('re-subscribe', serviceName, err);
       }
+    }
+  }
+
+  /**
+   * A failed replay keeps the intent so the next reconnect tries again. Auth
+   * rejections are louder than other server failures.
+   */
+  private logReplayFailure(operation: string, serviceName: string, err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof NacosAuthError) {
+      this._logger.error(
+        '[GrpcNamingProxy] %s rejected for %s: %s',
+        operation,
+        serviceName,
+        message,
+      );
+    } else {
+      this._logger.warn('[GrpcNamingProxy] %s failed for %s: %s', operation, serviceName, message);
     }
   }
 

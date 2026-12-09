@@ -23,6 +23,7 @@
 import * as assert from 'assert';
 import * as mm from 'mm';
 import { NacosNamingClient } from '../../../packages/client/src/naming/client';
+import { NacosAuthError } from '../../../packages/client/src/common/errors';
 import { Host } from '../../../packages/client/src/naming/interface';
 
 const logger = console;
@@ -333,6 +334,26 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     assert(register, 'registerInstance should reach the transport');
     assert.strictEqual(register!.message.serviceName, 'unit.registered');
     assert.strictEqual(register!.message.groupName, 'GROUP_A');
+  });
+
+  it('[AUTH-13] propagates a cold discovery 403 to the public getters', async function () {
+    this.timeout(10000);
+    const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        throw denied;
+      }
+      return server.respond(message, type);
+    });
+
+    await assert.rejects(
+      () => client.getAllInstances('unit.denied'),
+      (error: unknown) => error instanceof NacosAuthError && error.errorCode === 403,
+    );
+    await assert.rejects(
+      () => client.selectInstances('unit.denied'),
+      (error: unknown) => error instanceof NacosAuthError && error.errorCode === 403,
+    );
   });
 
   it('[Naming 1] should notify only the listener of the pushed group', async function () {

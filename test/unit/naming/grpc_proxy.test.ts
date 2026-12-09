@@ -29,13 +29,20 @@ const logger = {
 class FakeTransport {
   response: any = { resultCode: 200 };
   requests: Array<{ message: any; type: string }> = [];
+  reconnectHandler?: () => Promise<void> | void;
 
   async request(message: any, type: string): Promise<any> {
     this.requests.push({ message, type });
     return this.response;
   }
 
-  onReconnect(): void {}
+  onReconnect(handler: () => Promise<void> | void): void {
+    this.reconnectHandler = handler;
+  }
+
+  async reconnect(): Promise<void> {
+    await this.reconnectHandler?.();
+  }
 
   registerServerPushHandler(): void {}
 
@@ -48,6 +55,27 @@ function createProxy(transport: FakeTransport): GrpcNamingProxy {
     namespace: 'public',
     logger,
   });
+}
+
+function createProxyWithLogs(transport: FakeTransport): {
+  proxy: GrpcNamingProxy;
+  info: string[];
+  warn: string[];
+  error: string[];
+} {
+  const info: string[] = [];
+  const warn: string[] = [];
+  const error: string[] = [];
+  const capture =
+    (target: string[]) =>
+    (...args: unknown[]) =>
+      target.push(args.map((arg) => String(arg)).join(' '));
+  const proxy = new GrpcNamingProxy({
+    transportClient: transport as any,
+    namespace: 'public',
+    logger: { info: capture(info), debug() {}, warn: capture(warn), error: capture(error) },
+  });
+  return { proxy, info, warn, error };
 }
 
 const instance = { ip: '10.0.0.1', port: 8848 };
@@ -138,5 +166,59 @@ describe('test/unit/naming/grpc_proxy.test.ts', () => {
       count: 1,
       data: ['unit.svc'],
     });
+  });
+
+  it('does not log a successful re-register on a typed 403 and retries on the next reconnect', async () => {
+    const transport = new FakeTransport();
+    const { proxy, info, error } = createProxyWithLogs(transport);
+    await proxy.registerService('unit.svc', 'DEFAULT_GROUP', instance);
+    transport.requests.length = 0;
+
+    transport.response = { resultCode: 500, errorCode: 403, message: 'forbidden' };
+    await transport.reconnect();
+
+    assert.strictEqual(
+      info.some((line) => line.includes('re-registered instance')),
+      false,
+      'a rejected replay must not log success',
+    );
+    assert.ok(error.some((line) => line.includes('re-register') && line.includes('rejected')));
+    assert.strictEqual(transport.requests.length, 1);
+
+    transport.response = { resultCode: 200 };
+    await transport.reconnect();
+    assert.ok(info.some((line) => line.includes('re-registered instance')));
+    assert.strictEqual(
+      transport.requests.length,
+      2,
+      'the registration intent must survive a failure',
+    );
+  });
+
+  it('does not log a successful re-subscribe on a typed 500 and retries on the next reconnect', async () => {
+    const transport = new FakeTransport();
+    const { proxy, info, warn } = createProxyWithLogs(transport);
+    await proxy.subscribe('unit.svc', 'DEFAULT_GROUP', '');
+    transport.requests.length = 0;
+
+    transport.response = { resultCode: 500, errorCode: 500, message: 'server rejected' };
+    await transport.reconnect();
+
+    assert.strictEqual(
+      info.some((line) => line.includes('re-subscribed')),
+      false,
+      'a rejected replay must not log success',
+    );
+    assert.ok(warn.some((line) => line.includes('re-subscribe') && line.includes('failed')));
+    assert.strictEqual(transport.requests.length, 1);
+
+    transport.response = { resultCode: 200 };
+    await transport.reconnect();
+    assert.ok(info.some((line) => line.includes('re-subscribed')));
+    assert.strictEqual(
+      transport.requests.length,
+      2,
+      'the subscription intent must survive a failure',
+    );
   });
 });

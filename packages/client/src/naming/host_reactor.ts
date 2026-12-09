@@ -50,6 +50,7 @@ function waitForEvent(emitter: any, eventName: string, timeout = 30000): Promise
 export class HostReactor extends Base {
   private _serviceInfoMap: Map<string, ServiceInfo>;
   private _updatingSet: Set<string>;
+  private _updateErrors: Map<string, Error>;
   private _futureMap: Map<string, FutureTask>;
   private _pushReceiver: PushReceiver | null;
 
@@ -60,6 +61,7 @@ export class HostReactor extends Base {
 
     this._serviceInfoMap = new Map();
     this._updatingSet = new Set();
+    this._updateErrors = new Map();
     this._futureMap = new Map();
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
@@ -212,7 +214,9 @@ export class HostReactor extends Base {
         listener(serviceInfo.hosts);
       });
     } else {
-      this.getServiceInfo(param.serviceName, param.clusters || this._defaultClusters());
+      this.getServiceInfo(param.serviceName, param.clusters || this._defaultClusters()).catch(
+        (err) => this.emit('error', err),
+      );
     }
     this.on(key + '_changed', listener);
   }
@@ -247,17 +251,31 @@ export class HostReactor extends Base {
     const key = ServiceInfo.getKey(serviceName, clusters);
     // TODO: failover
 
-    let serviceInfo = this._serviceInfoMap.get(key);
+    const serviceInfo = this._serviceInfoMap.get(key);
     if (!serviceInfo) {
-      serviceInfo = new ServiceInfo({
-        name: serviceName,
-        clusters,
-        hosts: [],
-      });
-      this._serviceInfoMap.set(key, serviceInfo);
-      this._updatingSet.add(key);
-      await this.updateServiceNow(serviceName, clusters);
-      this._updatingSet.delete(key);
+      if (this._updatingSet.has(key)) {
+        // Share the in-flight cold fetch; its failure is replayed to every waiter.
+        await waitForEvent(this, `${key}_updated`);
+        const updateError = this._updateErrors.get(key);
+        if (updateError) {
+          this._updateErrors.delete(key);
+          throw updateError;
+        }
+      } else {
+        this._updateErrors.delete(key);
+        this._updatingSet.add(key);
+        try {
+          // With nothing cached, the caller must see the discovery failure (Impl spec §9.2).
+          await this.updateServiceNow(serviceName, clusters, true);
+        } catch (err) {
+          const updateError = err as Error;
+          this._updateErrors.set(key, updateError);
+          throw updateError;
+        } finally {
+          this._updatingSet.delete(key);
+          this.emit(`${key}_updated`);
+        }
+      }
     } else if (this._updatingSet.has(key)) {
       // wait for updating to complete
       await waitForEvent(this, `${key}_changed`);
@@ -266,7 +284,11 @@ export class HostReactor extends Base {
     return this._serviceInfoMap.get(key);
   }
 
-  async updateServiceNow(serviceName: string, clusters: string): Promise<void> {
+  async updateServiceNow(
+    serviceName: string,
+    clusters: string,
+    propagateFailure = false,
+  ): Promise<void> {
     try {
       const udpPort = this._pushReceiver ? this._pushReceiver.udpPort : 0;
       const result = await this.serverProxy.queryList(serviceName, clusters, udpPort, false);
@@ -282,6 +304,9 @@ export class HostReactor extends Base {
     } catch (err) {
       (err as any).message =
         'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
+      if (propagateFailure) {
+        throw err;
+      }
       if ((err as any).status === 404) {
         this.logger.warn((err as any).message);
       } else {
