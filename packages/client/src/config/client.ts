@@ -367,7 +367,7 @@ export class DataClient extends Base implements BaseClient {
    * @param {String} group - group name of the data
    * @param {Object} options
    *   - {Stirng} unit - which unit you want to connect, default is current unit
-   * @return {String} value
+   * @return {Promise<String|null>} config content, or null when the config does not exist
    */
   async getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string | null> {
     checkParameters(dataId, group);
@@ -378,7 +378,7 @@ export class DataClient extends Base implements BaseClient {
         group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
       );
-      return result.content === null ? '' : result.content;
+      return result.content;
     }
     const client = this.getClient(options);
     return await client.getConfig(dataId, group);
@@ -760,7 +760,7 @@ export class DataClient extends Base implements BaseClient {
         if (!current || current.length === 0) {
           return;
         }
-        const content = result.content === null ? '' : result.content;
+        const content = result.content;
         state.content = content;
         this._notifyGrpcListeners(current, content);
       })
@@ -790,11 +790,12 @@ export class DataClient extends Base implements BaseClient {
     if (!this._isGrpcStateActive(key, state) || !this._hasGrpcListener(key, listener)) {
       return;
     }
-    const content = result.content === null ? '' : result.content;
-    if (content) {
+    const content = result.content;
+    if (content !== null) {
       state.content = content;
-      this._notifyGrpcListeners([listener], content);
     }
+    // A missing or deleted config is delivered as null, matching Java's initial cache view.
+    this._notifyGrpcListeners([listener], content);
     // 存在容灾文件则读取其内容并进入 failover 模式；仅当与已读内容不同才再次通知（去重）
     const snapshotKey = this._getSnapshotKey(state.dataId, state.group);
     const mtime = await this.snapshot.getFailoverMtime(snapshotKey);
