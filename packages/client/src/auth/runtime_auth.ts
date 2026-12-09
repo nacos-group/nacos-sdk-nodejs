@@ -190,7 +190,9 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     await this.resolveCredentials();
     this.ensureOpen();
 
-    if (!this.common.username || !this.common.password) {
+    // A username opts into login even when the password is empty; the server
+    // rejects bad credentials and ready() must surface that rejection.
+    if (!this.common.username) {
       this.ensureMaintenanceTimer();
       return { server: servers[0], headers: {} };
     }
@@ -367,14 +369,16 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     if (typeof json.accessToken !== 'string' || json.accessToken.length === 0) {
       return null;
     }
+    // A malformed TTL is a server fault, not a rejected credential. Startup
+    // still fails, but a running refresh keeps its current token and retries.
     if (json.tokenTtl === undefined || json.tokenTtl === null || json.tokenTtl === '') {
-      throw new NacosAuthError('login response is missing tokenTtl', {
+      throw new NacosServerError('login response is missing tokenTtl', {
         resultCode: toStatus(response),
       });
     }
     const tokenTtl = Number(json.tokenTtl);
     if (!Number.isFinite(tokenTtl) || tokenTtl <= 0) {
-      throw new NacosAuthError('login response has an invalid tokenTtl', {
+      throw new NacosServerError('login response has an invalid tokenTtl', {
         resultCode: toStatus(response),
       });
     }
@@ -604,13 +608,18 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     this.credentialsExpirationTime = parseExpirationTime(this.credentials.expiration);
   }
 
+  /** Inline credentials are configured only when they are not an empty string. */
+  private hasInlineSecurityCredentials(): boolean {
+    return this.common.securityCredentials !== undefined && this.common.securityCredentials !== '';
+  }
+
   /** Whether any configured source can rotate credentials after startup. */
   private hasDynamicCredentialSource(): boolean {
     const common = this.common;
     const hasLegacyCredentials = !!(common.accessKey || common.secretKey);
     return !!(
       firstNotEmpty([common.aliyunCredentialsProvider, common.alibabaCloudCredentialsProvider]) ||
-      common.securityCredentials !== undefined ||
+      this.hasInlineSecurityCredentials() ||
       firstNotEmpty([
         common.alibabaCloudCredentialsUri,
         hasLegacyCredentials ? undefined : process.env.ALIBABA_CLOUD_CREDENTIALS_URI,
@@ -635,7 +644,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
       return mergeCredentials(base, credentials);
     }
 
-    if (common.securityCredentials !== undefined) {
+    if (this.hasInlineSecurityCredentials()) {
       return mergeCredentials(
         base,
         requireDynamicCredentials(normalizeCredentials(common.securityCredentials)),

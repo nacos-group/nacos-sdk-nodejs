@@ -225,13 +225,131 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
-  it('fails login when a token has no tokenTtl', async () => {
+  it('rejects startup when a token has no tokenTtl as a server error', async () => {
     const auth = createAuth({ username: 'nacos', password: 's3cret' }, async () => ({
       status: 200,
       data: '{"accessToken":"token-no-ttl"}',
     }));
 
-    await assert.rejects(() => auth.login(['10.0.0.1:8848']), NacosAuthError);
+    await assert.rejects(
+      () => auth.login(['10.0.0.1:8848']),
+      (error: unknown) =>
+        error instanceof NacosServerError &&
+        !(error instanceof NacosAuthError) &&
+        error.message.includes('missing tokenTtl') &&
+        !error.message.includes('token-no-ttl'),
+    );
+    assert.strictEqual((auth as any).rejected, null);
+    auth.close();
+  });
+
+  it('rejects startup when tokenTtl is invalid as a server error', async () => {
+    const auth = createAuth({ username: 'nacos', password: 's3cret' }, async () => ({
+      status: 200,
+      data: '{"accessToken":"token-bad-ttl","tokenTtl":"soon"}',
+    }));
+
+    await assert.rejects(
+      () => auth.login(['10.0.0.1:8848']),
+      (error: unknown) => error instanceof NacosServerError && !(error instanceof NacosAuthError),
+    );
+    auth.close();
+  });
+
+  it('keeps the current token when a refresh response has no tokenTtl and retries', async () => {
+    let now = 0;
+    let calls = 0;
+    let resolveThird!: (value: { status: number; data: string }) => void;
+    const third = new Promise<{ status: number; data: string }>((resolve) => {
+      resolveThird = resolve;
+    });
+    const auth = createAuth(
+      { username: 'nacos', password: 's3cret' },
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          return { status: 200, data: loginBody('token-1', 15) };
+        }
+        if (calls === 2) {
+          return { status: 200, data: '{"accessToken":"token-broken"}' };
+        }
+        return await third;
+      },
+      { now: () => now, random: () => 0, refreshIntervalMs: 2 },
+    );
+
+    await auth.login(['10.0.0.1:8848']);
+    now = 20_000;
+    await delay(20);
+    assert.strictEqual(
+      (auth as any).rejected,
+      null,
+      'a malformed TTL is not a rejected credential',
+    );
+    assert.deepStrictEqual(auth.getHeaders('config', 'ConfigQueryRequest', {}), {
+      accessToken: 'token-1',
+    });
+
+    resolveThird({ status: 200, data: loginBody('token-3', 15) });
+    now = 40_000;
+    await delay(20);
+    assert.deepStrictEqual(auth.getHeaders('config', 'ConfigQueryRequest', {}), {
+      accessToken: 'token-3',
+    });
+    auth.close();
+  });
+
+  it('AUTH-03: logs in when a username is set even with an empty password', async () => {
+    const calls: RecordedRequest[] = [];
+    const auth = createAuth({ username: 'nacos' }, async (url, options) => {
+      calls.push({ url, options });
+      return { status: 401, data: '' };
+    });
+
+    await assert.rejects(
+      () => auth.login(['10.0.0.1:8848']),
+      (error: unknown) => error instanceof NacosAuthError && error.resultCode === 401,
+    );
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].options.data, 'username=nacos&password=');
+    auth.close();
+  });
+
+  it('AUTH-08: an empty username stays auth-off even when a password is set', async () => {
+    const calls: RecordedRequest[] = [];
+    const auth = createAuth({ username: '', password: 's3cret' }, async (url, options) => {
+      calls.push({ url, options });
+      return { status: 200, data: loginBody('unexpected') };
+    });
+
+    assert.deepStrictEqual(await auth.login(['10.0.0.1:8848']), {
+      server: '10.0.0.1:8848',
+      headers: {},
+    });
+    assert.strictEqual(calls.length, 0);
+    assert.deepStrictEqual(auth.getHeaders('config', 'ConfigQueryRequest', {}), {});
+    auth.close();
+  });
+
+  it('treats an empty securityCredentials string as not configured', async () => {
+    let calls = 0;
+    const auth = createAuth(
+      { securityCredentials: '' },
+      async () => {
+        calls += 1;
+        return { status: 200, data: '{}' };
+      },
+      { refreshIntervalMs: 2 },
+    );
+
+    assert.deepStrictEqual(await auth.login(['10.0.0.1:8848']), {
+      server: '10.0.0.1:8848',
+      headers: {},
+    });
+    await delay(20);
+    assert.strictEqual(calls, 0, 'empty inline credentials must not fetch or refresh');
+    assert.strictEqual((auth as any).refreshTimer, null);
+    assert.deepStrictEqual(auth.getHeaders('config', 'ConfigQueryRequest', {}), {});
     auth.close();
   });
 
