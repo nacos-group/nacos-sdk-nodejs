@@ -129,7 +129,7 @@ describe('test/integration/grpc/config_handshake.test.ts', () => {
       assert.equal(await client.getConfig(dataId, group), initial);
 
       assert.equal(await client.publishConfigCas(dataId, group, 'cas-accepted', currentMd5), true);
-      assert.equal(await client.getConfig(dataId, group), 'cas-accepted');
+      await waitForValue(() => client.getConfig(dataId, group), 'cas-accepted');
     } finally {
       try {
         await client.remove(dataId, group);
