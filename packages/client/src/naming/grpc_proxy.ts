@@ -20,9 +20,31 @@ const Base = require('sdk-base');
 const assert = require('assert');
 
 import { NamingTransportClient } from '../remote/rpc_transport_client';
+import { NacosAuthError, NacosServerError } from '../common/errors';
 import { BeatInfo, ServiceListResult, NamingTransport } from './interface';
 import { SERVICE_INFO_SPLITER, DEFAULT_GROUP } from './const';
 import { getGroupedName } from './utils';
+
+function toNamingError(operation: string, serviceName: string, response: any): NacosServerError {
+  const resultCode = response ? response.resultCode : undefined;
+  const errorCode = response ? response.errorCode : undefined;
+  const message = response && response.message ? response.message : 'unknown error';
+  const text =
+    `[GrpcNamingProxy] ${operation} failed for serviceName=${serviceName}: ` +
+    `resultCode=${resultCode}, errorCode=${errorCode}, message=${message}`;
+  const options = { resultCode, errorCode };
+  if (resultCode === 401 || resultCode === 403 || errorCode === 401 || errorCode === 403) {
+    return new NacosAuthError(text, options);
+  }
+  return new NacosServerError(text, options);
+}
+
+function assertSuccess(operation: string, serviceName: string, response: any): void {
+  if (response && response.resultCode === 200) {
+    return;
+  }
+  throw toNamingError(operation, serviceName, response);
+}
 
 function splitGroupedName(nameWithGroup: string): { serviceName: string; groupName: string } {
   if (nameWithGroup.includes(SERVICE_INFO_SPLITER)) {
@@ -184,7 +206,8 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
 
     const response = await this._transportClient.request(request, 'InstanceRequest');
-    return response.resultCode === 200 ? 'ok' : JSON.stringify(response);
+    assertSuccess('registerService', serviceName, response);
+    return 'ok';
   }
 
   async deregisterService(serviceName: string, instance: any): Promise<string> {
@@ -219,7 +242,8 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
 
     const response = await this._transportClient.request(request, 'InstanceRequest');
-    return response.resultCode === 200 ? 'ok' : JSON.stringify(response);
+    assertSuccess('deregisterService', serviceName, response);
+    return 'ok';
   }
 
   async queryList(
@@ -239,6 +263,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
 
     const response: any = await this._transportClient.request(request, 'ServiceQueryRequest');
+    assertSuccess('queryList', serviceName, response);
     // Extract serviceInfo from QueryServiceResponse and return as JSON string
     // HostReactor.processServiceJSON expects flat structure with hosts at top level
     const si = response.serviceInfo || {};
@@ -284,6 +309,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
 
     const response = await this._transportClient.request(request, 'ServiceListRequest');
+    assertSuccess('getServiceList', groupName || '', response);
     return {
       count: Number(response.count || 0),
       data: response.serviceNames || [],
@@ -301,6 +327,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
 
     const response: any = await this._transportClient.request(request, 'SubscribeServiceRequest');
+    assertSuccess('subscribe', serviceName, response);
     const key = `${serviceName}@@${clusters}`;
     this._activeSubscriptions.set(key, { serviceName, groupName: grp, clusters });
 

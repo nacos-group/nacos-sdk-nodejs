@@ -95,6 +95,7 @@ class ControlledServer {
       case 'ServiceQueryRequest':
       case 'SubscribeServiceRequest':
         return {
+          resultCode: 200,
           serviceInfo: this.viewOf(
             message.serviceName,
             message.groupName || 'DEFAULT_GROUP',
@@ -104,7 +105,7 @@ class ControlledServer {
       case 'ServerCheckRequest':
         return { connectionId: 'controlled' };
       case 'ServiceListRequest':
-        return { count: 0, serviceNames: [] };
+        return { resultCode: 200, count: 0, serviceNames: [] };
       default:
         return { resultCode: 200 };
     }

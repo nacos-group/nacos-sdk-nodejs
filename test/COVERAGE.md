@@ -65,7 +65,7 @@ Update this file in the same PR as any change to the public surface.
 | `namespace` | LC-09, ISO-01 |
 | `username`, `password` | AUTH-01, AUTH-04, ISO-04 |
 | `accessKey`, `secretKey`, `ramRoleName`, `signatureRegionId` | AUTH-14, AUTH-15, WIRE-04 |
-| `accessKeyId`, `accessKeySecret`, `securityToken`, `alibabaCloud*`, `securityCredentials`, `securityCredentialsUrl`, credential providers | AUTH-14, WIRE-04 | Includes rotation on the maintenance timer, `Expiration`-based refresh, per-URL caching for metadata credentials, and keeping static AK/SK off that timer. |
+| `accessKeyId`, `accessKeySecret`, `securityToken`, `alibabaCloud*`, `securityCredentials`, `securityCredentialsUrl`, credential providers | AUTH-14, WIRE-04. Includes rotation on the maintenance timer, `Expiration`-based refresh, per-URL caching for metadata credentials, and keeping static AK/SK off that timer. |
 | `ssl`, `tls` | CON-18 |
 | `grpcPortOffset` | CON-06 |
 | `requestTimeout` | CON-13, CON-15 |
@@ -152,6 +152,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/unit/naming/host_reactor_http.test.ts` | `test:unit` | HTTP-01 | Restores null-host cache protection, same-address property changes, concurrent cold-cache requests, and refresh query errors. Does not establish gRPC subscription/redo parity. |
 | `test/unit/package/format.test.ts` | `test:unit` | PKG-04 | Executes the actual incremental format CLI with formatted/unformatted new-file probes and a staged/unstaged cancellation fixture; unrelated legacy files remain outside its changed-file set. |
 | `test/unit/package/release_policy.test.ts` | `test:unit` | PKG-04, PKG-07 | Independent strict typecheck accepts valid fixtures and rejects assignment errors, implicit parameters, and unchecked nullable values in source, unit, contract and both integration suites. Offline release policy: public access, version/tag/channel consistency, beta on next without bridges, and matching rc/stable bridge versions; the actual legacy tag script assigns only `v2` after preflighting the three previously published legacy packages, without requiring `nacos-common` or matching versions. External npm commands are replaced in tests; no registry writes. |
+| `test/unit/naming/grpc_proxy.test.ts` | `test:unit` | AUTH-13, ERR-08 | Every naming operation rejects a typed non-200 response: 401/403 becomes `NacosAuthError`, other codes `NacosServerError`, with `resultCode`/`errorCode` preserved; `resultCode: 200` keeps the existing return values. |
 | `test/unit/naming/grpc_default_parameters.test.ts` | `test:unit` | NAM-01, NAM-02 | Grouped-name normalization without a server. |
 | `test/unit/naming/instance.test.ts` | `test:unit` | - | Model behavior. |
 | `test/unit/naming/select_one_healthy_instance.test.ts` | `test:unit` | NAM-03 | Now runs on every PR and closes every client it creates. |
@@ -176,7 +177,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/package/verify.js` | `test:package` | PKG-01 to PKG-07 | Clean installation of four actual tarballs; CJS and ESM through all six entries; explicit runtime public export lists and strict consumer types with `skipLibCheck=false` under node/node16 resolution, including negative arguments/options/listeners/internal imports through new and bridge entries; bridge/model identity, actual public Config delegation and bounded natural exit over controlled workers; blocked internal paths and missing codec. `PKG_OLD_NODE=1` verifies client-specific rejection on Node 16.20.2 with compatible npm 8.19.4. Does not complete real gRPC LC-07. |
 
 The migration accounts for 23 formal package test files at its base: 17 moves,
-four rewritten replacements and two removals with reasons. All 43 current formal
+four rewritten replacements and two removals with reasons. All 44 current formal
 suite files are collected by CI. The three formerly skipped HTTP Config cases
 now assert unchanged legacy stub results: batch retrieval/query return `null`,
 aggregate publish returns `true`, and aggregate remove returns `null`. Their old
