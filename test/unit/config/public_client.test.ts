@@ -16,7 +16,10 @@
 
 import * as assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import * as mm from 'mm';
 import { NacosConfigClient } from '../../../packages/client/src';
+import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
+import { RpcClient } from '../../../packages/client/src/remote/rpc_client';
 
 interface Registration {
   dataId: string;
@@ -81,6 +84,20 @@ function createClient(worker: ControlledWorker): NacosConfigClient {
     cluster: () => ({ create: () => worker }),
   };
   return new NacosConfigClient(options);
+}
+
+class DirectConfigClient extends NacosConfigClient {
+  static instance: ControlledWorker | undefined;
+
+  protected get DataClient(): any {
+    const owner = DirectConfigClient;
+    return class extends ControlledWorker {
+      constructor() {
+        super();
+        owner.instance = this;
+      }
+    };
+  }
 }
 
 describe('public config client', () => {
@@ -160,6 +177,143 @@ describe('public config client', () => {
       assert.deepEqual(worker.calls, [{ method: 'getConfig', args: ['data', 'group', undefined] }]);
     } finally {
       await client.close();
+    }
+  });
+
+  it('PKG-02: creates DataClient directly when options.cluster is absent', async () => {
+    DirectConfigClient.instance = undefined;
+    const client = new DirectConfigClient({
+      serverAddr: '127.0.0.1:8848',
+      namespace: 'unit-namespace',
+    });
+    try {
+      await client.ready();
+      assert.equal(client.isReady, true);
+      const worker = DirectConfigClient.instance as ControlledWorker | undefined;
+      assert.ok(worker, 'the direct DataClient should be constructed');
+      assert.equal((client as any)._client, worker, 'the direct DataClient is the runtime');
+      assert.equal(await client.getConfig('data', 'group'), 'configured-value');
+      assert.deepEqual(worker!.calls, [
+        { method: 'getConfig', args: ['data', 'group', undefined] },
+      ]);
+    } finally {
+      await client.close();
+    }
+    assert.equal((DirectConfigClient.instance as unknown as ControlledWorker).closeCalls, 1);
+  });
+
+  it('ISO-06: shares through cluster only on explicit options.cluster, scoped by address, namespace and username', async () => {
+    const worker = new ControlledWorker();
+    const clusterCalls: Array<{ clientClass: unknown; options: { name?: string } }> = [];
+    const cluster = (clientClass: unknown, options: { name?: string }) => {
+      clusterCalls.push({ clientClass, options });
+      return { create: () => worker };
+    };
+    const client = new NacosConfigClient({
+      serverAddr: '10.0.0.1:8848',
+      namespace: 'ns-a',
+      username: 'alice',
+      cluster: cluster as any,
+    });
+    try {
+      await client.ready();
+      assert.equal(clusterCalls.length, 1, 'the cluster wrapper is opt-in');
+      const name = clusterCalls[0].options.name || '';
+      assert.ok(name.includes('10.0.0.1:8848'), `cluster name should include the address: ${name}`);
+      assert.ok(name.includes('ns-a'), `cluster name should include the namespace: ${name}`);
+      assert.ok(name.includes('alice'), `cluster name should include the username: ${name}`);
+      assert.equal(client.isClusterClientLeader, false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('AUTH-04: rejects ready when the server rejects credentials', async () => {
+    mm(RpcClient.prototype, 'connect', async () => {
+      throw new NacosAuthError('credentials rejected');
+    });
+    const client = new NacosConfigClient({ serverAddr: '127.0.0.1:8848' });
+    client.on('error', () => {
+      /* the rejection is asserted through ready() */
+    });
+    try {
+      await assert.rejects(client.ready(), (error: unknown) => error instanceof NacosAuthError);
+    } finally {
+      await client.close();
+      mm.restore();
+    }
+  });
+
+  it('LC-04: resolves ready and emits the error when the server is unreachable', async () => {
+    mm(RpcClient.prototype, 'connect', async () => {
+      throw new NacosConnectionError('server unreachable');
+    });
+    const client = new NacosConfigClient({ serverAddr: '127.0.0.1:8848' });
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+    try {
+      await client.ready();
+      assert.equal(client.isReady, true);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(
+        errors.some((error) => error instanceof NacosConnectionError),
+        `expected a connection error event, got: ${errors.map((error) => error.message).join(', ')}`,
+      );
+    } finally {
+      await client.close();
+      mm.restore();
+    }
+  });
+
+  it('[ISO-01][ISO-02][ISO-04][ISO-05] keeps two clients fully independent', async () => {
+    mm(RpcClient.prototype, 'connect', async () => {
+      /* each client owns an in-process runtime; no server is needed */
+    });
+    const first = new NacosConfigClient({
+      serverAddr: '10.0.0.1:8848',
+      namespace: 'ns-a',
+      username: 'user-a',
+      password: 'pass-a',
+    });
+    const second = new NacosConfigClient({
+      serverAddr: '10.0.0.2:8848',
+      namespace: 'ns-b',
+      username: 'user-b',
+      password: 'pass-b',
+    });
+    try {
+      await Promise.all([first.ready(), second.ready()]);
+      const firstData = (first as any)._client;
+      const secondData = (second as any)._client;
+      assert.notStrictEqual(firstData, secondData, 'clients must not share a DataClient');
+      assert.notStrictEqual(
+        firstData._grpcConnection,
+        secondData._grpcConnection,
+        'clients must not share a runtime',
+      );
+      assert.notStrictEqual(
+        firstData._serverList,
+        secondData._serverList,
+        'clients must not share a server list',
+      );
+      assert.deepEqual(firstData._serverList.getServers(), ['10.0.0.1:8848']);
+      assert.deepEqual(secondData._serverList.getServers(), ['10.0.0.2:8848']);
+      assert.equal(firstData._commonOptions.namespace, 'ns-a');
+      assert.equal(secondData._commonOptions.namespace, 'ns-b');
+      assert.equal(firstData._commonOptions.username, 'user-a');
+      assert.equal(secondData._commonOptions.username, 'user-b');
+
+      await first.close();
+      assert.equal(firstData._grpcConnection.state, 'SHUTDOWN');
+      assert.notEqual(
+        secondData._grpcConnection.state,
+        'SHUTDOWN',
+        'closing one client must not close the other',
+      );
+    } finally {
+      await first.close();
+      await second.close();
+      mm.restore();
     }
   });
 });

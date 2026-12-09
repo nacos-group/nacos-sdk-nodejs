@@ -45,13 +45,13 @@ describe('PayloadCodec', () => {
     assert.strictEqual(payload.metadata.type, 'InstanceRequest');
   });
 
-  it('decode unknown type returns raw JSON', () => {
-    const rawMsg = { foo: 'bar', num: 42 };
-    const payload = codec.encode(rawMsg, 'UnknownType');
-    const result = codec.decode(payload);
-    assert.strictEqual(result.type, 'UnknownType');
-    assert.strictEqual(result.body.foo, 'bar');
-    assert.strictEqual(result.body.num, 42);
+  it('rejects an unknown type on encode and decode', () => {
+    assert.throws(() => codec.encode({ foo: 'bar' }, 'UnknownType'), /Unknown payload type/);
+    const payload = {
+      metadata: { type: 'UnknownType', clientIp: '', headers: {} },
+      body: { value: Buffer.from('{}'), typeUrl: '' },
+    };
+    assert.throws(() => codec.decode(payload), /Unknown payload type/);
   });
 
   it('empty body (HealthCheckRequest with just requestId)', () => {

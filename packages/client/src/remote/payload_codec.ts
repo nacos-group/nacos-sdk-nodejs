@@ -1,3 +1,4 @@
+import { NacosValidationError } from '../common/errors';
 const localIp: string = require('address').ip();
 
 export interface Payload {
@@ -49,6 +50,10 @@ function loadSdkProto(): { [key: string]: MessageFns<any> } {
       ServiceListRequest: namingReq.ServiceListRequest,
       ServiceListResponse: namingRes.ServiceListResponse,
       NotifySubscriberRequest: namingReq.NotifySubscriberRequest,
+      NotifySubscriberResponse: namingRes.NotifySubscriberResponse,
+      PersistentInstanceRequest: namingReq.PersistentInstanceRequest,
+      BatchInstanceRequest: namingReq.BatchInstanceRequest,
+      BatchInstanceResponse: namingRes.BatchInstanceResponse,
       // Config
       ConfigQueryRequest: cfgReq.ConfigQueryRequest,
       ConfigQueryResponse: cfgRes.ConfigQueryResponse,
@@ -81,6 +86,22 @@ export class PayloadCodec {
         this.registerType(name, fns);
       }
     }
+
+    // Nacos sends SetupAckRequest only when ConnectionSetupRequest.abilityTable is
+    // present on the wire. ts-proto omits empty maps, so keep the empty table.
+    const setup = types.ConnectionSetupRequest;
+    if (setup) {
+      this.registerType('ConnectionSetupRequest', {
+        ...setup,
+        toJSON(message: any) {
+          const json = setup.toJSON(message) as Record<string, unknown>;
+          if (json.abilityTable === undefined) {
+            json.abilityTable = {};
+          }
+          return json;
+        },
+      });
+    }
   }
 
   registerType(name: string, fns: MessageFns<any>): void {
@@ -89,12 +110,10 @@ export class PayloadCodec {
 
   encode(message: any, type: string, headers?: { [key: string]: string }): Payload {
     const fns = this.registry.get(type);
-    let jsonObj: any;
-    if (fns) {
-      jsonObj = fns.toJSON(message);
-    } else {
-      jsonObj = message;
+    if (!fns) {
+      throw new NacosValidationError(`Unknown payload type "${type}"`);
     }
+    const jsonObj = fns.toJSON(message);
     const jsonStr = JSON.stringify(jsonObj);
     return {
       metadata: {
@@ -113,9 +132,9 @@ export class PayloadCodec {
     const type = payload.metadata.type;
     const raw = JSON.parse(payload.body.value.toString('utf8'));
     const fns = this.registry.get(type);
-    if (fns) {
-      return { type, body: fns.fromJSON(raw) };
+    if (!fns) {
+      throw new NacosValidationError(`Unknown payload type "${type}"`);
     }
-    return { type, body: raw };
+    return { type, body: fns.fromJSON(raw) };
   }
 }

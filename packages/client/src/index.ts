@@ -1,3 +1,14 @@
+export {
+  NacosError,
+  NacosErrorCode,
+  NacosConnectionError,
+  NacosTimeoutError,
+  NacosServerError,
+  NacosAuthError,
+  NacosValidationError,
+  NacosUnsupportedError,
+} from './common/errors';
+export type { NacosErrorOptions, NacosServerErrorOptions } from './common/errors';
 export { NacosConfigClient } from './config';
 export type {
   ClientOptions,

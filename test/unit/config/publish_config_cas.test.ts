@@ -21,7 +21,7 @@ import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 import { DataClient } from '../../../packages/client/src/config/client';
-import { GrpcTransportClient } from '../../../packages/client/src/remote';
+import { NamingTransportClient } from '../../../packages/client/src/remote/rpc_transport_client';
 import { createDefaultConfiguration } from '../../support/config';
 import * as path from 'path';
 import * as mm from 'mm';
@@ -92,7 +92,7 @@ describe('test/publish_config_cas.test.ts', () => {
     const capturedRequests: any[] = [];
     let resultCode = 200;
     const transportClient: any = {
-      request: async (...[request, type]: Parameters<GrpcTransportClient['request']>) => {
+      request: async (...[request, type]: Parameters<NamingTransportClient['request']>) => {
         capturedRequests.push({ request, type });
         return { resultCode };
       },

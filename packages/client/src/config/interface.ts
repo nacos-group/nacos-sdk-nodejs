@@ -14,6 +14,9 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
+import type { CommonClientOptions } from '../common/options';
+
 /** Receives configuration content, or null when the configuration is absent. */
 export type ConfigListener = (content: string | null) => unknown;
 
@@ -373,7 +376,7 @@ export type ConfigResponseDecoder = (
   encoding: string,
 ) => string | null | Promise<string | null>;
 
-export interface ClientOptions {
+export interface ClientOptions extends CommonClientOptions {
   /** Endpoint host for address discovery mode */
   endpoint?: string;
   /** Server port (default: 8848) */

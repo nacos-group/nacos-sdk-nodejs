@@ -15,6 +15,7 @@
  * limitations under the License.
  */
 
+import type { CommonClientOptions } from '../common/options';
 import type { Instance } from './instance';
 import type {
   ConfigCredentials,
@@ -94,7 +95,7 @@ export interface SubscribeInfo {
  * Options for NacosNamingClient constructor.
  * Fixes #109: added JSDoc comments for all options.
  */
-export interface NacosNamingClientOptions {
+export interface NacosNamingClientOptions extends CommonClientOptions {
   /** Logger instance (required) */
   logger: NamingLogger;
   /** Nacos server address list, e.g. ['127.0.0.1:8848'] or ['http://127.0.0.1:8848'] */

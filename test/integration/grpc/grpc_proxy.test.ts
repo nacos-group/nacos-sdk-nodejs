@@ -16,7 +16,11 @@
  */
 
 import * as assert from 'assert';
-import { GrpcConnection, GrpcTransportClient } from '../../../packages/client/src/remote';
+import { GrpcClient } from '../../../packages/client/src/remote/grpc_client';
+import { RpcClient } from '../../../packages/client/src/remote/rpc_client';
+import { RpcTransportClient } from '../../../packages/client/src/remote/rpc_transport_client';
+import { ServerListProvider } from '../../../packages/client/src/remote/server_list';
+import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
 import { Instance } from '../../../packages/client/src/naming/instance';
 const { sleep } = require('mz-modules');
@@ -25,19 +29,34 @@ const logger = console;
 const serviceName = 'nodejs.grpc.test.' + process.versions.node;
 
 describe('test/naming/grpc_proxy.test.ts', () => {
-  let connection: GrpcConnection;
-  let transportClient: GrpcTransportClient;
+  let connection: RpcClient;
+  let transportClient: RpcTransportClient;
   let proxy: GrpcNamingProxy;
 
   before(async function () {
     this.timeout(10000);
-    connection = new GrpcConnection({
-      serverList: ['127.0.0.1:8848'],
+    const common = normalizeCommonOptions({
+      serverAddr: '127.0.0.1:8848',
       namespace: 'public', // Nacos 3.x default namespace ID
       username: 'nacos',
       password: 'nacos',
+    });
+    const serverList = new ServerListProvider({ common, logger });
+    connection = new RpcClient({
+      common,
+      module: 'naming',
       logger,
-      labels: { source: 'sdk', module: 'naming' },
+      serverList,
+      createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        const target = serverList.getGrpcTarget(server)!;
+        return new GrpcClient({
+          common,
+          server: `${target.host}:${target.port}`,
+          module: 'naming',
+          logger,
+          authHeaders: () => authHeaders,
+        });
+      },
     });
     connection.on('disconnected', (err: any) => {
       logger.warn('[TEST] connection disconnected event:', (err && err.message) || '');
@@ -48,7 +67,7 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     await connection.connect();
     // Wait for the server to register the connection after ConnectionSetupRequest
     await sleep(2000);
-    transportClient = new GrpcTransportClient(connection);
+    transportClient = new RpcTransportClient(connection);
     proxy = new GrpcNamingProxy({
       transportClient,
       namespace: 'public', // Nacos 3.x default namespace ID
