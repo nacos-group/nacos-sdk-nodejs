@@ -102,12 +102,13 @@ describe('test/unit/naming/host_reactor_grpc_errors.test.ts', () => {
     assert.strictEqual(queryCalls, 1);
   });
 
-  it('shares one cold fetch and replays its failure to concurrent callers', async () => {
+  it('[F2] shares one cold fetch and replays its failure to three concurrent callers', async () => {
     const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
     const response = deferred<string>();
     query = () => response.promise;
 
     const settled = Promise.allSettled([
+      reactor.getServiceInfo(serviceName, clusters),
       reactor.getServiceInfo(serviceName, clusters),
       reactor.getServiceInfo(serviceName, clusters),
     ]);
@@ -116,10 +117,11 @@ describe('test/unit/naming/host_reactor_grpc_errors.test.ts', () => {
 
     response.reject(denied);
     const results = await settled;
-    assert.strictEqual(results[0].status, 'rejected');
-    assert.strictEqual(results[1].status, 'rejected');
-    assert.strictEqual((results[0] as PromiseRejectedResult).reason, denied);
-    assert.strictEqual((results[1] as PromiseRejectedResult).reason, denied);
+    assert.strictEqual(results.length, 3);
+    for (const result of results) {
+      assert.strictEqual(result.status, 'rejected');
+      assert.strictEqual((result as PromiseRejectedResult).reason, denied);
+    }
     assert.deepStrictEqual(reactor.getServiceInfoMap, {});
   });
 

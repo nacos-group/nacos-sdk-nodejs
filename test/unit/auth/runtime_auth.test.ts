@@ -24,6 +24,7 @@ import {
 import {
   NacosAuthError,
   NacosConnectionError,
+  NacosLoginResponseError,
   NacosServerError,
 } from '../../../packages/client/src/common/errors';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
@@ -225,7 +226,7 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
-  it('rejects startup when a token has no tokenTtl as a server error', async () => {
+  it('F1: rejects startup when a token has no tokenTtl with a login response error', async () => {
     const auth = createAuth({ username: 'nacos', password: 's3cret' }, async () => ({
       status: 200,
       data: '{"accessToken":"token-no-ttl"}',
@@ -234,6 +235,7 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     await assert.rejects(
       () => auth.login(['10.0.0.1:8848']),
       (error: unknown) =>
+        error instanceof NacosLoginResponseError &&
         error instanceof NacosServerError &&
         !(error instanceof NacosAuthError) &&
         error.message.includes('missing tokenTtl') &&
@@ -243,7 +245,7 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
-  it('rejects startup when tokenTtl is invalid as a server error', async () => {
+  it('F1: rejects startup when tokenTtl is invalid with a login response error', async () => {
     const auth = createAuth({ username: 'nacos', password: 's3cret' }, async () => ({
       status: 200,
       data: '{"accessToken":"token-bad-ttl","tokenTtl":"soon"}',
@@ -251,7 +253,26 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
 
     await assert.rejects(
       () => auth.login(['10.0.0.1:8848']),
-      (error: unknown) => error instanceof NacosServerError && !(error instanceof NacosAuthError),
+      (error: unknown) =>
+        error instanceof NacosLoginResponseError &&
+        !(error instanceof NacosAuthError) &&
+        error.message.includes('invalid tokenTtl'),
+    );
+    auth.close();
+  });
+
+  it('F1: rejects an invalid login JSON body as a login response error without leaking it', async () => {
+    const auth = createAuth({ username: 'nacos', password: 's3cret' }, async () => ({
+      status: 200,
+      data: 'token-secret-not-json',
+    }));
+
+    await assert.rejects(
+      () => auth.login(['10.0.0.1:8848']),
+      (error: unknown) =>
+        error instanceof NacosLoginResponseError &&
+        error.message.includes('not valid JSON') &&
+        !error.message.includes('token-secret-not-json'),
     );
     auth.close();
   });
@@ -299,7 +320,7 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
-  it('AUTH-03: logs in when a username is set even with an empty password', async () => {
+  it('logs in when a username is set even with an empty password', async () => {
     const calls: RecordedRequest[] = [];
     const auth = createAuth({ username: 'nacos' }, async (url, options) => {
       calls.push({ url, options });
@@ -315,7 +336,7 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
-  it('AUTH-08: an empty username stays auth-off even when a password is set', async () => {
+  it('an empty username stays auth-off even when a password is set', async () => {
     const calls: RecordedRequest[] = [];
     const auth = createAuth({ username: '', password: 's3cret' }, async (url, options) => {
       calls.push({ url, options });

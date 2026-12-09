@@ -356,6 +356,22 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     );
   });
 
+  it('[F5] forwards a cold subscription failure to the public error event', async function () {
+    this.timeout(10000);
+    const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        throw denied;
+      }
+      return server.respond(message, type);
+    });
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+
+    client.subscribe('unit.forwarded-error', () => {});
+    await waitUntil(() => errors.includes(denied));
+  });
+
   it('[Naming 1] should notify only the listener of the pushed group', async function () {
     this.timeout(10000);
     server.set('unit.isolation', 'DEFAULT_GROUP', [host('10.0.7.1')]);

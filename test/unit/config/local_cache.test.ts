@@ -471,6 +471,42 @@ describe('test/local_cache.test.ts', () => {
       assert.strictEqual(await client.getConfig('empty-data-id', 'fo-group'), '');
     });
 
+    it('[F7] delivers an empty published string to initial and update notifications', async () => {
+      const client = createGrpcClient();
+      let serverContent = '';
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
+      const received: (string | null)[] = [];
+      client.subscribe(
+        { dataId: 'empty-push-data-id', group: 'fo-group' },
+        (content: string | null) => received.push(content),
+      );
+      await sleep(100);
+      assert.deepStrictEqual(received, ['']);
+
+      serverContent = 'value';
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'empty-push-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
+      await sleep(100);
+      assert.deepStrictEqual(received, ['', 'value']);
+
+      serverContent = '';
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'empty-push-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
+      await sleep(100);
+      assert.deepStrictEqual(received, ['', 'value', '']);
+      assert.strictEqual(
+        (client as any)._grpcFailoverState.get('empty-push-data-id@@fo-group').content,
+        '',
+      );
+    });
+
     it('should return null after remove', async () => {
       const client = createGrpcClient();
       mm((client as any)._grpcConfigProxy, 'remove', async () => true);
@@ -565,6 +601,28 @@ describe('test/local_cache.test.ts', () => {
       assert(state.failoverVersion === null);
       assert(state.content === 'server-config');
       assert(received.includes('server-config'));
+    });
+
+    it('[F4] delivers null when failover is removed and the server reports a missing config', async () => {
+      const client = createGrpcClient();
+      const { key, received } = seedGrpcSubscription(client, 'hot-null-data-id', 'fo-group');
+      const snapshotKey = (client as any)._getSnapshotKey('hot-null-data-id', 'fo-group');
+      const failoverFile = (client as any).snapshot.getFailoverFile(snapshotKey);
+      await mkdirp(path.dirname(failoverFile));
+      await fs.writeFile(failoverFile, 'failover-v1');
+      await (client as any)._checkGrpcLocalFailover();
+      assert((client as any)._grpcFailoverState.get(key).useFailover === true);
+
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => null);
+      await rimraf(failoverFile);
+      await (client as any)._checkGrpcLocalFailover();
+
+      const state = (client as any)._grpcFailoverState.get(key);
+      assert(state.useFailover === false);
+      assert(state.failoverVersion === null);
+      assert.strictEqual(state.content, null);
+      assert.strictEqual(received[received.length - 1], null);
+      assert(received.includes(null));
     });
 
     it('should deliver server push when not in failover mode', async () => {

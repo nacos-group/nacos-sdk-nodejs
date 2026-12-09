@@ -136,6 +136,13 @@ short-TTL run would need a dedicated server setup; the refresh window and the re
 failed refresh remain unit-only. Reconnect replay validation is covered by unit tests, but
 the CI job cannot restart the server to exercise a real disconnect and redo cycle.
 
+A missing or invalid `tokenTtl`, or a login body that is not valid JSON, now fails startup
+as an internal login-response error: public `NacosConfigClient.ready()` and
+`NacosNamingClient.ready()` reject. A refresh during normal operation keeps the previous
+token and retries. Connection failures and server 5xx
+answers keep the Config startup rule: `error` is emitted, `ready()` resolves, and the client
+reconnects (Impl §3.1).
+
 `CON-21` is `Covered`: a fake transport retries a Config query and a Naming query through the
 domain proxies, and the existing generic sequences cover exhaustion.
 
@@ -252,7 +259,7 @@ identities and the wider server matrix stay in
 | NAM-03 | `selectInstances`, `selectOneHealthyInstance` | Filter by health, enabled state, and weight. | U, I | beta | Naming 3 | Partial |
 | NAM-04 | `subscribe: false` | Queries the server, and leaves the cache unchanged. | U | rc | Naming 3 | Pending |
 | NAM-05 | Discovery fails, nothing cached | Rejects. | U | rc | Naming 3 | Covered |
-| NAM-06 | Connection down, view cached | The cached view is served. | U | rc | Naming 3 | Covered |
+| NAM-06 | Connection down, view cached | The cached view is served and the refresh failure reaches `error`. | U | rc | Naming 3 | Covered |
 | NAM-10 | Two instances of one service, one client | Both are visible. | I | rc | Naming 2.2 | Pending |
 | NAM-11 | Deregister one of two | The other stays. | I | rc | Naming 2.2 | Pending |
 | NAM-12 | Register the same `ip:port` again | Replaces that instance. | U | rc | Naming 2.2 | Pending |
