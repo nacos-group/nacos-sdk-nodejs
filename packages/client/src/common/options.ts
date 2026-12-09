@@ -25,6 +25,17 @@ export interface CommonClientOptions {
   password?: string;
   accessKey?: string;
   secretKey?: string;
+  accessKeyId?: string;
+  accessKeySecret?: string;
+  securityToken?: string;
+  alibabaCloudAccessKeyId?: string;
+  alibabaCloudAccessKeySecret?: string;
+  alibabaCloudSecurityToken?: string;
+  alibabaCloudCredentialsUri?: string;
+  securityCredentials?: unknown;
+  securityCredentialsUrl?: string;
+  aliyunCredentialsProvider?: unknown;
+  alibabaCloudCredentialsProvider?: unknown;
   ramRoleName?: string;
   signatureRegionId?: string;
   ssl?: boolean;
@@ -54,6 +65,17 @@ export interface NormalizedCommonOptions {
   password?: string;
   accessKey?: string;
   secretKey?: string;
+  accessKeyId?: string;
+  accessKeySecret?: string;
+  securityToken?: string;
+  alibabaCloudAccessKeyId?: string;
+  alibabaCloudAccessKeySecret?: string;
+  alibabaCloudSecurityToken?: string;
+  alibabaCloudCredentialsUri?: string;
+  securityCredentials?: unknown;
+  securityCredentialsUrl?: string;
+  aliyunCredentialsProvider?: unknown;
+  alibabaCloudCredentialsProvider?: unknown;
   ramRoleName?: string;
   signatureRegionId?: string;
   ssl: boolean;
@@ -140,6 +162,17 @@ export function normalizeCommonOptions(
     password: options.password,
     accessKey,
     secretKey,
+    accessKeyId: options.accessKeyId,
+    accessKeySecret: options.accessKeySecret,
+    securityToken: options.securityToken,
+    alibabaCloudAccessKeyId: options.alibabaCloudAccessKeyId,
+    alibabaCloudAccessKeySecret: options.alibabaCloudAccessKeySecret,
+    alibabaCloudSecurityToken: options.alibabaCloudSecurityToken,
+    alibabaCloudCredentialsUri: options.alibabaCloudCredentialsUri,
+    securityCredentials: options.securityCredentials,
+    securityCredentialsUrl: options.securityCredentialsUrl,
+    aliyunCredentialsProvider: options.aliyunCredentialsProvider,
+    alibabaCloudCredentialsProvider: options.alibabaCloudCredentialsProvider,
     ramRoleName: options.ramRoleName,
     signatureRegionId: options.signatureRegionId,
     ssl: options.ssl ?? false,

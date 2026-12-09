@@ -117,7 +117,7 @@ export class NacosNamingClient extends Base {
         module: 'naming',
         logger: this.logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        createGrpcClient: (server: string) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -127,12 +127,15 @@ export class NacosNamingClient extends Base {
             server: `${target.host}:${target.port}`,
             module: 'naming',
             logger: this.logger,
-            authHeaders: () => authHeaders,
+            // Read at send time so a refreshed token replaces the connection token.
+            authHeaders: () => this._connection!.getAuthHeaders(),
           });
         },
       });
 
       this._transportClient = new RpcTransportClient(this._connection);
+      // A rejected token refresh stops recovery; surface it on the public client.
+      this._connection.on('error', (err) => this.emit('error', err));
 
       const grpcProxy = new GrpcNamingProxy({
         transportClient: this._transportClient,

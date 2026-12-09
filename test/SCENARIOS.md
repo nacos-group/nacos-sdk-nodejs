@@ -61,14 +61,14 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ERR-01 | `publishSingle`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Pending |
-| ERR-02 | `remove`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Pending |
+| ERR-01 | `publishSingle`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Covered |
+| ERR-02 | `remove`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Covered |
 | ERR-03 | `publishConfigCas` | Correct MD5 resolves `true` and the server content changes. Stale MD5 resolves `false` and the server content is unchanged. Any other failure rejects. | U, I | beta | Impl 5.1 | Partial |
 | ERR-04 | Legacy config APIs on gRPC | Each rejects with `NacosUnsupportedError`. | U | beta | Impl 5.3 | Pending |
-| ERR-05 | Failed attempt versus failed call | A failed attempt may be followed by a successful attempt. A finally failed call never becomes success, empty data, or a different error class. A typed business failure is not a protocol `ErrorResponse`. | U | beta | Impl 6 | Pending |
+| ERR-05 | Failed attempt versus failed call | A failed attempt may be followed by a successful attempt. A finally failed call never becomes success, empty data, or a different error class. A typed business failure is not a protocol `ErrorResponse`. | U | beta | Impl 6 | Covered |
 | ERR-06 | Background failure, no `error` listener | The process does not crash. | U | beta | Impl 6 | Pending |
 | ERR-07 | Any error | Has a stable `code`, and keeps the cause. | U | beta | Impl 6 | Pending |
-| ERR-08 | Server error fields | `resultCode` and `errorCode` are preserved. | U | beta | Impl 6 | Partial |
+| ERR-08 | Server error fields | `resultCode` and `errorCode` are preserved. | U | beta | Impl 6 | Covered |
 
 ## Connection
 
@@ -92,9 +92,9 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-16 | Reconnect resets abilities | No value carries over. | U | beta | Runtime 4 | Covered |
 | CON-17 | Server restart | The original clients recover. | R | rc | Runtime 3.2 | Pending |
 | CON-18 | TLS with a private CA and with a client certificate | A real `@grpc/grpc-js` TLS fixture accepts a trusted CA and a valid client certificate; an untrusted CA, a hostname mismatch, and a missing or wrong client certificate map to `NacosConnectionError` and clean up the connection. | U, I | rc | Runtime 6 | Covered |
-| CON-19 | Config write replay policy | A publish/cas whose attempt fails with a connection failure, unknown result, or protocol `ErrorResponse` is retried within the budget; a later successful attempt completes the call. If all attempts fail the call rejects. A CAS retry after an applied write may return `false`; this false negative is asserted on the call's final outcome. | U | beta | Runtime 3.5, Impl 5.1 | Pending |
-| CON-20 | Protocol `ErrorResponse` and typed business failures | A protocol `ErrorResponse` is retried within the budget; a later success completes the call. If all attempts fail, the call rejects with the final server error and preserves its fields. A typed business response is returned to the domain layer and is not retried by the runtime. Attempt count and outcome are asserted. | U | beta | Runtime 3.5 | Pending |
-| CON-21 | Read retry with mixed attempts | A Config query and a Naming query retry on a connection-class failure or a protocol `ErrorResponse` within the budget. A later success completes the call; an exhausted sequence rejects with the documented final error. Assert attempt count and final outcome. | U | beta | Runtime 3.5 | Pending |
+| CON-19 | Config write replay policy | A publish/cas whose attempt fails with a connection failure, unknown result, or protocol `ErrorResponse` is retried within the budget; a later successful attempt completes the call. If all attempts fail the call rejects. A CAS retry after an applied write may return `false`; this false negative is asserted on the call's final outcome. | U | beta | Runtime 3.5, Impl 5.1 | Covered |
+| CON-20 | Protocol `ErrorResponse` and typed business failures | A protocol `ErrorResponse` is retried within the budget; a later success completes the call. If all attempts fail, the call rejects with the final server error and preserves its fields. A typed business response is returned to the domain layer and is not retried by the runtime. Attempt count and outcome are asserted. | U | beta | Runtime 3.5 | Covered |
+| CON-21 | Read retry with mixed attempts | A Config query and a Naming query retry on a connection-class failure or a protocol `ErrorResponse` within the budget. A later success completes the call; an exhausted sequence rejects with the documented final error. Assert attempt count and final outcome. | U | beta | Runtime 3.5 | Partial |
 | CON-22 | `getServerStatus()` | Reports UP and DOWN during normal operation, an outage, and recovery, and follows the public contract after `close()`. Querying status does not create a connection. | U, R | rc | Impl 5.2 | Pending |
 
 ## Authentication
@@ -102,25 +102,34 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | AUTH-01 | Read-write identity | The functional suite passes. | I | beta | Runtime 5.1 | Partial |
-| AUTH-02 | v3 login | The v3 path is used. | U | beta | Runtime 5.1 | Pending |
-| AUTH-03 | v3 answers 404 or 501 | Falls back to v1. | U | beta | Runtime 5.1 | Pending |
+| AUTH-02 | v3 login | The v3 path is used. | U | beta | Runtime 5.1 | Covered |
+| AUTH-03 | v3 answers 404 or 501 | Falls back to v1. | U | beta | Runtime 5.1 | Covered |
 | AUTH-04 | Wrong password | `ready()` rejects with `NacosAuthError`, and the client stops. | I | beta | Runtime 5.4 | Covered |
-| AUTH-05 | Anonymous, auth on | Calls reject with `NacosAuthError`. | I | beta | Impl 6 | Pending |
-| AUTH-06 | Identity with no permission | Rejects. Not a timeout, empty data, or snapshot. | I | beta | Impl 6 | Pending |
+| AUTH-05 | Anonymous, auth on | Calls reject with `NacosAuthError`. | I | beta | Impl 6 | Partial |
+| AUTH-06 | Identity with no permission | Rejects. Not a timeout, empty data, or snapshot. | I | beta | Impl 6 | Partial |
 | AUTH-07 | Read-only identity | Reads pass and writes reject. | I | beta | Impl 6 | Pending |
 | AUTH-08 | Auth off on the server | No token header. No refresh runs. | U | beta | Runtime 5.1 | Covered |
-| AUTH-09 | Token refresh timing | Refreshes inside the window, with jitter. | U | beta | Runtime 5.2 | Pending |
-| AUTH-10 | Short token TTL | Reads, writes, registration, and subscription keep working. | R | beta | Runtime 5.2 | Pending |
-| AUTH-11 | Refresh, server unreachable | Keeps the token and retries. | U | beta | Runtime 5.2 | Pending |
-| AUTH-12 | Refresh, credentials rejected | `error` is emitted, and later requests reject. | U | beta | Runtime 5.2 | Pending |
-| AUTH-13 | 403 response | The attempt that got the 403 fails and refresh is marked, at most once per 60 seconds. If the call ultimately fails it rejects with `NacosAuthError`; a later attempt after a successful refresh may complete the call. | U | beta | Runtime 5.2 | Pending |
-| AUTH-14 | AK/SK over gRPC | Options match `aliyun_auth`, on Config and Naming. | U | beta | Runtime 5.3 | Pending |
+| AUTH-09 | Token refresh timing | Refreshes inside the window, with jitter. | U | beta | Runtime 5.2 | Covered |
+| AUTH-10 | Short token TTL | Reads, writes, registration, and subscription keep working. | R | beta | Runtime 5.2 | Partial |
+| AUTH-11 | Refresh, server unreachable | Keeps the token and retries. | U | beta | Runtime 5.2 | Covered |
+| AUTH-12 | Refresh, credentials rejected | `error` is emitted, and later requests reject. | U | beta | Runtime 5.2 | Covered |
+| AUTH-13 | 403 response | The attempt that got the 403 fails and refresh is marked, at most once per 60 seconds. If the call ultimately fails it rejects with `NacosAuthError`; a later attempt after a successful refresh may complete the call. | U | beta | Runtime 5.2 | Covered |
+| AUTH-14 | AK/SK over gRPC | Options match `aliyun_auth`, on Config and Naming. | U | beta | Runtime 5.3 | Covered |
 | AUTH-15 | AK/SK on a real MSE instance | Works end to end. | I | ga | Runtime 5.3 | Documented gap |
 | AUTH-16 | Secrets in logs and errors | Passwords, tokens, and keys do not appear. | U | beta | Impl 6 | Covered |
-| AUTH-17 | Reconnect and redo | The same identity is kept, with no new client. | R | rc | Runtime 5 | Pending |
+| AUTH-17 | Reconnect and redo | The same identity is kept, with no new client. | R | rc | Runtime 5 | Partial |
 
 AUTH-15 needs an MSE account, which CI does not have. Maintainers have been asked to help at
-rc. Without that, release notes must say that only signature vectors were tested.
+rc. Without that, release notes must say that only signature vectors were tested. Dynamic
+credential rotation (provider refresh, `Expiration` window, STS token updates) is covered by
+unit tests; the real MSE end-to-end path is still unverified.
+
+`AUTH-05`, `AUTH-06`, `AUTH-10`, and `AUTH-17` are `Partial`: the unit suite checks the
+rejection class, the snapshot bypass, and the refreshed-token header path, but the integration
+or reliability layer has not run against a live 3.x server here. For `AUTH-06`, a startup auth
+rejection reaches `getConfig` as `NacosAuthError` and never reads the snapshot in unit tests;
+the live no-permission identity case still needs the integration suite. `CON-21` is `Partial`:
+the mixed-attempt sequence is asserted for a Naming payload; a Config query sequence is not.
 
 ## Wire Contract
 
@@ -129,7 +138,7 @@ rc. Without that, release notes must say that only signature vectors were tested
 | WIRE-01 | Request and response JSON | Matches vectors generated by Java. | W | beta | Test 2.2 | Pending |
 | WIRE-02 | Fields that default to `false` or `true` | `healthy` and `enabled` survive the codec. | W | beta | Test 2.2 | Covered |
 | WIRE-03 | Type registry | Every request and response in use is registered, including `PersistentInstanceRequest`, `BatchInstanceRequest`, and `NotifySubscriberResponse`. | W | beta | Runtime 3.1 | Covered |
-| WIRE-04 | AK/SK signatures | Match fixed vectors. | W | beta | Runtime 5.3 | Pending |
+| WIRE-04 | AK/SK signatures | Match fixed vectors. | W | beta | Runtime 5.3 | Covered |
 
 ## Config
 

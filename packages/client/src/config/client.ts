@@ -136,7 +136,7 @@ export class DataClient extends Base implements BaseClient {
         module: 'config',
         logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        createGrpcClient: (server: string) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -146,12 +146,14 @@ export class DataClient extends Base implements BaseClient {
             server: `${target.host}:${target.port}`,
             module: 'config',
             logger,
-            authHeaders: () => authHeaders,
+            // Read at send time so a refreshed token replaces the connection token.
+            authHeaders: () => this._grpcConnection!.getAuthHeaders(),
           });
         },
       });
 
       this._grpcTransportClient = new RpcTransportClient(this._grpcConnection);
+      this._grpcConnection.on('error', (err) => this.throwError(err));
 
       this._grpcOpQueue = new KeyedAsyncQueue();
 
@@ -716,6 +718,8 @@ export class DataClient extends Base implements BaseClient {
       snapshot: this.snapshot,
       fetchFromServer: () => this._grpcConfigProxy!.getConfig(dataId, group, tenant),
       readSnapshotFallback: () => this.snapshot.get(key),
+      // Rejected credentials are not a server outage: never serve a snapshot for them.
+      isFatalError: (err) => err instanceof NacosAuthError,
       onServerError: (err) => this.throwError(err),
       clearSnapshot: () => this.snapshot.delete(key),
     });

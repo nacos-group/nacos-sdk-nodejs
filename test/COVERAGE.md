@@ -32,7 +32,7 @@ Update this file in the same PR as any change to the public surface.
 | `subscribe` | CFG-11, CFG-12, CFG-20, CFG-25, CFG-33, CFG-35, CFG-36, CFG-37, CFG-38, CFG-39, CFG-49, CFG-50, CFG-51, CFG-52, CFG-56, CFG-57 |
 | `unSubscribe` | CFG-29, CFG-30, CFG-31, CFG-53, CFG-54, CFG-58 |
 | `publishSingle` | CFG-01, ERR-01, CON-19, CON-20, BND-01, AUTH-07 |
-| `publishConfigCas` | ERR-03, CON-19, CON-20 |
+| `publishConfigCas` | ERR-03, ERR-08, CON-19, CON-20 |
 | `remove` | CFG-02, CFG-03, ERR-02, CON-19, AUTH-07 |
 | `addConfigFilter` | CFG-40, CFG-41, CFG-42, CFG-43, CFG-44, CFG-45, CFG-46, CFG-47, CFG-59, CFG-60, CFG-61, CFG-68 |
 | `close()` | LC-05, LC-06, LC-07, CFG-30, CFG-46, CFG-55 |
@@ -65,6 +65,7 @@ Update this file in the same PR as any change to the public surface.
 | `namespace` | LC-09, ISO-01 |
 | `username`, `password` | AUTH-01, AUTH-04, ISO-04 |
 | `accessKey`, `secretKey`, `ramRoleName`, `signatureRegionId` | AUTH-14, AUTH-15, WIRE-04 |
+| `accessKeyId`, `accessKeySecret`, `securityToken`, `alibabaCloud*`, `securityCredentials`, `securityCredentialsUrl`, credential providers | AUTH-14, WIRE-04 | Includes rotation on the maintenance timer, `Expiration`-based refresh, per-URL caching for metadata credentials, and keeping static AK/SK off that timer. |
 | `ssl`, `tls` | CON-18 |
 | `grpcPortOffset` | CON-06 |
 | `requestTimeout` | CON-13, CON-15 |
@@ -79,7 +80,7 @@ Update this file in the same PR as any change to the public surface.
 | `NacosConnectionError` | CON-13, CON-18 |
 | `NacosTimeoutError` | CON-14, CON-15 |
 | `NacosServerError` | ERR-01, ERR-02, ERR-08 |
-| `NacosAuthError` | AUTH-04, AUTH-05, AUTH-06, CFG-09 |
+| `NacosAuthError` | AUTH-04, AUTH-05, AUTH-06, AUTH-13, CFG-09 |
 | `NacosValidationError` | BND-01, BND-03, BND-04 |
 | `NacosUnsupportedError` | ERR-04, HTTP-03 |
 | `error` event | ERR-06, LC-04, AUTH-12, NAM-46, NAM-68, CFG-64, CFG-65 |
@@ -130,18 +131,19 @@ compatibility is verified against the released `v2.6.3` baseline.
 | File | Gate | Scenarios it helps | Notes |
 | --- | --- | --- | --- |
 | `test/contract/payload_codec.test.ts` | `test:contract` | WIRE-01 | Moved from `nacos-common`. Fixed vectors only; Java vectors still pending. |
-| `test/unit/auth/runtime_auth.test.ts` | `test:unit` | AUTH-04, AUTH-08, AUTH-16, CON-05, CON-18 | v1 login seam: no request without credentials, token headers, contextPath/TLS, 401/403 rejection, auth-off, lenient network failures, and no secrets in logs or errors. |
+| `test/unit/auth/runtime_auth.test.ts` | `test:unit` | AUTH-02, AUTH-03, AUTH-04, AUTH-08, AUTH-09, AUTH-11, AUTH-12, AUTH-13, AUTH-14, AUTH-16, CON-05, CON-18, WIRE-04 | v3 login with the v1 `users/login` fallback on 404/501 (initial and refresh), per-server iteration, token+ttl parsing, auth-off, rejected and unreachable classification, refresh timing with both jitter bounds, the 60s stale-token guard, a no-token refresh stopping the loop, close during login discarding the token and timer, AK/SK fixed vectors including v4, dynamic provider rotation and `Expiration` windows, URL credential caching, invalid credential bodies retaining the last usable keys, static credentials staying off the timer, credential-provider failure retaining old keys, and redaction of rotating secrets and STS tokens. |
 | `test/unit/common/options.test.ts` | `test:unit` | CON-08, BND-02, BND-05, LC-08 | Shared option normalization: endpoint precedence, required address, deprecated aliases, transport defaults, and TLS pass-through. |
 | `test/unit/remote/grpc_client.test.ts` | `test:unit` | CON-01, CON-02, CON-03, CON-04, CON-05, CON-10 | Controlled channel handshake: negotiation wait, SetupAck timeout, setup fields and client version, ConnectReset/ClientDetection ACKs, and auth error mapping. |
-| `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, CON-16, LC-06, AUTH-04, AUTH-17 | State machine, reconnect backoff, ConnectReset preference, health check, endpoint-removal reconnect, push-handler reinstall, and login headers per connection. |
-| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | CON-11, CON-14, CON-19, CON-20, LC-06, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, and typed business responses that are not retried. |
-| `test/unit/remote/rpc_transport_client.test.ts` | `test:unit` | AUTH-17 | Every request carries the login headers of the current connection. |
+| `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, CON-16, LC-06, AUTH-04, AUTH-17 | State machine, reconnect backoff, ConnectReset preference, health check, endpoint-removal reconnect, push-handler reinstall, login headers per connection, and the shutdown reason carried into later requests. |
+| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | AUTH-13, CON-11, CON-14, CON-19, CON-20, CON-21, LC-06, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, a final 403 preserving its fields, and typed business responses that are not retried. |
+| `test/unit/remote/rpc_transport_client.test.ts` | `test:unit` | AUTH-10, AUTH-13, AUTH-17 | Every request carries the login headers of the current connection; a later request uses the refreshed token on the same connection; a typed 401/403 marks the token stale through both `request` and `requestOnce`. |
 | `test/unit/remote/server_list.test.ts` | `test:unit` | CON-06, CON-07 | Fixed-list rotation, grpcPortOffset/contextPath normalization, endpoint refresh, failed-refresh retention, and reconnect after the current server is removed. |
 | `test/unit/remote/payload_codec.test.ts` | `test:unit` | WIRE-02, WIRE-03 | Strict unknown-type rejection, full runtime registry round-trip, and false/true codec defaults. |
 | `test/unit/config/local_cache.test.ts` | `test:unit` | CFG-04 to CFG-08, CFG-11, CFG-13, CFG-15, CFG-16, CFG-23, CFG-30, CFG-32, CFG-50, CFG-53, LC-06, ERR-08 | Base for the pipeline tests. The blank-content case now asserts deletion, matching #154. |
-| `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, PKG-02, HTTP-02, AUTH-04, LC-04, ISO-01, ISO-02, ISO-04, ISO-05, ISO-06 | Public Config wrapper: direct `DataClient` by default, cluster only on explicit `options.cluster` with an address/namespace/username-scoped name, request delegation, parameter checks, subscriptions, ready failure semantics, and construction-level client isolation. Does not establish cross-process data separation. |
+| `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, PKG-02, HTTP-02, AUTH-04, AUTH-06, LC-04, ISO-01, ISO-02, ISO-04, ISO-05, ISO-06 | Public Config wrapper: direct `DataClient` by default, cluster only on explicit `options.cluster` with an address/namespace/username-scoped name, request delegation, parameter checks, subscriptions, ready failure semantics, a startup auth rejection not masked by a snapshot, and construction-level client isolation. Does not establish cross-process data separation. |
 | `test/unit/config/client_worker_http_errors.test.ts` | `test:unit` | HTTP-02 | Restores legacy HTTP remove/query errors, empty server list, polling error events, sync timeout diagnostics, and synchronous/asynchronous custom decoding without an external ACM endpoint. |
-| `test/unit/config/publish_config_cas.test.ts` | `test:unit` | ERR-03 | Server-free; now runs on every PR. |
+| `test/unit/config/publish_config_cas.test.ts` | `test:unit` | ERR-01, ERR-02, ERR-03, ERR-08, AUTH-05, CON-19 | Server-free; runs on every PR. Covers CAS in both transports, gRPC publish/remove/getConfig error classes with preserved fields, conflict-only `false`, a typed batch-listen rejection, and a CAS retry after an applied write resolving `false`. |
+| `test/unit/config/disaster_recovery.test.ts` | `test:unit` | AUTH-06 | Rejected credentials reject instead of serving a snapshot; an unreachable server still falls back to the snapshot. |
 | `test/unit/config/snapshot.test.ts` | `test:unit` | CFG-05 | Now runs on every PR. The empty-save case follows #154: saving empty content removes the snapshot. |
 | `test/unit/config/utils.test.ts` | `test:unit` | - | Unchanged behavior. |
 | `test/unit/naming/client_http_server_addr.test.ts` | `test:unit` | CON-08 | Public HTTP naming with only `serverAddr`, only the deprecated `serverList`, both names, and endpoint precedence; asserts the destination server, not just the normalizer. |
@@ -174,7 +176,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/package/verify.js` | `test:package` | PKG-01 to PKG-07 | Clean installation of four actual tarballs; CJS and ESM through all six entries; explicit runtime public export lists and strict consumer types with `skipLibCheck=false` under node/node16 resolution, including negative arguments/options/listeners/internal imports through new and bridge entries; bridge/model identity, actual public Config delegation and bounded natural exit over controlled workers; blocked internal paths and missing codec. `PKG_OLD_NODE=1` verifies client-specific rejection on Node 16.20.2 with compatible npm 8.19.4. Does not complete real gRPC LC-07. |
 
 The migration accounts for 23 formal package test files at its base: 17 moves,
-four rewritten replacements and two removals with reasons. All 42 current formal
+four rewritten replacements and two removals with reasons. All 43 current formal
 suite files are collected by CI. The three formerly skipped HTTP Config cases
 now assert unchanged legacy stub results: batch retrieval/query return `null`,
 aggregate publish returns `true`, and aggregate remove returns `null`. Their old

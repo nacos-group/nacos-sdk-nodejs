@@ -73,6 +73,8 @@ export class RpcClient extends EventEmitter {
   private generation = 0;
   private recoveryPromise: Promise<void> | null = null;
   private connectionAbilities: Record<string, boolean> = {};
+  /** The reason the client stopped, so later callers see the original failure. */
+  private shutdownError: Error | undefined;
   private readonly serverPushHandlers = new Map<string, (request: any) => any>();
   private readonly onServerListReconnect = (): void => {
     if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
@@ -81,13 +83,20 @@ export class RpcClient extends EventEmitter {
     );
   };
   private readonly onServerListError = (error: unknown): void => this.emitError(error);
+  private readonly onAuthError = (error: unknown): void => this.emitError(error);
 
   constructor(options: RpcClientOptions) {
     super();
     this.options = options;
     this.codec = options.codec || new PayloadCodec();
     this.auth =
-      options.auth || new NacosRuntimeAuth({ common: options.common, logger: options.logger });
+      options.auth ||
+      new NacosRuntimeAuth({
+        common: options.common,
+        logger: options.logger,
+        getServers: () => this.options.serverList.getServers(),
+      });
+    this.auth.on?.('error', this.onAuthError);
     this.baseDelay = options.reconnectBaseDelay ?? DEFAULT_RECONNECT_BASE_DELAY;
     this.maxDelay = options.reconnectMaxDelay ?? DEFAULT_RECONNECT_MAX_DELAY;
     this.healthCheckIdle = options.healthCheckIdle ?? DEFAULT_HEALTH_CHECK_IDLE;
@@ -114,8 +123,20 @@ export class RpcClient extends EventEmitter {
     return this.options.common.requestTimeout;
   }
 
-  /** Headers from the login of the current connection. */
-  getAuthHeaders(): Record<string, string> {
+  /** The error that stopped the client, when it was stopped by a failure. */
+  getShutdownError(): Error | undefined {
+    return this.shutdownError;
+  }
+
+  private shutdownFailure(): Error {
+    return this.shutdownError ?? new NacosConnectionError('RPC client is shut down');
+  }
+
+  /** Headers for the current connection and the targeted resource. */
+  getAuthHeaders(requestType?: string, body?: any): Record<string, string> {
+    if (this.auth.getHeaders) {
+      return this.auth.getHeaders(this.options.module, requestType, body);
+    }
     return this.currentAuthHeaders;
   }
 
@@ -131,7 +152,7 @@ export class RpcClient extends EventEmitter {
 
   async connect(): Promise<void> {
     if (this._state === 'SHUTDOWN') {
-      throw new NacosConnectionError('RPC client is shut down');
+      throw this.shutdownFailure();
     }
     this._state = 'STARTING';
     const generation = this.nextGeneration();
@@ -145,7 +166,7 @@ export class RpcClient extends EventEmitter {
     } catch (error) {
       if (error instanceof NacosAuthError) {
         // Rejected credentials will not recover by retrying and can lock the account.
-        this.close();
+        this.close(error);
         throw error;
       }
       if (!this.isCurrentGeneration(generation)) {
@@ -170,7 +191,7 @@ export class RpcClient extends EventEmitter {
 
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       if (this._state === 'SHUTDOWN') {
-        throw new NacosConnectionError('RPC client is shut down');
+        throw this.shutdownFailure();
       }
       if (attempt > 0 && budget > 0 && Date.now() - start >= budget) break;
 
@@ -182,6 +203,10 @@ export class RpcClient extends EventEmitter {
           break;
         }
         await this.waitForRunning(remaining);
+        // waitForRunning also resolves on 'closed', which narrows only at runtime.
+        if ((this._state as RpcClientState) === 'SHUTDOWN') {
+          throw this.shutdownFailure();
+        }
         if (this._state !== 'RUNNING' || !this.transport) {
           lastKind = 'none';
           lastError = new NacosConnectionError('RPC client is not running');
@@ -193,6 +218,7 @@ export class RpcClient extends EventEmitter {
         const response = await this.transport.request(payload, timeoutMs);
         const decoded = this.codec.decode(response);
         if (decoded.type !== 'ErrorResponse') {
+          this.markAuthFailure(decoded.body);
           this.lastActivity = Date.now();
           return response;
         }
@@ -206,6 +232,11 @@ export class RpcClient extends EventEmitter {
           void this.startRecovery(lastError);
         }
       } catch (error) {
+        if (error instanceof NacosAuthError) {
+          // Local rejection before the attempt is sent, for example a token that
+          // was rejected by a refresh. Retrying cannot recover it.
+          throw error;
+        }
         if (!(error instanceof NacosConnectionError)) {
           sentAny = true;
         }
@@ -214,6 +245,9 @@ export class RpcClient extends EventEmitter {
       }
     }
 
+    if (this._state === 'SHUTDOWN') {
+      throw this.shutdownFailure();
+    }
     throw this.finalError(sentAny, lastKind, lastServerBody, lastError);
   }
 
@@ -221,6 +255,9 @@ export class RpcClient extends EventEmitter {
     payload: Payload,
     timeoutMs: number = this.options.common.requestTimeout,
   ): Promise<Payload> {
+    if (this._state === 'SHUTDOWN') {
+      throw this.shutdownFailure();
+    }
     if (this._state !== 'RUNNING' || !this.transport) {
       throw new NacosConnectionError('RPC client is not running');
     }
@@ -228,11 +265,15 @@ export class RpcClient extends EventEmitter {
       const response = await this.transport.request(payload, timeoutMs);
       const decoded = this.codec.decode(response);
       if (decoded.type !== 'ErrorResponse') {
+        this.markAuthFailure(decoded.body);
         this.lastActivity = Date.now();
         return response;
       }
       throw this.toServerError(decoded.body);
     } catch (error) {
+      if ((this._state as RpcClientState) === 'SHUTDOWN') {
+        throw this.shutdownFailure();
+      }
       if (error instanceof NacosServerError || error instanceof NacosConnectionError) {
         throw error;
       }
@@ -244,6 +285,9 @@ export class RpcClient extends EventEmitter {
   }
 
   streamWrite(payload: Payload): void {
+    if (this._state === 'SHUTDOWN') {
+      throw this.shutdownFailure();
+    }
     if (this._state !== 'RUNNING' || !this.transport) {
       throw new NacosConnectionError('RPC client is not running');
     }
@@ -342,11 +386,28 @@ export class RpcClient extends EventEmitter {
   private handleAttemptFailure(error: unknown): void {
     this.emitError(error);
     if (error instanceof NacosAuthError) {
-      this.close();
+      this.close(error);
       return;
     }
     if (this._state === 'SHUTDOWN') return;
     this.scheduleReconnect();
+  }
+
+  /**
+   * Nacos can report an expired token on a typed response instead of the
+   * protocol ErrorResponse. Mark it for refresh without changing the response
+   * the domain layer receives; markTokenStale applies the 60s throttle.
+   */
+  private markAuthFailure(body: any): void {
+    if (!body) return;
+    if (
+      body.resultCode === 401 ||
+      body.resultCode === 403 ||
+      body.errorCode === 401 ||
+      body.errorCode === 403
+    ) {
+      this.auth.markTokenStale?.();
+    }
   }
 
   private toServerError(body: any): NacosServerError {
@@ -358,6 +419,8 @@ export class RpcClient extends EventEmitter {
       body.errorCode === 401 ||
       body.errorCode === 403
     ) {
+      // A 403 marks the token for refresh, at most once per 60 seconds.
+      this.auth.markTokenStale?.();
       return new NacosAuthError(message, options);
     }
     return new NacosServerError(message, options);
@@ -381,7 +444,10 @@ export class RpcClient extends EventEmitter {
     return new NacosConnectionError('request was not sent', { cause: lastError });
   }
 
-  close(): void {
+  close(reason?: Error): void {
+    if (reason && !this.shutdownError) {
+      this.shutdownError = reason;
+    }
     if (this._state === 'SHUTDOWN') return;
     this._state = 'SHUTDOWN';
     this.nextGeneration();
@@ -392,6 +458,7 @@ export class RpcClient extends EventEmitter {
     this.options.serverList.removeListener('reconnect', this.onServerListReconnect);
     this.options.serverList.removeListener('error', this.onServerListError);
     this.options.serverList.close();
+    this.auth.close?.();
     this.emit('closed');
   }
 
@@ -402,12 +469,17 @@ export class RpcClient extends EventEmitter {
     if (!this.isCurrentGeneration(generation)) {
       throw new NacosConnectionError('RPC client is shut down');
     }
-    const authHeaders = await this.auth.login(server);
+    const current = this.options.serverList.getCurrent();
+    const allServers = this.options.serverList.getServers();
+    const loginServers = current
+      ? [current, ...allServers.filter((item) => item !== current)]
+      : allServers;
+    const login = await this.auth.login(loginServers);
     if (!this.isCurrentGeneration(generation)) {
       throw new NacosConnectionError('RPC client is shut down');
     }
-    this.currentAuthHeaders = authHeaders;
-    const transport = this.options.createGrpcClient(server, authHeaders);
+    this.currentAuthHeaders = login.headers;
+    const transport = this.options.createGrpcClient(server, login.headers);
     this.transport = transport;
     transport.on('disconnected', (error?: Error) => {
       if (this.transport === transport) this.handleTransportDisconnect(error);
@@ -522,8 +594,10 @@ export class RpcClient extends EventEmitter {
               void this.startRecovery(this.toServerError(decoded.body));
               return;
             }
+            this.markAuthFailure(decoded.body);
             continue;
           }
+          this.markAuthFailure(decoded.body);
           if (this.isSuccessResponse(decoded.body)) {
             this.lastActivity = Date.now();
             return;

@@ -5,6 +5,7 @@ import { ServerListProvider } from '../../../packages/client/src/remote/server_l
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import {
+  NacosAuthError,
   NacosConnectionError,
   NacosErrorCode,
   NacosServerError,
@@ -63,6 +64,7 @@ function createRpc(
   servers: string[],
   transports: Record<string, ScriptedTransport>,
   requestTimeout = 100,
+  auth?: any,
 ) {
   const common = normalizeCommonOptions({ serverAddr: servers.join(','), requestTimeout });
   const provider = new ServerListProvider({ common, logger });
@@ -72,6 +74,7 @@ function createRpc(
     module: 'naming',
     logger,
     serverList: provider,
+    auth,
     createGrpcClient: (server: string) => {
       created.push(server);
       return transports[server] || new ScriptedTransport([{ kind: 'ok' }]);
@@ -155,6 +158,31 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
       (error: unknown) =>
         error instanceof NacosTimeoutError && error.code === NacosErrorCode.CONNECTION_LOST,
     );
+    rpc.close();
+  });
+
+  it('AUTH-13: a call that keeps getting 403 rejects with NacosAuthError', async () => {
+    const transport = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 403, resultCode: 403, message: 'forbidden' } },
+    ]);
+    let staleMarks = 0;
+    const auth = {
+      async login(servers: string[]) {
+        return { server: servers[0], headers: { accessToken: 'token' } };
+      },
+      markTokenStale() {
+        staleMarks += 1;
+      },
+    };
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 100, auth);
+    await rpc.connect();
+
+    await assert.rejects(
+      () => rpc.request(payload, 20),
+      (error: unknown) =>
+        error instanceof NacosAuthError && error.resultCode === 403 && error.errorCode === 403,
+    );
+    assert.ok(staleMarks > 0, 'a 403 must mark the token for refresh');
     rpc.close();
   });
 
