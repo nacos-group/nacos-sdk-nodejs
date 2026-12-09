@@ -156,6 +156,10 @@ export class NacosNamingClient extends Base {
         this._hostReactor.processServiceJSON(json);
       });
     }
+
+    // A cold subscription or background refresh failure stays visible on the
+    // public client, whichever transport produced it.
+    this._hostReactor.on('error', (err: Error) => this.emit('error', err));
   }
 
   async _init(): Promise<void> {

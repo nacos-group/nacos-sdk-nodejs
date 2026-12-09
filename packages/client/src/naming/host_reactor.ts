@@ -253,12 +253,18 @@ export class HostReactor extends Base {
 
     const serviceInfo = this._serviceInfoMap.get(key);
     if (!serviceInfo) {
+      if (this.options.transport !== 'grpc') {
+        // Legacy HTTP reports a cold failure through `error` and resolves with
+        // an empty view; only gRPC propagates the failure to the caller.
+        return await this._getColdHttpServiceInfo(serviceName, clusters, key);
+      }
       if (this._updatingSet.has(key)) {
         // Share the in-flight cold fetch; its failure is replayed to every waiter.
         await waitForEvent(this, `${key}_updated`);
         const updateError = this._updateErrors.get(key);
         if (updateError) {
-          this._updateErrors.delete(key);
+          // Keep the error until the next cold start or close, so every waiter
+          // of this failed fetch observes the same rejection.
           throw updateError;
         }
       } else {
@@ -279,6 +285,36 @@ export class HostReactor extends Base {
     } else if (this._updatingSet.has(key)) {
       // wait for updating to complete
       await waitForEvent(this, `${key}_changed`);
+    }
+    this._scheduleUpdateIfAbsent(serviceName, clusters);
+    return this._serviceInfoMap.get(key);
+  }
+
+  private async _getColdHttpServiceInfo(
+    serviceName: string,
+    clusters: string,
+    key: string,
+  ): Promise<ServiceInfo | undefined> {
+    if (!this._serviceInfoMap.has(key)) {
+      this._serviceInfoMap.set(
+        key,
+        new ServiceInfo({
+          name: serviceName,
+          clusters,
+          hosts: [],
+        }),
+      );
+    }
+    if (this._updatingSet.has(key)) {
+      await waitForEvent(this, `${key}_updated`);
+    } else {
+      this._updatingSet.add(key);
+      try {
+        await this.updateServiceNow(serviceName, clusters);
+      } finally {
+        this._updatingSet.delete(key);
+        this.emit(`${key}_updated`);
+      }
     }
     this._scheduleUpdateIfAbsent(serviceName, clusters);
     return this._serviceInfoMap.get(key);
@@ -387,6 +423,7 @@ export class HostReactor extends Base {
       this._pushReceiver.close();
     }
     this._updatingSet.clear();
+    this._updateErrors.clear();
 
     for (const key of this._futureMap.keys()) {
       const task = this._futureMap.get(key)!;

@@ -43,7 +43,7 @@ import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
 import { ServerListProvider } from '../remote/server_list';
-import { NacosAuthError } from '../common/errors';
+import { NacosAuthError, NacosLoginResponseError } from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as assert from 'assert';
 import * as path from 'path';
@@ -209,7 +209,9 @@ export class DataClient extends Base implements BaseClient {
       await this._grpcConnection!.connect();
       this.ready(true);
     } catch (error) {
-      if (error instanceof NacosAuthError) {
+      // Rejected credentials and an unusable login payload will not recover by
+      // retrying; every other startup failure keeps the reconnect behavior.
+      if (error instanceof NacosAuthError || error instanceof NacosLoginResponseError) {
         this._grpcConnection!.close();
         this.ready(error);
         return;
@@ -918,7 +920,7 @@ export class DataClient extends Base implements BaseClient {
           if (result.source !== 'server') {
             return;
           }
-          const content = result.content === null ? '' : result.content;
+          const content = result.content;
           state.useFailover = false;
           state.failoverVersion = null;
           if (content !== state.content) {

@@ -18,7 +18,12 @@
 import { EventEmitter } from 'events';
 import * as urllib from 'urllib';
 import { parseServerAddress } from '../address';
-import { NacosAuthError, NacosConnectionError, NacosServerError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosLoginResponseError,
+  NacosServerError,
+} from '../common/errors';
 import { NacosLogger, NormalizedCommonOptions } from '../common/options';
 import { calculateV4SigningKey, hmacSha1 } from './config_auth';
 
@@ -362,7 +367,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
       json = JSON.parse(response.data);
     } catch (_error) {
       // Never log the response body: it may contain a token.
-      throw new NacosServerError('login response is not valid JSON', {
+      throw new NacosLoginResponseError('login response is not valid JSON', {
         resultCode: toStatus(response),
       });
     }
@@ -372,13 +377,13 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     // A malformed TTL is a server fault, not a rejected credential. Startup
     // still fails, but a running refresh keeps its current token and retries.
     if (json.tokenTtl === undefined || json.tokenTtl === null || json.tokenTtl === '') {
-      throw new NacosServerError('login response is missing tokenTtl', {
+      throw new NacosLoginResponseError('login response is missing tokenTtl', {
         resultCode: toStatus(response),
       });
     }
     const tokenTtl = Number(json.tokenTtl);
     if (!Number.isFinite(tokenTtl) || tokenTtl <= 0) {
-      throw new NacosServerError('login response has an invalid tokenTtl', {
+      throw new NacosLoginResponseError('login response has an invalid tokenTtl', {
         resultCode: toStatus(response),
       });
     }
