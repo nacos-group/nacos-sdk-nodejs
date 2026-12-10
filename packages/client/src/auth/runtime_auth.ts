@@ -32,7 +32,7 @@ const LOGIN_V1_PATH = '/v1/auth/users/login';
 const DEFAULT_TOKEN_REFRESH_INTERVAL = 5000;
 const RELOGIN_WINDOW_MS = 60000;
 /** Refresh dynamic credentials this long before their expiration (HTTP default). */
-const CREDENTIALS_REFRESH_BEFORE_EXPIRY_MS = 3 * 60 * 1000;
+const DEFAULT_CREDENTIALS_REFRESH_BEFORE_EXPIRY_MS = 3 * 60 * 1000;
 const RAM_SECURITY_CREDENTIALS_URL =
   'http://100.100.100.200/latest/meta-data/ram/security-credentials/';
 const V4_SIGNATURE_VERSION = 'v4';
@@ -154,6 +154,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
   private readonly logger: NacosLogger;
   private readonly request: RuntimeAuthRequest;
   private readonly refreshIntervalMs: number;
+  private readonly credentialsRefreshBeforeExpiryMs: number;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly getServers?: () => string[];
@@ -181,6 +182,8 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     this.logger = options.logger;
     this.request = options.request || defaultRequest;
     this.refreshIntervalMs = options.refreshIntervalMs ?? DEFAULT_TOKEN_REFRESH_INTERVAL;
+    this.credentialsRefreshBeforeExpiryMs =
+      this.common.timeToRefreshInMillisecond ?? DEFAULT_CREDENTIALS_REFRESH_BEFORE_EXPIRY_MS;
     this.now = options.now || Date.now;
     this.random = options.random || Math.random;
     this.getServers = options.getServers;
@@ -465,7 +468,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     }
     if (
       this.credentialsExpirationTime !== undefined &&
-      this.credentialsExpirationTime - this.now() > CREDENTIALS_REFRESH_BEFORE_EXPIRY_MS
+      this.credentialsExpirationTime - this.now() > this.credentialsRefreshBeforeExpiryMs
     ) {
       return;
     }
@@ -629,7 +632,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
         common.alibabaCloudCredentialsUri,
         hasLegacyCredentials ? undefined : process.env.ALIBABA_CLOUD_CREDENTIALS_URI,
       ]) ||
-      firstNotEmpty([common.ramRoleName, common['ram.role.name' as never]]) ||
+      common.ramRoleName ||
       common.securityCredentialsUrl
     );
   }
@@ -665,7 +668,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
       return mergeCredentials(base, await this.fetchCredentials(String(credentialsUri)));
     }
 
-    const ramRoleName = firstNotEmpty([common.ramRoleName, common['ram.role.name' as never]]);
+    const ramRoleName = common.ramRoleName;
     const credentialsUrl = firstNotEmpty([
       common.securityCredentialsUrl,
       ramRoleName ? RAM_SECURITY_CREDENTIALS_URL + ramRoleName : undefined,
@@ -677,13 +680,15 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
   }
 
   private async fetchCredentials(url: string): Promise<AliyunCredentials> {
-    const cached = this.credentialsUrlCache.get(url);
-    if (
-      cached &&
-      (cached.expirationTime === undefined ||
-        cached.expirationTime - this.now() > CREDENTIALS_REFRESH_BEFORE_EXPIRY_MS)
-    ) {
-      return cached.credentials;
+    if (this.common.cacheSecurityCredentials) {
+      const cached = this.credentialsUrlCache.get(url);
+      if (
+        cached &&
+        (cached.expirationTime === undefined ||
+          cached.expirationTime - this.now() > this.credentialsRefreshBeforeExpiryMs)
+      ) {
+        return cached.credentials;
+      }
     }
     const response = await this.request(url, {
       method: 'GET',
@@ -696,10 +701,12 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
       throw new NacosConnectionError(`RAM credentials endpoint answered with HTTP ${status}`);
     }
     const credentials = requireDynamicCredentials(normalizeCredentials(response.data));
-    this.credentialsUrlCache.set(url, {
-      credentials,
-      expirationTime: parseExpirationTime(credentials.expiration),
-    });
+    if (this.common.cacheSecurityCredentials) {
+      this.credentialsUrlCache.set(url, {
+        credentials,
+        expirationTime: parseExpirationTime(credentials.expiration),
+      });
+    }
     return credentials;
   }
 

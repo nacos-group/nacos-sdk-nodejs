@@ -784,6 +784,39 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
+  it('P1: signs Config and Naming requests from Java-style inline credentials', async () => {
+    const auth = createAuth(
+      {
+        'security.credentials': JSON.stringify({
+          AccessKeyId: 'dotted-ak',
+          AccessKeySecret: 'dotted-sk',
+          SecurityToken: 'dotted-sts',
+        }),
+        namespace: 'ns',
+      },
+      async () => ({ status: 200, data: '{}' }),
+      { now: () => 1700000000000 },
+    );
+    await auth.login(['10.0.0.1:8848']);
+
+    const config = auth.getHeaders('config', 'ConfigQueryRequest', {
+      group: 'g',
+      tenant: 'ns',
+    });
+    assert.strictEqual(config['Spas-AccessKey'], 'dotted-ak');
+    assert.strictEqual(config['Spas-SecurityToken'], 'dotted-sts');
+    assert.ok(config['Spas-Signature'], 'the Config request must be signed');
+
+    const naming = auth.getHeaders('naming', 'InstanceRequest', {
+      serviceName: 'svc',
+      groupName: 'DEFAULT_GROUP',
+    });
+    assert.strictEqual(naming.ak, 'dotted-ak');
+    assert.strictEqual(naming['Spas-SecurityToken'], 'dotted-sts');
+    assert.ok(naming.signature, 'the Naming request must be signed');
+    auth.close();
+  });
+
   it('resolves credentials from a provider before signing', async () => {
     const auth = createAuth(
       {
@@ -920,6 +953,101 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
       `uri-ak-${fetches}`,
     );
     auth.close();
+  });
+
+  it('P1: honors the Java-style credential cache switch for URL credentials', async () => {
+    let fetches = 0;
+    const request: RuntimeAuthRequest = async (_url, options) => {
+      if (options.method !== 'GET') {
+        return { status: 200, data: '' };
+      }
+      fetches += 1;
+      return {
+        status: 200,
+        data: JSON.stringify({
+          AccessKeyId: `url-ak-${fetches}`,
+          AccessKeySecret: `url-sk-${fetches}`,
+        }),
+      };
+    };
+
+    const cached = createAuth(
+      { 'security.credentials.url': 'http://metadata.local/credentials' },
+      request,
+      { refreshIntervalMs: 2 },
+    );
+    await cached.login(['10.0.0.1:8848']);
+    await delay(20);
+    assert.strictEqual(fetches, 1, 'the default cache must reuse the fetched credentials');
+    assert.strictEqual(
+      cached.getHeaders('config', 'ConfigQueryRequest', {})['Spas-AccessKey'],
+      'url-ak-1',
+    );
+    cached.close();
+
+    fetches = 0;
+    const uncached = createAuth(
+      {
+        'security.credentials.url': 'http://metadata.local/credentials',
+        'cache.security.credentials': 'false',
+      },
+      request,
+      { refreshIntervalMs: 2 },
+    );
+    await uncached.login(['10.0.0.1:8848']);
+    await delay(20);
+    assert.ok(fetches > 1, 'a disabled cache must fetch again on the next tick');
+    assert.strictEqual(
+      uncached.getHeaders('config', 'ConfigQueryRequest', {})['Spas-AccessKey'],
+      `url-ak-${fetches}`,
+    );
+    uncached.close();
+  });
+
+  it('P1: uses the configured credential refresh window for URL credentials', async () => {
+    async function resolveWith(overrides: Record<string, unknown>) {
+      let fetches = 0;
+      const auth = createAuth(
+        {
+          'security.credentials.url': 'http://metadata.local/credentials',
+          ...overrides,
+        },
+        async (_url, options) => {
+          if (options.method !== 'GET') {
+            return { status: 200, data: '' };
+          }
+          fetches += 1;
+          return {
+            status: 200,
+            data: JSON.stringify({
+              AccessKeyId: `window-ak-${fetches}`,
+              AccessKeySecret: 'window-sk',
+              Expiration: new Date(5 * 60 * 1000).toISOString(),
+            }),
+          };
+        },
+        { now: () => 0, refreshIntervalMs: 2 },
+      );
+      await auth.login(['10.0.0.1:8848']);
+      await delay(20);
+      return { auth, fetches: () => fetches };
+    }
+
+    const byDefault = await resolveWith({});
+    assert.strictEqual(byDefault.fetches(), 1, 'five minutes is outside the default window');
+    byDefault.auth.close();
+
+    const byAlias = await resolveWith({ 'time.to.refresh.in.millisecond': '600000' });
+    assert.ok(byAlias.fetches() > 1, 'ten minutes covers the five-minute remainder');
+    assert.strictEqual(
+      byAlias.auth.getHeaders('config', 'ConfigQueryRequest', {})['Spas-AccessKey'],
+      `window-ak-${byAlias.fetches()}`,
+    );
+    byAlias.auth.close();
+
+    const byCamel = await resolveWith({ timeToRefreshInMillisecond: 600000 });
+    assert.ok(byCamel.fetches() > 1, 'the camelCase option must apply too');
+    byCamel.auth.close();
   });
 
   it('P3-3: keeps the last usable credentials when a URI body is invalid', async () => {
