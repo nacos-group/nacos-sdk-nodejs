@@ -136,6 +136,13 @@ short-TTL run would need a dedicated server setup; the refresh window and the re
 failed refresh remain unit-only. Reconnect replay validation is covered by unit tests, but
 the CI job cannot restart the server to exercise a real disconnect and redo cycle.
 
+The gRPC credential options accept the Java-style aliases (`security.credentials`,
+`security.credentials.url`, `ram.role.name`, `cache.security.credentials`, and
+`time.to.refresh.in.millisecond`) with canonical names taking precedence, matching the HTTP
+clients; unit tests also cover the cache switch and the configurable refresh window on
+Config and Naming. A reconnect login answered without a token now clears the previous token
+and its refresh timer, while dynamic credentials keep rotating on the maintenance timer.
+
 A missing or invalid `tokenTtl`, or a login body that is not valid JSON, now fails startup
 as an internal login-response error: public `NacosConfigClient.ready()` and
 `NacosNamingClient.ready()` reject. A refresh during normal operation keeps the previous

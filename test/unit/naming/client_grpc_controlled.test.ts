@@ -424,6 +424,14 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     const deliveriesAfterRecovery = delivered.length;
 
     await client.close();
+    const reactor = (client as any)._hostReactor;
+    assert.strictEqual(reactor._futureMap.size, 0, 'close must clear the refresh task');
+    assert.strictEqual(
+      reactor.eventNames().filter((name: string | symbol) => String(name).endsWith('_changed'))
+        .length,
+      0,
+      'close must remove the subscription listener',
+    );
     await new Promise((resolve) => setTimeout(resolve, 1500));
 
     assert.strictEqual(queries, queriesAfterRecovery, 'a closed client must not query again');
@@ -432,6 +440,56 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
       deliveriesAfterRecovery,
       'a closed client must not deliver again',
     );
+  });
+
+  it('[F5] drops an in-flight cold fetch result after close', async function () {
+    this.timeout(10000);
+    let started = false;
+    let queryMessage: any;
+    let resolveQuery: ((value: any) => void) | undefined;
+    let queries = 0;
+
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        queries += 1;
+        queryMessage = message;
+        started = true;
+        return await new Promise((resolve) => {
+          resolveQuery = resolve;
+        });
+      }
+      return server.respond(message, type);
+    });
+    server.set('unit.close-race', 'DEFAULT_GROUP', [host('10.0.9.1')]);
+
+    const delivered: Host[][] = [];
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+    client.subscribe('unit.close-race', (hosts) => delivered.push(hosts));
+
+    await waitUntil(() => started);
+    await client.close();
+    resolveQuery!(server.respond(queryMessage, 'ServiceQueryRequest'));
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const closedReactor = (client as any)._hostReactor;
+    assert.strictEqual(delivered.length, 0, 'a closed client must not deliver the late result');
+    assert.strictEqual(
+      closedReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.close-race'],
+      undefined,
+      'a closed reactor must not cache the late result',
+    );
+    assert.strictEqual(
+      closedReactor
+        .eventNames()
+        .filter((name: string | symbol) => String(name).endsWith('_changed')).length,
+      0,
+      'close must remove the subscription listener even without a cached entry',
+    );
+    assert.strictEqual(closedReactor._futureMap.size, 0);
+    assert.strictEqual(queries, 1, 'no query may follow the close');
+    assert.deepStrictEqual(errors, []);
   });
 
   it('[Naming 1] should notify only the listener of the pushed group', async function () {

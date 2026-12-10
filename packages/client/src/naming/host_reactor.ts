@@ -53,6 +53,7 @@ export class HostReactor extends Base {
   private _updateErrors: Map<string, Error>;
   private _futureMap: Map<string, FutureTask>;
   private _pushReceiver: PushReceiver | null;
+  private _subscriptionKeys: Set<string>;
   private _closed: boolean;
 
   constructor(options: any = {}) {
@@ -64,6 +65,7 @@ export class HostReactor extends Base {
     this._updatingSet = new Set();
     this._updateErrors = new Map();
     this._futureMap = new Map();
+    this._subscriptionKeys = new Set();
     this._closed = false;
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
@@ -97,6 +99,9 @@ export class HostReactor extends Base {
   }
 
   processServiceJSON(json: string): ServiceInfo | undefined {
+    if (this._closed) {
+      return undefined;
+    }
     const data = JSON.parse(json);
     const serviceInfo = new ServiceInfo(data);
     const oldService = this._serviceInfoMap.get(serviceInfo.getKey());
@@ -224,6 +229,7 @@ export class HostReactor extends Base {
         this._scheduleUpdateIfAbsent(param.serviceName, clusters);
       });
     }
+    this._subscriptionKeys.add(key);
     this.on(key + '_changed', listener);
   }
 
@@ -236,6 +242,9 @@ export class HostReactor extends Base {
       this.removeListener(key + '_changed', listener);
     } else {
       this.removeAllListeners(key + '_changed');
+    }
+    if (this.listenerCount(key + '_changed') === 0) {
+      this._subscriptionKeys.delete(key);
     }
   }
 
@@ -390,6 +399,9 @@ export class HostReactor extends Base {
   }
 
   async _doUpdate(serviceName: string, clusters: string): Promise<void> {
+    if (this._closed) {
+      return;
+    }
     const key = ServiceInfo.getKey(serviceName, clusters);
     const task = this._futureMap.get(key);
     if (!task) return;
@@ -441,9 +453,12 @@ export class HostReactor extends Base {
     }
     // Fix #130: _close() was calling unSubscribe(key) with a raw string key.
     // Now correctly removes all listeners via removeAllListeners(key + '_changed').
-    for (const key of this._serviceInfoMap.keys()) {
+    // A cold failure has no cache entry, so the subscription set also contributes.
+    const changedKeys = new Set([...this._subscriptionKeys, ...this._serviceInfoMap.keys()]);
+    for (const key of changedKeys) {
       this.removeAllListeners(key + '_changed');
     }
+    this._subscriptionKeys.clear();
     this._serviceInfoMap.clear();
     this._futureMap.clear();
   }
