@@ -23,7 +23,7 @@
 import * as assert from 'assert';
 import * as mm from 'mm';
 import { NacosNamingClient } from '../../../packages/client/src/naming/client';
-import { NacosAuthError } from '../../../packages/client/src/common/errors';
+import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
 import { Host } from '../../../packages/client/src/naming/interface';
 
 const logger = console;
@@ -391,6 +391,47 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     assert(reactorErrors.includes(late), 'the late event must still have been emitted');
     assert(!forwarded.includes(late), 'a closed public client must not receive late errors');
     assert.strictEqual((client as any)._hostReactorErrorHandler, null);
+  });
+
+  it('[F5] retries an active subscription after a cold discovery failure', async function () {
+    this.timeout(10000);
+    const failed = new NacosConnectionError('first query failed');
+    let queries = 0;
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        queries += 1;
+        if (queries === 1) {
+          throw failed;
+        }
+      }
+      return server.respond(message, type);
+    });
+    server.set('unit.cold-retry', 'DEFAULT_GROUP', [host('10.0.8.1')]);
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+    const delivered: Host[][] = [];
+    client.subscribe('unit.cold-retry', (hosts) => delivered.push(hosts));
+
+    await waitUntil(() => errors.includes(failed));
+    assert.strictEqual(
+      (client as any)._hostReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.cold-retry'],
+      undefined,
+      'a cold failure must not invent an empty cached view',
+    );
+
+    await waitUntil(() => delivered.some((hosts) => hasIp(hosts, '10.0.8.1')), 5000);
+    const queriesAfterRecovery = queries;
+    const deliveriesAfterRecovery = delivered.length;
+
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    assert.strictEqual(queries, queriesAfterRecovery, 'a closed client must not query again');
+    assert.strictEqual(
+      delivered.length,
+      deliveriesAfterRecovery,
+      'a closed client must not deliver again',
+    );
   });
 
   it('[Naming 1] should notify only the listener of the pushed group', async function () {

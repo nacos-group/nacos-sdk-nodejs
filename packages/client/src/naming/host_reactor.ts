@@ -53,6 +53,7 @@ export class HostReactor extends Base {
   private _updateErrors: Map<string, Error>;
   private _futureMap: Map<string, FutureTask>;
   private _pushReceiver: PushReceiver | null;
+  private _closed: boolean;
 
   constructor(options: any = {}) {
     assert(options.logger, '[HostReactor] options.logger is required');
@@ -63,6 +64,7 @@ export class HostReactor extends Base {
     this._updatingSet = new Set();
     this._updateErrors = new Map();
     this._futureMap = new Map();
+    this._closed = false;
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
       options.transport === 'grpc' || options.pushReceiver === false
@@ -214,9 +216,13 @@ export class HostReactor extends Base {
         listener(serviceInfo.hosts);
       });
     } else {
-      this.getServiceInfo(param.serviceName, param.clusters || this._defaultClusters()).catch(
-        (err) => this.emit('error', err),
-      );
+      const clusters = param.clusters || this._defaultClusters();
+      this.getServiceInfo(param.serviceName, clusters).catch((err) => {
+        this.emit('error', err);
+        // The listener stays registered, so keep a background refresh alive after
+        // the cold failure instead of leaving the subscription without updates.
+        this._scheduleUpdateIfAbsent(param.serviceName, clusters);
+      });
     }
     this.on(key + '_changed', listener);
   }
@@ -363,6 +369,9 @@ export class HostReactor extends Base {
   }
 
   _scheduleUpdateIfAbsent(serviceName: string, clusters: string): void {
+    if (this._closed) {
+      return;
+    }
     const key = ServiceInfo.getKey(serviceName, clusters);
     if (this._futureMap.has(key)) {
       return;
@@ -419,6 +428,7 @@ export class HostReactor extends Base {
   }
 
   async _close(): Promise<void> {
+    this._closed = true;
     if (this._pushReceiver) {
       this._pushReceiver.close();
     }
