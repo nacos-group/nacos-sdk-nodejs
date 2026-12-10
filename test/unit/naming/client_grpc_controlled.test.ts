@@ -372,6 +372,27 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     await waitUntil(() => errors.includes(denied));
   });
 
+  it('[F5] stops forwarding HostReactor errors after the client is closed', async () => {
+    const forwarded: Error[] = [];
+    client.on('error', (error: Error) => forwarded.push(error));
+    // Keep a reactor-level listener so the late emit does not throw and so the
+    // test proves the event still fires after close instead of being suppressed.
+    const reactorErrors: Error[] = [];
+    (client as any)._hostReactor.on('error', (error: Error) => reactorErrors.push(error));
+
+    const beforeClose = new Error('before close');
+    (client as any)._hostReactor.emit('error', beforeClose);
+    assert(forwarded.includes(beforeClose), 'the forwarder must work before close');
+
+    const late = new Error('late failure');
+    await client.close();
+    (client as any)._hostReactor.emit('error', late);
+
+    assert(reactorErrors.includes(late), 'the late event must still have been emitted');
+    assert(!forwarded.includes(late), 'a closed public client must not receive late errors');
+    assert.strictEqual((client as any)._hostReactorErrorHandler, null);
+  });
+
   it('[Naming 1] should notify only the listener of the pushed group', async function () {
     this.timeout(10000);
     server.set('unit.isolation', 'DEFAULT_GROUP', [host('10.0.7.1')]);

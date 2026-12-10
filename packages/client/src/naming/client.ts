@@ -70,6 +70,7 @@ export class NacosNamingClient extends Base {
   private _connection: RpcClient | null;
   private _transportClient: RpcTransportClient | null;
   private _serverList: ServerListProvider | null;
+  private _hostReactorErrorHandler: ((err: Error) => void) | null;
   private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: NacosNamingClientOptions);
@@ -83,6 +84,7 @@ export class NacosNamingClient extends Base {
     this._connection = null;
     this._transportClient = null;
     this._serverList = null;
+    this._hostReactorErrorHandler = null;
     this._commonOptions = normalizeCommonOptions(options, { transport: this._transport });
     for (const warning of this._commonOptions.warnings) {
       this.logger.warn(`[NacosNamingClient] ${warning}`);
@@ -159,7 +161,8 @@ export class NacosNamingClient extends Base {
 
     // A cold subscription or background refresh failure stays visible on the
     // public client, whichever transport produced it.
-    this._hostReactor.on('error', (err: Error) => this.emit('error', err));
+    this._hostReactorErrorHandler = (err: Error) => this.emit('error', err);
+    this._hostReactor.on('error', this._hostReactorErrorHandler);
   }
 
   async _init(): Promise<void> {
@@ -318,6 +321,10 @@ export class NacosNamingClient extends Base {
   async _close(): Promise<void> {
     if (this._beatReactor) {
       await this._beatReactor.close();
+    }
+    if (this._hostReactorErrorHandler) {
+      this._hostReactor.removeListener('error', this._hostReactorErrorHandler);
+      this._hostReactorErrorHandler = null;
     }
     await this._hostReactor.close();
     if (this._connection) {
