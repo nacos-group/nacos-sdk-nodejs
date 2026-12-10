@@ -213,7 +213,10 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
         if (result) {
           return result;
         }
-        // A server answered without a token: authentication is off there.
+        // A server answered without a token: authentication is off there. A
+        // reconnect may follow a previous login, so drop the old token and its
+        // refresh schedule before returning empty headers.
+        this.clearToken();
         this.ensureMaintenanceTimer();
         return { server, headers: {} };
       } catch (error) {
@@ -413,6 +416,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
     this.tokenWindow = 0;
     this.obtainedAt = 0;
     this.refreshRequested = false;
+    this.rejected = null;
     if (!this.hasDynamicCredentialSource()) {
       this.stopRefreshTimer();
     }

@@ -696,6 +696,84 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     auth.close();
   });
 
+  it('P1: a token-less reconnect login clears the old token and its refresh schedule', async () => {
+    let requests = 0;
+    let logins = 0;
+    const auth = createAuth(
+      { username: 'nacos', password: 's3cret' },
+      async () => {
+        requests += 1;
+        logins += 1;
+        return logins === 1
+          ? { status: 200, data: loginBody('old-token', 15) }
+          : { status: 200, data: '' };
+      },
+      { now: () => 0, refreshIntervalMs: 2 },
+    );
+
+    const first = await auth.login(['10.0.0.1:8848']);
+    assert.deepStrictEqual(first.headers, { accessToken: 'old-token' });
+
+    const second = await auth.login(['10.0.0.1:8848']);
+    assert.deepStrictEqual(second.headers, {});
+    assert.strictEqual((auth as any).token, null);
+    assert.strictEqual((auth as any).tokenTtl, 0);
+    assert.strictEqual((auth as any).refreshTimer, null);
+    assert.deepStrictEqual(auth.getHeaders('config', 'ConfigQueryRequest', {}), {});
+
+    requests = 0;
+    auth.markTokenStale();
+    await delay(20);
+    assert.strictEqual(requests, 0, 'a token-less reconnect must stop token refreshes');
+    auth.close();
+  });
+
+  it('P1: a token-less reconnect login keeps rotating dynamic credentials', async () => {
+    let now = 0;
+    let providerCalls = 0;
+    let logins = 0;
+    const auth = createAuth(
+      {
+        username: 'nacos',
+        password: 's3cret',
+        alibabaCloudCredentialsProvider: async () => {
+          providerCalls += 1;
+          return {
+            accessKeyId: `dynamic-ak-${providerCalls}`,
+            accessKeySecret: 'dynamic-sk',
+          };
+        },
+      },
+      async () => {
+        logins += 1;
+        return logins === 1
+          ? { status: 200, data: loginBody('old-token', 3600) }
+          : { status: 200, data: '' };
+      },
+      { now: () => now, refreshIntervalMs: 2 },
+    );
+
+    await auth.login(['10.0.0.1:8848']);
+    await auth.login(['10.0.0.1:8848']);
+    assert.strictEqual((auth as any).token, null);
+    const loginsAfterReconnect = logins;
+    const providerCallsAfterReconnect = providerCalls;
+
+    now = 10_000;
+    await delay(20);
+
+    assert.strictEqual(logins, loginsAfterReconnect, 'no token login should run after reconnect');
+    assert.ok(
+      providerCalls > providerCallsAfterReconnect,
+      'dynamic credentials must keep rotating after a token-less reconnect',
+    );
+    assert.strictEqual(
+      auth.getHeaders('config', 'ConfigQueryRequest', {})['Spas-AccessKey'],
+      `dynamic-ak-${providerCalls}`,
+    );
+    auth.close();
+  });
+
   it('AUTH-14 / WIRE-04: signs Config requests with the fixed RAM vector', async () => {
     const auth = createAuth(
       { accessKey: 'test-ak', secretKey: 'test-sk', namespace: 'ns' },
