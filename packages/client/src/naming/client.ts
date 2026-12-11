@@ -70,6 +70,7 @@ export class NacosNamingClient extends Base {
   private _connection: RpcClient | null;
   private _transportClient: RpcTransportClient | null;
   private _serverList: ServerListProvider | null;
+  private _hostReactorErrorHandler: ((err: Error) => void) | null;
   private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: NacosNamingClientOptions);
@@ -83,6 +84,7 @@ export class NacosNamingClient extends Base {
     this._connection = null;
     this._transportClient = null;
     this._serverList = null;
+    this._hostReactorErrorHandler = null;
     this._commonOptions = normalizeCommonOptions(options, { transport: this._transport });
     for (const warning of this._commonOptions.warnings) {
       this.logger.warn(`[NacosNamingClient] ${warning}`);
@@ -117,7 +119,7 @@ export class NacosNamingClient extends Base {
         module: 'naming',
         logger: this.logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        createGrpcClient: (server: string) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -127,12 +129,15 @@ export class NacosNamingClient extends Base {
             server: `${target.host}:${target.port}`,
             module: 'naming',
             logger: this.logger,
-            authHeaders: () => authHeaders,
+            // Read at send time so a refreshed token replaces the connection token.
+            authHeaders: () => this._connection!.getAuthHeaders(),
           });
         },
       });
 
       this._transportClient = new RpcTransportClient(this._connection);
+      // A rejected token refresh stops recovery; surface it on the public client.
+      this._connection.on('error', (err) => this.emit('error', err));
 
       const grpcProxy = new GrpcNamingProxy({
         transportClient: this._transportClient,
@@ -153,6 +158,11 @@ export class NacosNamingClient extends Base {
         this._hostReactor.processServiceJSON(json);
       });
     }
+
+    // A cold subscription or background refresh failure stays visible on the
+    // public client, whichever transport produced it.
+    this._hostReactorErrorHandler = (err: Error) => this.emit('error', err);
+    this._hostReactor.on('error', this._hostReactorErrorHandler);
   }
 
   async _init(): Promise<void> {
@@ -311,6 +321,10 @@ export class NacosNamingClient extends Base {
   async _close(): Promise<void> {
     if (this._beatReactor) {
       await this._beatReactor.close();
+    }
+    if (this._hostReactorErrorHandler) {
+      this._hostReactor.removeListener('error', this._hostReactorErrorHandler);
+      this._hostReactorErrorHandler = null;
     }
     await this._hostReactor.close();
     if (this._connection) {

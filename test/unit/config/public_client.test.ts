@@ -244,6 +244,30 @@ describe('public config client', () => {
     }
   });
 
+  it('AUTH-06: a startup auth rejection is not masked by the local snapshot', async () => {
+    mm(RpcClient.prototype, 'connect', async function (this: RpcClient) {
+      const error = new NacosAuthError('credentials rejected');
+      this.close(error);
+      throw error;
+    });
+    const client = new NacosConfigClient({ serverAddr: '127.0.0.1:8848' });
+    client.on('error', () => {
+      /* the rejection is asserted through ready() and getConfig() */
+    });
+    try {
+      await assert.rejects(client.ready(), (error: unknown) => error instanceof NacosAuthError);
+      const data = (client as any)._client;
+      mm(data.snapshot, 'get', async () => 'stale-value');
+      await assert.rejects(
+        client.getConfig('data', 'group'),
+        (error: unknown) => error instanceof NacosAuthError,
+      );
+    } finally {
+      await client.close();
+      mm.restore();
+    }
+  });
+
   it('LC-04: resolves ready and emits the error when the server is unreachable', async () => {
     mm(RpcClient.prototype, 'connect', async () => {
       throw new NacosConnectionError('server unreachable');

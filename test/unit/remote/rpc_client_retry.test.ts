@@ -2,9 +2,13 @@ import * as assert from 'assert';
 import { EventEmitter } from 'events';
 import { RpcClient, RpcTransport } from '../../../packages/client/src/remote/rpc_client';
 import { ServerListProvider } from '../../../packages/client/src/remote/server_list';
+import { RpcTransportClient } from '../../../packages/client/src/remote/rpc_transport_client';
 import { PayloadCodec, Payload } from '../../../packages/client/src/remote/payload_codec';
+import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
+import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import {
+  NacosAuthError,
   NacosConnectionError,
   NacosErrorCode,
   NacosServerError,
@@ -63,6 +67,7 @@ function createRpc(
   servers: string[],
   transports: Record<string, ScriptedTransport>,
   requestTimeout = 100,
+  auth?: any,
 ) {
   const common = normalizeCommonOptions({ serverAddr: servers.join(','), requestTimeout });
   const provider = new ServerListProvider({ common, logger });
@@ -72,6 +77,7 @@ function createRpc(
     module: 'naming',
     logger,
     serverList: provider,
+    auth,
     createGrpcClient: (server: string) => {
       created.push(server);
       return transports[server] || new ScriptedTransport([{ kind: 'ok' }]);
@@ -102,6 +108,57 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     assert.strictEqual(transport.requests, 2);
     assert.strictEqual(codec.decode(response).type, 'InstanceResponse');
     rpc.close();
+  });
+
+  it('CON-21: a Config query and a Naming query retry an ErrorResponse through the domain proxies', async () => {
+    const configTransport = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 500, resultCode: 500 } },
+      {
+        kind: 'ok',
+        type: 'ConfigQueryResponse',
+        body: { resultCode: 200, content: 'hello' },
+      },
+    ]);
+    const configRpc = createRpc(['a:8848'], { 'a:8848': configTransport });
+    const configProxy = new GrpcConfigProxy({
+      transportClient: new RpcTransportClient(configRpc.rpc),
+      namespace: 'public',
+      logger,
+    });
+    await configRpc.rpc.connect();
+    assert.strictEqual(await configProxy.getConfig('unit.data', 'DEFAULT_GROUP'), 'hello');
+    assert.strictEqual(configTransport.requests, 2);
+    configRpc.rpc.close();
+
+    const namingTransport = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 500, resultCode: 500 } },
+      {
+        kind: 'ok',
+        type: 'QueryServiceResponse',
+        body: {
+          resultCode: 200,
+          serviceInfo: {
+            name: 'unit.svc',
+            groupName: 'DEFAULT_GROUP',
+            hosts: [{ ip: '10.0.0.9', port: 8848 }],
+            cacheMillis: 3000,
+          },
+        },
+      },
+    ]);
+    const namingRpc = createRpc(['a:8848'], { 'a:8848': namingTransport });
+    const namingProxy = new GrpcNamingProxy({
+      transportClient: new RpcTransportClient(namingRpc.rpc),
+      namespace: 'public',
+      logger,
+    });
+    await namingRpc.rpc.connect();
+    const view = JSON.parse(await namingProxy.queryList('unit.svc', '', 0, false));
+    assert.strictEqual(view.hosts.length, 1);
+    assert.strictEqual(view.hosts[0].ip, '10.0.0.9');
+    assert.strictEqual(view.hosts[0].port, 8848);
+    assert.strictEqual(namingTransport.requests, 2);
+    namingRpc.rpc.close();
   });
 
   it('preserves the final server error after all attempts fail', async () => {
@@ -155,6 +212,31 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
       (error: unknown) =>
         error instanceof NacosTimeoutError && error.code === NacosErrorCode.CONNECTION_LOST,
     );
+    rpc.close();
+  });
+
+  it('AUTH-13: a call that keeps getting 403 rejects with NacosAuthError', async () => {
+    const transport = new ScriptedTransport([
+      { kind: 'error', body: { errorCode: 403, resultCode: 403, message: 'forbidden' } },
+    ]);
+    let staleMarks = 0;
+    const auth = {
+      async login(servers: string[]) {
+        return { server: servers[0], headers: { accessToken: 'token' } };
+      },
+      markTokenStale() {
+        staleMarks += 1;
+      },
+    };
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 100, auth);
+    await rpc.connect();
+
+    await assert.rejects(
+      () => rpc.request(payload, 20),
+      (error: unknown) =>
+        error instanceof NacosAuthError && error.resultCode === 403 && error.errorCode === 403,
+    );
+    assert.ok(staleMarks > 0, 'a 403 must mark the token for refresh');
     rpc.close();
   });
 

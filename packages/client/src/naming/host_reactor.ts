@@ -50,8 +50,11 @@ function waitForEvent(emitter: any, eventName: string, timeout = 30000): Promise
 export class HostReactor extends Base {
   private _serviceInfoMap: Map<string, ServiceInfo>;
   private _updatingSet: Set<string>;
+  private _updateErrors: Map<string, Error>;
   private _futureMap: Map<string, FutureTask>;
   private _pushReceiver: PushReceiver | null;
+  private _subscriptionKeys: Set<string>;
+  private _closed: boolean;
 
   constructor(options: any = {}) {
     assert(options.logger, '[HostReactor] options.logger is required');
@@ -60,7 +63,10 @@ export class HostReactor extends Base {
 
     this._serviceInfoMap = new Map();
     this._updatingSet = new Set();
+    this._updateErrors = new Map();
     this._futureMap = new Map();
+    this._subscriptionKeys = new Set();
+    this._closed = false;
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
       options.transport === 'grpc' || options.pushReceiver === false
@@ -93,6 +99,9 @@ export class HostReactor extends Base {
   }
 
   processServiceJSON(json: string): ServiceInfo | undefined {
+    if (this._closed) {
+      return undefined;
+    }
     const data = JSON.parse(json);
     const serviceInfo = new ServiceInfo(data);
     const oldService = this._serviceInfoMap.get(serviceInfo.getKey());
@@ -212,8 +221,15 @@ export class HostReactor extends Base {
         listener(serviceInfo.hosts);
       });
     } else {
-      this.getServiceInfo(param.serviceName, param.clusters || this._defaultClusters());
+      const clusters = param.clusters || this._defaultClusters();
+      this.getServiceInfo(param.serviceName, clusters).catch((err) => {
+        this.emit('error', err);
+        // The listener stays registered, so keep a background refresh alive after
+        // the cold failure instead of leaving the subscription without updates.
+        this._scheduleUpdateIfAbsent(param.serviceName, clusters);
+      });
     }
+    this._subscriptionKeys.add(key);
     this.on(key + '_changed', listener);
   }
 
@@ -226,6 +242,9 @@ export class HostReactor extends Base {
       this.removeListener(key + '_changed', listener);
     } else {
       this.removeAllListeners(key + '_changed');
+    }
+    if (this.listenerCount(key + '_changed') === 0) {
+      this._subscriptionKeys.delete(key);
     }
   }
 
@@ -247,17 +266,37 @@ export class HostReactor extends Base {
     const key = ServiceInfo.getKey(serviceName, clusters);
     // TODO: failover
 
-    let serviceInfo = this._serviceInfoMap.get(key);
+    const serviceInfo = this._serviceInfoMap.get(key);
     if (!serviceInfo) {
-      serviceInfo = new ServiceInfo({
-        name: serviceName,
-        clusters,
-        hosts: [],
-      });
-      this._serviceInfoMap.set(key, serviceInfo);
-      this._updatingSet.add(key);
-      await this.updateServiceNow(serviceName, clusters);
-      this._updatingSet.delete(key);
+      if (this.options.transport !== 'grpc') {
+        // Legacy HTTP reports a cold failure through `error` and resolves with
+        // an empty view; only gRPC propagates the failure to the caller.
+        return await this._getColdHttpServiceInfo(serviceName, clusters, key);
+      }
+      if (this._updatingSet.has(key)) {
+        // Share the in-flight cold fetch; its failure is replayed to every waiter.
+        await waitForEvent(this, `${key}_updated`);
+        const updateError = this._updateErrors.get(key);
+        if (updateError) {
+          // Keep the error until the next cold start or close, so every waiter
+          // of this failed fetch observes the same rejection.
+          throw updateError;
+        }
+      } else {
+        this._updateErrors.delete(key);
+        this._updatingSet.add(key);
+        try {
+          // With nothing cached, the caller must see the discovery failure (Impl spec §9.2).
+          await this.updateServiceNow(serviceName, clusters, true);
+        } catch (err) {
+          const updateError = err as Error;
+          this._updateErrors.set(key, updateError);
+          throw updateError;
+        } finally {
+          this._updatingSet.delete(key);
+          this.emit(`${key}_updated`);
+        }
+      }
     } else if (this._updatingSet.has(key)) {
       // wait for updating to complete
       await waitForEvent(this, `${key}_changed`);
@@ -266,7 +305,41 @@ export class HostReactor extends Base {
     return this._serviceInfoMap.get(key);
   }
 
-  async updateServiceNow(serviceName: string, clusters: string): Promise<void> {
+  private async _getColdHttpServiceInfo(
+    serviceName: string,
+    clusters: string,
+    key: string,
+  ): Promise<ServiceInfo | undefined> {
+    if (!this._serviceInfoMap.has(key)) {
+      this._serviceInfoMap.set(
+        key,
+        new ServiceInfo({
+          name: serviceName,
+          clusters,
+          hosts: [],
+        }),
+      );
+    }
+    if (this._updatingSet.has(key)) {
+      await waitForEvent(this, `${key}_updated`);
+    } else {
+      this._updatingSet.add(key);
+      try {
+        await this.updateServiceNow(serviceName, clusters);
+      } finally {
+        this._updatingSet.delete(key);
+        this.emit(`${key}_updated`);
+      }
+    }
+    this._scheduleUpdateIfAbsent(serviceName, clusters);
+    return this._serviceInfoMap.get(key);
+  }
+
+  async updateServiceNow(
+    serviceName: string,
+    clusters: string,
+    propagateFailure = false,
+  ): Promise<void> {
     try {
       const udpPort = this._pushReceiver ? this._pushReceiver.udpPort : 0;
       const result = await this.serverProxy.queryList(serviceName, clusters, udpPort, false);
@@ -282,6 +355,9 @@ export class HostReactor extends Base {
     } catch (err) {
       (err as any).message =
         'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
+      if (propagateFailure) {
+        throw err;
+      }
       if ((err as any).status === 404) {
         this.logger.warn((err as any).message);
       } else {
@@ -302,6 +378,9 @@ export class HostReactor extends Base {
   }
 
   _scheduleUpdateIfAbsent(serviceName: string, clusters: string): void {
+    if (this._closed) {
+      return;
+    }
     const key = ServiceInfo.getKey(serviceName, clusters);
     if (this._futureMap.has(key)) {
       return;
@@ -320,6 +399,9 @@ export class HostReactor extends Base {
   }
 
   async _doUpdate(serviceName: string, clusters: string): Promise<void> {
+    if (this._closed) {
+      return;
+    }
     const key = ServiceInfo.getKey(serviceName, clusters);
     const task = this._futureMap.get(key);
     if (!task) return;
@@ -358,10 +440,12 @@ export class HostReactor extends Base {
   }
 
   async _close(): Promise<void> {
+    this._closed = true;
     if (this._pushReceiver) {
       this._pushReceiver.close();
     }
     this._updatingSet.clear();
+    this._updateErrors.clear();
 
     for (const key of this._futureMap.keys()) {
       const task = this._futureMap.get(key)!;
@@ -369,9 +453,12 @@ export class HostReactor extends Base {
     }
     // Fix #130: _close() was calling unSubscribe(key) with a raw string key.
     // Now correctly removes all listeners via removeAllListeners(key + '_changed').
-    for (const key of this._serviceInfoMap.keys()) {
+    // A cold failure has no cache entry, so the subscription set also contributes.
+    const changedKeys = new Set([...this._subscriptionKeys, ...this._serviceInfoMap.keys()]);
+    for (const key of changedKeys) {
       this.removeAllListeners(key + '_changed');
     }
+    this._subscriptionKeys.clear();
     this._serviceInfoMap.clear();
     this._futureMap.clear();
   }

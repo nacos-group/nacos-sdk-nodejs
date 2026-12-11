@@ -445,17 +445,96 @@ describe('test/local_cache.test.ts', () => {
       assert(threw === true);
     });
 
-    it('should not persist snapshot when server returns blank content', async () => {
+    it('should return null and delete the snapshot when the config is missing', async () => {
       const client = createGrpcClient();
       const snapshotKey = (client as any)._getSnapshotKey('blank-data-id', 'fo-group');
       await (client as any).snapshot.save(snapshotKey, 'stale-content');
       assert((await (client as any).snapshot.get(snapshotKey)) === 'stale-content');
-      // gRPC getConfig 对缺失配置返回空串，空内容应按删除处理（对齐 Java saveSnapshot(null)）
-      mm((client as any)._grpcConfigProxy, 'getConfig', async () => '');
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => null);
 
       const content = await client.getConfig('blank-data-id', 'fo-group');
-      assert(content === '');
+      assert(content === null);
       assert((await (client as any).snapshot.get(snapshotKey)) === null);
+    });
+
+    it('should keep an empty string as published content, not as a deletion', async () => {
+      const client = createGrpcClient();
+      const published: string[] = [];
+      mm((client as any)._grpcConfigProxy, 'publishSingle', async (...args: any[]) => {
+        published.push(args[3]);
+        return true;
+      });
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => '');
+
+      assert.strictEqual(await client.publishSingle('empty-data-id', 'fo-group', ''), true);
+      assert.deepStrictEqual(published, ['']);
+      assert.strictEqual(await client.getConfig('empty-data-id', 'fo-group'), '');
+    });
+
+    it('[F7] delivers an empty published string to initial and update notifications', async () => {
+      const client = createGrpcClient();
+      let serverContent = '';
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
+      const received: (string | null)[] = [];
+      client.subscribe(
+        { dataId: 'empty-push-data-id', group: 'fo-group' },
+        (content: string | null) => received.push(content),
+      );
+      await sleep(100);
+      assert.deepStrictEqual(received, ['']);
+
+      serverContent = 'value';
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'empty-push-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
+      await sleep(100);
+      assert.deepStrictEqual(received, ['', 'value']);
+
+      serverContent = '';
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'empty-push-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
+      await sleep(100);
+      assert.deepStrictEqual(received, ['', 'value', '']);
+      assert.strictEqual(
+        (client as any)._grpcFailoverState.get('empty-push-data-id@@fo-group').content,
+        '',
+      );
+    });
+
+    it('should return null after remove', async () => {
+      const client = createGrpcClient();
+      mm((client as any)._grpcConfigProxy, 'remove', async () => true);
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => null);
+
+      assert.strictEqual(await client.remove('removed-data-id', 'fo-group'), true);
+      assert.strictEqual(await client.getConfig('removed-data-id', 'fo-group'), null);
+    });
+
+    it('should deliver null to a listener when the config is deleted', async () => {
+      const client = createGrpcClient();
+      let serverContent: string | null = 'server-config';
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => serverContent);
+      mm((client as any)._grpcConfigProxy, 'addListener', async () => {});
+      const received: (string | null)[] = [];
+      client.subscribe({ dataId: 'deleted-data-id', group: 'fo-group' }, (content: string | null) =>
+        received.push(content),
+      );
+      await sleep(100);
+
+      serverContent = null;
+      (client as any)._grpcConfigProxy.emit('configChanged', {
+        dataId: 'deleted-data-id',
+        group: 'fo-group',
+        tenant: '',
+      });
+      await sleep(100);
+      assert(received.includes(null), `expected a null delivery, got ${JSON.stringify(received)}`);
     });
 
     it('should delete snapshot on remove()', async () => {
@@ -522,6 +601,28 @@ describe('test/local_cache.test.ts', () => {
       assert(state.failoverVersion === null);
       assert(state.content === 'server-config');
       assert(received.includes('server-config'));
+    });
+
+    it('[F4] delivers null when failover is removed and the server reports a missing config', async () => {
+      const client = createGrpcClient();
+      const { key, received } = seedGrpcSubscription(client, 'hot-null-data-id', 'fo-group');
+      const snapshotKey = (client as any)._getSnapshotKey('hot-null-data-id', 'fo-group');
+      const failoverFile = (client as any).snapshot.getFailoverFile(snapshotKey);
+      await mkdirp(path.dirname(failoverFile));
+      await fs.writeFile(failoverFile, 'failover-v1');
+      await (client as any)._checkGrpcLocalFailover();
+      assert((client as any)._grpcFailoverState.get(key).useFailover === true);
+
+      mm((client as any)._grpcConfigProxy, 'getConfig', async () => null);
+      await rimraf(failoverFile);
+      await (client as any)._checkGrpcLocalFailover();
+
+      const state = (client as any)._grpcFailoverState.get(key);
+      assert(state.useFailover === false);
+      assert(state.failoverVersion === null);
+      assert.strictEqual(state.content, null);
+      assert.strictEqual(received[received.length - 1], null);
+      assert(received.includes(null));
     });
 
     it('should deliver server push when not in failover mode', async () => {
@@ -1031,7 +1132,7 @@ describe('test/local_cache.test.ts', () => {
       // 服务端确认不存在（typed getConfig 返回 null）
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => null);
       const content = await client.getConfig('p22-absent', 'fo-group');
-      assert(content === '');
+      assert(content === null);
       assert(store.has(snapshotKey) === false);
     });
 

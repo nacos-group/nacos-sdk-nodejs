@@ -23,6 +23,7 @@
 import * as assert from 'assert';
 import * as mm from 'mm';
 import { NacosNamingClient } from '../../../packages/client/src/naming/client';
+import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
 import { Host } from '../../../packages/client/src/naming/interface';
 
 const logger = console;
@@ -95,6 +96,7 @@ class ControlledServer {
       case 'ServiceQueryRequest':
       case 'SubscribeServiceRequest':
         return {
+          resultCode: 200,
           serviceInfo: this.viewOf(
             message.serviceName,
             message.groupName || 'DEFAULT_GROUP',
@@ -104,7 +106,7 @@ class ControlledServer {
       case 'ServerCheckRequest':
         return { connectionId: 'controlled' };
       case 'ServiceListRequest':
-        return { count: 0, serviceNames: [] };
+        return { resultCode: 200, count: 0, serviceNames: [] };
       default:
         return { resultCode: 200 };
     }
@@ -332,6 +334,162 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     assert(register, 'registerInstance should reach the transport');
     assert.strictEqual(register!.message.serviceName, 'unit.registered');
     assert.strictEqual(register!.message.groupName, 'GROUP_A');
+  });
+
+  it('[AUTH-13] propagates a cold discovery 403 to the public getters', async function () {
+    this.timeout(10000);
+    const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        throw denied;
+      }
+      return server.respond(message, type);
+    });
+
+    await assert.rejects(
+      () => client.getAllInstances('unit.denied'),
+      (error: unknown) => error instanceof NacosAuthError && error.errorCode === 403,
+    );
+    await assert.rejects(
+      () => client.selectInstances('unit.denied'),
+      (error: unknown) => error instanceof NacosAuthError && error.errorCode === 403,
+    );
+  });
+
+  it('[F5] forwards a cold subscription failure to the public error event', async function () {
+    this.timeout(10000);
+    const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        throw denied;
+      }
+      return server.respond(message, type);
+    });
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+
+    client.subscribe('unit.forwarded-error', () => {});
+    await waitUntil(() => errors.includes(denied));
+  });
+
+  it('[F5] stops forwarding HostReactor errors after the client is closed', async () => {
+    const forwarded: Error[] = [];
+    client.on('error', (error: Error) => forwarded.push(error));
+    // Keep a reactor-level listener so the late emit does not throw and so the
+    // test proves the event still fires after close instead of being suppressed.
+    const reactorErrors: Error[] = [];
+    (client as any)._hostReactor.on('error', (error: Error) => reactorErrors.push(error));
+
+    const beforeClose = new Error('before close');
+    (client as any)._hostReactor.emit('error', beforeClose);
+    assert(forwarded.includes(beforeClose), 'the forwarder must work before close');
+
+    const late = new Error('late failure');
+    await client.close();
+    (client as any)._hostReactor.emit('error', late);
+
+    assert(reactorErrors.includes(late), 'the late event must still have been emitted');
+    assert(!forwarded.includes(late), 'a closed public client must not receive late errors');
+    assert.strictEqual((client as any)._hostReactorErrorHandler, null);
+  });
+
+  it('[F5] retries an active subscription after a cold discovery failure', async function () {
+    this.timeout(10000);
+    const failed = new NacosConnectionError('first query failed');
+    let queries = 0;
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        queries += 1;
+        if (queries === 1) {
+          throw failed;
+        }
+      }
+      return server.respond(message, type);
+    });
+    server.set('unit.cold-retry', 'DEFAULT_GROUP', [host('10.0.8.1')]);
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+    const delivered: Host[][] = [];
+    client.subscribe('unit.cold-retry', (hosts) => delivered.push(hosts));
+
+    await waitUntil(() => errors.includes(failed));
+    assert.strictEqual(
+      (client as any)._hostReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.cold-retry'],
+      undefined,
+      'a cold failure must not invent an empty cached view',
+    );
+
+    await waitUntil(() => delivered.some((hosts) => hasIp(hosts, '10.0.8.1')), 5000);
+    const queriesAfterRecovery = queries;
+    const deliveriesAfterRecovery = delivered.length;
+
+    await client.close();
+    const reactor = (client as any)._hostReactor;
+    assert.strictEqual(reactor._futureMap.size, 0, 'close must clear the refresh task');
+    assert.strictEqual(
+      reactor.eventNames().filter((name: string | symbol) => String(name).endsWith('_changed'))
+        .length,
+      0,
+      'close must remove the subscription listener',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+
+    assert.strictEqual(queries, queriesAfterRecovery, 'a closed client must not query again');
+    assert.strictEqual(
+      delivered.length,
+      deliveriesAfterRecovery,
+      'a closed client must not deliver again',
+    );
+  });
+
+  it('[F5] drops an in-flight cold fetch result after close', async function () {
+    this.timeout(10000);
+    let started = false;
+    let queryMessage: any;
+    let resolveQuery: ((value: any) => void) | undefined;
+    let queries = 0;
+
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (type === 'ServiceQueryRequest') {
+        queries += 1;
+        queryMessage = message;
+        started = true;
+        return await new Promise((resolve) => {
+          resolveQuery = resolve;
+        });
+      }
+      return server.respond(message, type);
+    });
+    server.set('unit.close-race', 'DEFAULT_GROUP', [host('10.0.9.1')]);
+
+    const delivered: Host[][] = [];
+    const errors: Error[] = [];
+    client.on('error', (error: Error) => errors.push(error));
+    client.subscribe('unit.close-race', (hosts) => delivered.push(hosts));
+
+    await waitUntil(() => started);
+    await client.close();
+    resolveQuery!(server.respond(queryMessage, 'ServiceQueryRequest'));
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const closedReactor = (client as any)._hostReactor;
+    assert.strictEqual(delivered.length, 0, 'a closed client must not deliver the late result');
+    assert.strictEqual(
+      closedReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.close-race'],
+      undefined,
+      'a closed reactor must not cache the late result',
+    );
+    assert.strictEqual(
+      closedReactor
+        .eventNames()
+        .filter((name: string | symbol) => String(name).endsWith('_changed')).length,
+      0,
+      'close must remove the subscription listener even without a cached entry',
+    );
+    assert.strictEqual(closedReactor._futureMap.size, 0);
+    assert.strictEqual(queries, 1, 'no query may follow the close');
+    assert.deepStrictEqual(errors, []);
   });
 
   it('[Naming 1] should notify only the listener of the pushed group', async function () {

@@ -35,6 +35,7 @@ class FakeTransportClient {
       case 'ServiceQueryRequest':
       case 'SubscribeServiceRequest':
         return {
+          resultCode: 200,
           serviceInfo: {
             name: message.serviceName,
             groupName: message.groupName,
@@ -45,7 +46,7 @@ class FakeTransportClient {
           },
         };
       case 'ServiceListRequest':
-        return { count: 0, serviceNames: [] };
+        return { resultCode: 200, count: 0, serviceNames: [] };
       default:
         return { resultCode: 200 };
     }

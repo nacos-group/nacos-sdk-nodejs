@@ -43,7 +43,7 @@ import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
 import { ServerListProvider } from '../remote/server_list';
-import { NacosAuthError } from '../common/errors';
+import { NacosAuthError, NacosLoginResponseError } from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as assert from 'assert';
 import * as path from 'path';
@@ -136,7 +136,7 @@ export class DataClient extends Base implements BaseClient {
         module: 'config',
         logger,
         serverList: this._serverList,
-        createGrpcClient: (server: string, authHeaders: Record<string, string>) => {
+        createGrpcClient: (server: string) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
             throw new Error(`No gRPC target for ${server}`);
@@ -146,12 +146,14 @@ export class DataClient extends Base implements BaseClient {
             server: `${target.host}:${target.port}`,
             module: 'config',
             logger,
-            authHeaders: () => authHeaders,
+            // Read at send time so a refreshed token replaces the connection token.
+            authHeaders: () => this._grpcConnection!.getAuthHeaders(),
           });
         },
       });
 
       this._grpcTransportClient = new RpcTransportClient(this._grpcConnection);
+      this._grpcConnection.on('error', (err) => this.throwError(err));
 
       this._grpcOpQueue = new KeyedAsyncQueue();
 
@@ -207,7 +209,9 @@ export class DataClient extends Base implements BaseClient {
       await this._grpcConnection!.connect();
       this.ready(true);
     } catch (error) {
-      if (error instanceof NacosAuthError) {
+      // Rejected credentials and an unusable login payload will not recover by
+      // retrying; every other startup failure keeps the reconnect behavior.
+      if (error instanceof NacosAuthError || error instanceof NacosLoginResponseError) {
         this._grpcConnection!.close();
         this.ready(error);
         return;
@@ -365,7 +369,7 @@ export class DataClient extends Base implements BaseClient {
    * @param {String} group - group name of the data
    * @param {Object} options
    *   - {Stirng} unit - which unit you want to connect, default is current unit
-   * @return {String} value
+   * @return {Promise<String|null>} config content, or null when the config does not exist
    */
   async getConfig(dataId: string, group: string, options?: UnitOptions): Promise<string | null> {
     checkParameters(dataId, group);
@@ -376,7 +380,7 @@ export class DataClient extends Base implements BaseClient {
         group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
       );
-      return result.content === null ? '' : result.content;
+      return result.content;
     }
     const client = this.getClient(options);
     return await client.getConfig(dataId, group);
@@ -716,6 +720,8 @@ export class DataClient extends Base implements BaseClient {
       snapshot: this.snapshot,
       fetchFromServer: () => this._grpcConfigProxy!.getConfig(dataId, group, tenant),
       readSnapshotFallback: () => this.snapshot.get(key),
+      // Rejected credentials are not a server outage: never serve a snapshot for them.
+      isFatalError: (err) => err instanceof NacosAuthError,
       onServerError: (err) => this.throwError(err),
       clearSnapshot: () => this.snapshot.delete(key),
     });
@@ -756,7 +762,7 @@ export class DataClient extends Base implements BaseClient {
         if (!current || current.length === 0) {
           return;
         }
-        const content = result.content === null ? '' : result.content;
+        const content = result.content;
         state.content = content;
         this._notifyGrpcListeners(current, content);
       })
@@ -786,11 +792,12 @@ export class DataClient extends Base implements BaseClient {
     if (!this._isGrpcStateActive(key, state) || !this._hasGrpcListener(key, listener)) {
       return;
     }
-    const content = result.content === null ? '' : result.content;
-    if (content) {
+    const content = result.content;
+    if (content !== null) {
       state.content = content;
-      this._notifyGrpcListeners([listener], content);
     }
+    // A missing or deleted config is delivered as null, matching Java's initial cache view.
+    this._notifyGrpcListeners([listener], content);
     // 存在容灾文件则读取其内容并进入 failover 模式；仅当与已读内容不同才再次通知（去重）
     const snapshotKey = this._getSnapshotKey(state.dataId, state.group);
     const mtime = await this.snapshot.getFailoverMtime(snapshotKey);
@@ -913,7 +920,7 @@ export class DataClient extends Base implements BaseClient {
           if (result.source !== 'server') {
             return;
           }
-          const content = result.content === null ? '' : result.content;
+          const content = result.content;
           state.useFailover = false;
           state.failoverVersion = null;
           if (content !== state.content) {
