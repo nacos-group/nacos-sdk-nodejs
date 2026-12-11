@@ -140,7 +140,9 @@ The gRPC credential options accept the Java-style aliases (`security.credentials
 `security.credentials.url`, `ram.role.name`, `cache.security.credentials`, and
 `time.to.refresh.in.millisecond`) with canonical names taking precedence, matching the HTTP
 clients; unit tests also cover the cache switch and the configurable refresh window on
-Config and Naming. A reconnect login answered without a token now clears the previous token
+Config and Naming. With credential caching disabled the maintenance tick refetches even
+before the refresh window, so a rotated endpoint key reaches later Config and Naming
+requests. A reconnect login answered without a token now clears the previous token
 and its refresh timer, while dynamic credentials keep rotating on the maintenance timer.
 
 A missing or invalid `tokenTtl`, or a login body that is not valid JSON, now fails startup

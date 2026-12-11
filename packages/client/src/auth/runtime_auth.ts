@@ -471,6 +471,7 @@ export class NacosRuntimeAuth extends EventEmitter implements RuntimeAuth {
       return;
     }
     if (
+      this.common.cacheSecurityCredentials &&
       this.credentialsExpirationTime !== undefined &&
       this.credentialsExpirationTime - this.now() > this.credentialsRefreshBeforeExpiryMs
     ) {

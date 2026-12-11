@@ -1128,6 +1128,73 @@ describe('test/unit/auth/runtime_auth.test.ts', () => {
     byCamel.auth.close();
   });
 
+  it('P1: refetches URL credentials outside the window when caching is disabled', async () => {
+    async function resolveWith(cacheOptions: Record<string, unknown>): Promise<{
+      auth: NacosRuntimeAuth;
+      fetches: () => number;
+    }> {
+      let fetches = 0;
+      const auth = createAuth(
+        {
+          'security.credentials.url': 'http://metadata.local/credentials',
+          ...cacheOptions,
+        },
+        async (_url, options) => {
+          if (options.method !== 'GET') {
+            return { status: 200, data: '' };
+          }
+          fetches += 1;
+          return {
+            status: 200,
+            data: JSON.stringify({
+              AccessKeyId: `ak-${fetches}`,
+              AccessKeySecret: `sk-${fetches}`,
+              SecurityToken: `sts-${fetches}`,
+              Expiration: new Date(5 * 60 * 1000).toISOString(),
+            }),
+          };
+        },
+        { now: () => 0, refreshIntervalMs: 2 },
+      );
+      await auth.login(['10.0.0.1:8848']);
+      assert.strictEqual(fetches, 1, 'startup must fetch once');
+      await delay(20);
+      return { auth, fetches: () => fetches };
+    }
+
+    function assertRotated(auth: NacosRuntimeAuth, fetches: number): void {
+      const config = auth.getHeaders('config', 'ConfigQueryRequest', { group: 'g' });
+      assert.strictEqual(config['Spas-AccessKey'], `ak-${fetches}`);
+      assert.strictEqual(config['Spas-SecurityToken'], `sts-${fetches}`);
+      const naming = auth.getHeaders('naming', 'InstanceRequest', {
+        serviceName: 'svc',
+        groupName: 'DEFAULT_GROUP',
+      });
+      assert.strictEqual(naming.ak, `ak-${fetches}`);
+      assert.strictEqual(naming['Spas-SecurityToken'], `sts-${fetches}`);
+    }
+
+    const disabled = await resolveWith({ cacheSecurityCredentials: false });
+    assert.ok(disabled.fetches() > 1, 'camelCase cache=false must refetch on the maintenance tick');
+    assertRotated(disabled.auth, disabled.fetches());
+    disabled.auth.close();
+
+    const dottedDisabled = await resolveWith({ 'cache.security.credentials': 'false' });
+    assert.ok(
+      dottedDisabled.fetches() > 1,
+      'dotted cache=false must refetch on the maintenance tick',
+    );
+    assertRotated(dottedDisabled.auth, dottedDisabled.fetches());
+    dottedDisabled.auth.close();
+
+    const enabled = await resolveWith({});
+    assert.strictEqual(enabled.fetches(), 1, 'the default cache must keep the first credentials');
+    const cachedConfig = enabled.auth.getHeaders('config', 'ConfigQueryRequest', { group: 'g' });
+    assert.strictEqual(cachedConfig['Spas-AccessKey'], 'ak-1');
+    assert.strictEqual(cachedConfig['Spas-SecurityToken'], 'sts-1');
+    enabled.auth.close();
+  });
+
   it('P3-3: keeps the last usable credentials when a URI body is invalid', async () => {
     let now = 0;
     let fetches = 0;
