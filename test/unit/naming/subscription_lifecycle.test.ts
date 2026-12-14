@@ -346,6 +346,189 @@ describe('test/unit/naming/subscription_lifecycle.test.ts', () => {
     await waitUntil(() => second.some((hosts) => hosts.some((item) => item.ip === '10.0.0.2')));
   });
 
+  it('[NAM-62][NAM-70] redo retains the queue during a cold subscribe cancellation', async () => {
+    const first: Host[][] = [];
+    const firstListener = (hosts: Host[]): void => {
+      first.push(hosts);
+    };
+    subscribe(firstListener);
+    await waitUntil(() => transport.requests.length === 1);
+    const state = delegate['subscriptions'].get(grouped)!;
+
+    unsubscribe(firstListener);
+    delegate.redoService.tick();
+    await settle();
+    assert.strictEqual(
+      delegate['subscriptions'].get(grouped),
+      state,
+      'redo must retain the state while subscribe and unsubscribe are pending',
+    );
+
+    const discovery = delegate.host.getServiceInfo(grouped);
+    await settle();
+    assert.strictEqual(transport.requests.length, 1, 'discovery waits on the original queue');
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, false);
+    transport.respond(1, ok());
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.subscribe, true);
+    transport.respond(2, view(plain, [host('10.0.0.2')]));
+    assert.deepStrictEqual(
+      (await discovery)!.hosts.map((item) => item.ip),
+      ['10.0.0.2'],
+    );
+    assert.strictEqual(delegate['subscriptions'].get(grouped), state);
+
+    const second: Host[][] = [];
+    subscribe((hosts) => second.push(hosts));
+    await waitUntil(() => second.length === 1);
+    const ack = transport.push({
+      requestId: 'cold-cancellation',
+      serviceInfo: view(plain, [host('10.0.0.3')]).serviceInfo,
+    });
+    assert.strictEqual(ack.resultCode, 200);
+    await waitUntil(() => second.length === 2);
+    assert.deepStrictEqual(
+      second[1].map((item) => item.ip),
+      ['10.0.0.3'],
+    );
+    assert.strictEqual(first.length, 0, 'the removed listener never receives the stale response');
+    assert.strictEqual(transport.requests.length, 3);
+  });
+
+  it('[NAM-62][NAM-70] discovery renews intent while a confirmed unsubscribe is pending', async () => {
+    const first: Host[][] = [];
+    const firstListener = (hosts: Host[]): void => {
+      first.push(hosts);
+    };
+    subscribe(firstListener);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => first.length === 1);
+
+    unsubscribe(firstListener);
+    await waitUntil(() => transport.requests.length === 2);
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert.strictEqual(state.registered, true, 'the live connection confirmation is retained');
+    assert.strictEqual(state.acceptingPushes, false);
+    let completed = false;
+    const discovery = delegate.host.getServiceInfo(grouped).then((info) => {
+      completed = true;
+      return info;
+    });
+    await settle();
+    assert.strictEqual(completed, false, 'discovery must wait for a fresh subscription');
+    assert.strictEqual(transport.requests.length, 2, 'the fresh subscription waits for removal');
+
+    transport.fail(1, new NacosServerError('unsubscribe rejected', { resultCode: 500 }));
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.subscribe, true);
+    transport.respond(2, view(plain, [host('10.0.0.2')]));
+    assert.deepStrictEqual(
+      (await discovery)!.hosts.map((item) => item.ip),
+      ['10.0.0.2'],
+    );
+    assert.strictEqual(delegate['subscriptions'].get(grouped), state);
+    assert.strictEqual(state.acceptingPushes, true);
+
+    const second: Host[][] = [];
+    subscribe((hosts) => second.push(hosts));
+    await waitUntil(() => second.length === 1);
+    const ack = transport.push({
+      requestId: 'discovery-renewal',
+      serviceInfo: view(plain, [host('10.0.0.3')]).serviceInfo,
+    });
+    assert.strictEqual(ack.resultCode, 200);
+    await waitUntil(() => second.length === 2);
+    assert.deepStrictEqual(
+      second[1].map((item) => item.ip),
+      ['10.0.0.3'],
+    );
+    assert.strictEqual(first.length, 1, 'the removed listener stays removed');
+    assert.strictEqual(transport.requests.length, 3);
+  });
+
+  it('[NAM-70] an obsolete redo state cannot unsubscribe a newer subscription', async () => {
+    const first = (): void => {};
+    subscribe(first);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => delegate['subscriptions'].get(grouped)!.registered);
+    const obsolete = delegate['subscriptions'].get(grouped)!;
+    unsubscribe(first);
+    await waitUntil(() => transport.requests.length === 2);
+    transport.respond(1, ok());
+    await waitUntil(() => delegate['subscriptions'].get(grouped) === undefined);
+
+    const second: Host[][] = [];
+    subscribe((hosts) => second.push(hosts));
+    await waitUntil(() => transport.requests.length === 3);
+    transport.respond(2, view(plain, [host('10.0.0.2')]));
+    await waitUntil(() => second.length === 1);
+    const current = delegate['subscriptions'].get(grouped)!;
+    const staleRemoval = delegate['subscriptions'].unsubscribeNow(obsolete);
+    await settle();
+    assert.strictEqual(transport.requests.length, 3, 'obsolete removal sends no transport request');
+    await staleRemoval;
+    assert.strictEqual(delegate['subscriptions'].get(grouped), current);
+    assert.strictEqual(current.registered, true);
+  });
+
+  it('[NAM-43][NAM-64] removing a shared callback for B preserves its A entry', async () => {
+    const delivered: Host[][] = [];
+    const listener = (hosts: Host[]): void => {
+      delivered.push(hosts);
+    };
+    subscribe(listener, 'A');
+    subscribe(listener, 'B');
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1', 'A'), host('10.0.0.2', 'B')]));
+    await waitUntil(() => delivered.length === 2);
+
+    unsubscribe(listener, 'B');
+    assert.strictEqual(delegate['subscriptions'].get(grouped)!.listenerCount, 1);
+    transport.push({
+      requestId: 'shared-cluster-listener',
+      serviceInfo: view(plain, [host('10.0.0.3', 'A'), host('10.0.0.4', 'B')]).serviceInfo,
+    });
+    await waitUntil(() => delivered.length === 3);
+    assert.deepStrictEqual(
+      delivered[2].map((item) => item.ip),
+      ['10.0.0.3'],
+    );
+    assert.strictEqual(transport.requests.length, 1, 'A keeps the server subscription');
+  });
+
+  it('[NAM-43][NAM-64] listener-less removal for B preserves every A entry', async () => {
+    const clusterA: Host[][] = [];
+    const clusterB: Host[][] = [];
+    subscribe((hosts) => clusterA.push(hosts), 'A');
+    subscribe((hosts) => clusterB.push(hosts), 'B');
+    subscribe((hosts) => clusterB.push(hosts), 'B');
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1', 'A'), host('10.0.0.2', 'B')]));
+    await waitUntil(() => clusterA.length === 1 && clusterB.length === 2);
+
+    delegate.host.unSubscribe({ serviceName: grouped, clusters: 'B' });
+    assert.strictEqual(
+      delegate['subscriptions'].get(grouped)!.listenerCount,
+      1,
+      'only the two B entries leave the listener count',
+    );
+    transport.push({
+      requestId: 'cluster-only-removal',
+      serviceInfo: view(plain, [host('10.0.0.3', 'A'), host('10.0.0.4', 'B')]).serviceInfo,
+    });
+    await waitUntil(() => clusterA.length === 2);
+    assert.deepStrictEqual(
+      clusterA[1].map((item) => item.ip),
+      ['10.0.0.3'],
+    );
+    assert.strictEqual(clusterB.length, 2, 'removed B entries receive no push');
+    assert.strictEqual(transport.requests.length, 1, 'A keeps the server subscription');
+  });
+
   it('[NAM-70] a failed unsubscribe cannot clear a newer resubscription', async () => {
     const first: Host[][] = [];
     const firstListener = (hosts: Host[]): void => {

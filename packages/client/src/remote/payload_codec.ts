@@ -152,6 +152,19 @@ export class PayloadCodec {
     if (!fns) {
       throw new NacosValidationError(`Unknown payload type "${type}"`);
     }
-    return { type, body: fns.fromJSON(raw) };
+    const body = fns.fromJSON(raw);
+    if (
+      (type === 'NotifySubscriberRequest' || type === 'SubscribeServiceResponse') &&
+      raw.serviceInfo &&
+      body.serviceInfo &&
+      !Array.isArray(raw.serviceInfo.hosts)
+    ) {
+      if (Object.prototype.hasOwnProperty.call(raw.serviceInfo, 'hosts')) {
+        body.serviceInfo.hosts = raw.serviceInfo.hosts;
+      } else {
+        delete body.serviceInfo.hosts;
+      }
+    }
+    return { type, body };
   }
 }

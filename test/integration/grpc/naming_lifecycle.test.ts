@@ -201,12 +201,10 @@ describe('test/integration/grpc/naming_lifecycle.test.ts', () => {
       listenerCalled.push(hosts);
     };
     try {
-      await client.registerInstance(serviceName, instance);
-      await waitUntil(async () =>
-        ips(await directInstances(client, serviceName)).includes(instance.ip),
-      );
-
       client.subscribe(serviceName, listener);
+      await client.getAllInstances(serviceName);
+      assert(!listenerCalled.some((hosts) => ips(hosts).includes(instance.ip)));
+      await client.registerInstance(serviceName, instance);
       await waitUntil(() => listenerCalled.some((hosts) => ips(hosts).includes(instance.ip)));
 
       client.unSubscribe(serviceName, listener);

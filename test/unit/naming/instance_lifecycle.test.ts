@@ -21,6 +21,7 @@ import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy'
 import { Instance } from '../../../packages/client/src/naming/instance';
 import {
   NacosConnectionError,
+  NacosTimeoutError,
   NacosValidationError,
 } from '../../../packages/client/src/common/errors';
 import { ControlledNamingTransport } from '../../support/naming_controlled_transport';
@@ -122,10 +123,11 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
 
     const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
     await waitUntil(() => transport.requests.length === 3);
-    // Never batched: the remaining single instance replaces the publication.
-    assert.strictEqual(transport.requests[2].type, 'InstanceRequest');
-    assert.strictEqual(transport.requests[2].message.type, 'registerInstance');
-    assert.strictEqual(transport.requests[2].message.instance.ip, '10.0.0.2');
+    assert.strictEqual(transport.requests[2].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[2].message.instances.map((item: any) => item.ip),
+      ['10.0.0.2'],
+    );
     transport.respond(2, ok());
     await removal;
 
@@ -227,6 +229,102 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     transport.respond(1, ok());
     await second;
     assert.strictEqual(state().desired.size, 2);
+  });
+
+  it('[NAM-15][NAM-22] sends a queued cancellation after registration intent becomes empty', async () => {
+    transport.autoRespond = () => ok();
+    await delegate.registerInstance(plain, instance('10.0.0.1'));
+    transport.autoRespond = null;
+
+    const registration = delegate.registerInstance(plain, instance('10.0.0.1'));
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    await registration;
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].message.type, 'deregisterInstance');
+    transport.respond(0, ok());
+    await removal;
+    assert.strictEqual(state(), undefined);
+  });
+
+  it('[NAM-15][NAM-72] queued redo cannot discard an explicit cancellation after an unknown result', async () => {
+    const registration = delegate.registerInstance(plain, instance('10.0.0.1'));
+    const rejected = assert.rejects(() => registration, /unknown result/);
+    await waitUntil(() => transport.requests.length === 1);
+    delegate.redoService.tick();
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    transport.fail(0, new NacosTimeoutError('unknown result'));
+    await rejected;
+
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.type, 'deregisterInstance');
+    transport.respond(1, ok());
+    await removal;
+    assert.strictEqual(state(), undefined);
+  });
+
+  it('[NAM-15][NAM-26] confirms a successful publication even when a newer removal is pending', async () => {
+    const registration = delegate.registerInstance(plain, instance('10.0.0.1'));
+    await waitUntil(() => transport.requests.length === 1);
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    const rejected = assert.rejects(() => removal, /removal rejected/);
+    transport.respond(0, ok());
+    await registration;
+    assert.strictEqual(state().registered, true);
+    assert.strictEqual(state().dirty, true);
+    assert.strictEqual(state().removal.size, 1);
+
+    await waitUntil(() => transport.requests.length === 2);
+    transport.respond(1, { resultCode: 500, message: 'removal rejected' });
+    await rejected;
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.type, 'deregisterInstance');
+    transport.respond(2, ok());
+    await waitUntil(() => state() === undefined);
+  });
+
+  it('[NAM-33] confirms an empty publication without clearing a newer registration intent', async () => {
+    transport.autoRespond = () => ok();
+    await delegate.registerInstance(plain, instance('10.0.0.1'));
+    transport.autoRespond = null;
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    await waitUntil(() => transport.requests.length === 1);
+    const registration = delegate.registerInstance(plain, instance('10.0.0.2'));
+    const rejected = assert.rejects(() => registration, /registration rejected/);
+    transport.respond(0, ok());
+    await removal;
+    assert.strictEqual(state().registered, false);
+    assert.strictEqual(state().dirty, true);
+    assert.deepStrictEqual([...state().desired.keys()], ['10.0.0.2:8848']);
+
+    await waitUntil(() => transport.requests.length === 2);
+    transport.respond(1, { resultCode: 500, message: 'registration rejected' });
+    await rejected;
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.type, 'registerInstance');
+    assert.strictEqual(transport.requests[2].message.instance.ip, '10.0.0.2');
+    transport.respond(2, ok());
+    await waitUntil(() => state().registered && !state().dirty);
+  });
+
+  it('[NAM-15][NAM-33] a complete single publication confirms prior member removals', async () => {
+    transport.autoRespond = () => ok();
+    await delegate.registerInstance(plain, instance('10.0.0.1'));
+    transport.autoRespond = null;
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    const rejected = assert.rejects(() => removal, /removal rejected/);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, { resultCode: 500, message: 'removal rejected' });
+    await rejected;
+
+    const registration = delegate.registerInstance(plain, instance('10.0.0.2'));
+    await waitUntil(() => transport.requests.length === 2);
+    transport.respond(1, ok());
+    await registration;
+    assert.strictEqual(state().removal.size, 0);
+    assert.strictEqual(state().dirty, false);
+    assert.deepStrictEqual([...state().desired.keys()], ['10.0.0.2:8848']);
   });
 
   it('[NAM-18][NAM-60] keeps the intent after a typed rejection and redo retries', async () => {
@@ -414,6 +512,40 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     assert.strictEqual(transport.requests.length, 1, 'close must not deregister');
   });
 
+  it('[NAM-61] automatic batch publication stays batched through shrink and reconnect', async () => {
+    transport.autoRespond = () => ok();
+    await delegate.registerInstance(plain, instance('10.0.0.1'));
+    await delegate.registerInstance(plain, instance('10.0.0.2'));
+    assert.strictEqual(state().batched, true);
+    transport.autoRespond = null;
+
+    const removal = delegate.deregisterInstance(plain, instance('10.0.0.1'));
+    const rejected = assert.rejects(() => removal, /removal rejected/);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[0].message.instances.map((item: any) => item.ip),
+      ['10.0.0.2'],
+    );
+    transport.respond(0, { resultCode: 500, message: 'removal rejected' });
+    await rejected;
+    transport.disconnect();
+    transport.connect();
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].type, 'BatchInstanceRequest');
+    transport.respond(1, ok());
+    await waitUntil(() => state().registered && !state().dirty);
+
+    const clear = delegate.deregisterInstance(plain, instance('10.0.0.2'));
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(transport.requests[2].message.instances, []);
+    transport.respond(2, ok());
+    await clear;
+    assert.strictEqual(state(), undefined);
+  });
+
   it('[NAM-61] single to multiple to one to empty uses the documented request types', async () => {
     const first = delegate.registerInstance(plain, instance('10.0.0.1'));
     await waitUntil(() => transport.requests.length === 1);
@@ -429,13 +561,18 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
 
     const removeFirst = delegate.deregisterInstance(plain, instance('10.0.0.1'));
     await waitUntil(() => transport.requests.length === 3);
-    assert.strictEqual(transport.requests[2].message.type, 'registerInstance');
+    assert.strictEqual(transport.requests[2].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[2].message.instances.map((item: any) => item.ip),
+      ['10.0.0.2'],
+    );
     transport.respond(2, ok());
     await removeFirst;
 
     const removeLast = delegate.deregisterInstance(plain, instance('10.0.0.2'));
     await waitUntil(() => transport.requests.length === 4);
-    assert.strictEqual(transport.requests[3].message.type, 'deregisterInstance');
+    assert.strictEqual(transport.requests[3].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(transport.requests[3].message.instances, []);
     transport.respond(3, ok());
     await removeLast;
 

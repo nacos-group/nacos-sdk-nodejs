@@ -24,12 +24,18 @@ export type InstanceKey = string;
 /** A FIFO chain per grouped service, so complete-set requests cannot interleave. */
 export class ServiceQueue {
   private tail: Promise<void> = Promise.resolve();
+  private pendingTasks = 0;
+
+  get pending(): number {
+    return this.pendingTasks;
+  }
 
   run<T>(task: () => Promise<T> | T): Promise<T> {
+    this.pendingTasks += 1;
     const start = (): Promise<T> => Promise.resolve().then(task);
-    // Run the next task regardless of the previous outcome; the caller still
-    // observes its own failure through the returned promise.
-    const result = this.tail.then(start, start);
+    const result = this.tail.then(start, start).finally(() => {
+      this.pendingTasks -= 1;
+    });
     this.tail = result.then(
       () => undefined,
       () => undefined,
@@ -124,6 +130,10 @@ export class NamingInstanceRegistry {
   }
 
   remove(serviceName: string): void {
+    const state = this.states.get(serviceName);
+    if (!state || state.registered || state.desired.size > 0 || state.queue.pending > 1) return;
+    // Queued foreground calls still own the record and must reach the server.
+    state.closed = true;
     this.states.delete(serviceName);
   }
 

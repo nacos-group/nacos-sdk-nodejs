@@ -265,6 +265,11 @@ a cached view exists and subscribes again when needed. If that resubscription fa
 discovery may return the cached view; with no cached view it propagates the failure. Both
 cases keep the recovery intent.
 
+Renewing subscription intent during an unsubscribe queues a fresh subscribe on the same
+service queue. Neither a cached view nor the previous subscription confirmation satisfies
+that renewed intent. Local redo cleanup cannot release the subscription record while its
+queue still has unfinished calls.
+
 `subscribe` stays synchronous and returns nothing. If the server request fails, the
 failure goes to the `error` event, and redo keeps trying.
 
@@ -328,6 +333,16 @@ is what keeps redo on `UNREGISTER` instead of `REMOVE` after a failed removal.
 
 The `epoch` check stops a late response from an earlier connection from marking a record as
 restored. Java added this for the same race.
+
+A successful response on the current connection confirms the publication that was sent,
+even if the desired set changed while the request was in flight. An empty publication clears
+that confirmation. The response clears `dirty` and commits the removal intent only when the
+sent revision is still current; otherwise the latest intent remains pending.
+
+The per-service queue belongs to the record until its foreground calls finish. Local
+`REMOVE` must not discard the record or replace its queue ahead of a queued explicit
+cancellation. A confirmed empty publication may release the record only when no later call
+still owns the queue.
 
 A failed foreground call does not clear or roll back the record. The record keeps the latest
 intent, and the redo task owns the next attempt.

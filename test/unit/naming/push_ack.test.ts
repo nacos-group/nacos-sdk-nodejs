@@ -19,6 +19,7 @@ import * as assert from 'assert';
 import { NamingClientProxyDelegate } from '../../../packages/client/src/naming/register_proxy_delegate';
 import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
 import { Host } from '../../../packages/client/src/naming/interface';
+import { PayloadCodec } from '../../../packages/client/src/remote/payload_codec';
 import { ControlledNamingTransport } from '../../support/naming_controlled_transport';
 
 const logger = { info() {}, debug() {}, warn() {}, error() {} };
@@ -31,6 +32,13 @@ function host(ip: string): Host {
 
 function ok(): any {
   return { resultCode: 200 };
+}
+
+function decodeRaw(type: string, body: any): any {
+  return new PayloadCodec().decode({
+    metadata: { type, clientIp: '', headers: {} },
+    body: { value: Buffer.from(JSON.stringify(body)), typeUrl: '' },
+  }).body;
 }
 
 function view(name: string, hosts: Host[]): any {
@@ -96,7 +104,7 @@ describe('test/unit/naming/push_ack.test.ts', () => {
   async function warmCache(hosts: Host[] = [host('10.0.0.1')]): Promise<void> {
     const pending = delegate.host.getServiceInfo(grouped);
     await waitUntil(() => transport.requests.length === 1);
-    transport.respond(0, view(plain, hosts));
+    transport.respond(0, decodeRaw('SubscribeServiceResponse', view(plain, hosts)));
     await pending;
   }
 
@@ -105,7 +113,7 @@ describe('test/unit/naming/push_ack.test.ts', () => {
   }
 
   function push(serviceInfo: any, requestId = 'r1'): any {
-    return transport.push({ requestId, serviceInfo });
+    return transport.push(decodeRaw('NotifySubscriberRequest', { requestId, serviceInfo }));
   }
 
   function cachedHosts(): string[] {
@@ -253,23 +261,107 @@ describe('test/unit/naming/push_ack.test.ts', () => {
     );
   });
 
-  it('[NAM-30][NAM-69] ignores a view without hosts and still ACKs', async () => {
+  for (const [label, fields] of [
+    ['absent', {}],
+    ['null', { hosts: null }],
+    ['non-array', { hosts: {} }],
+  ] as const) {
+    it(`[NAM-30][NAM-69] ignores raw push ${label} hosts and still ACKs`, async () => {
+      await warmCache();
+      const cached = delegate.host.getServiceInfoMap[grouped];
+      const delivered: Host[][] = [];
+      subscribe((hosts) => delivered.push(hosts));
+      await waitUntil(() => delivered.length === 1);
+
+      const ack = push({ name: plain, groupName: 'DEFAULT_GROUP', ...fields }, 'raw-push');
+      assert.deepStrictEqual(ack, {
+        __type: 'NotifySubscriberResponse',
+        requestId: 'raw-push',
+        resultCode: 200,
+        message: 'success',
+      });
+      assert.strictEqual(delegate.host.getServiceInfoMap[grouped], cached);
+      await settle();
+      assert.strictEqual(delivered.length, 1);
+      assert.deepStrictEqual(cachedHosts(), ['10.0.0.1']);
+      assert.strictEqual(transport.requests.length, 1);
+      assert.deepStrictEqual(reactorErrors, []);
+      assert.deepStrictEqual(clientErrors, []);
+    });
+  }
+
+  it('[NAM-30][NAM-66] accepts raw push empty hosts and clears the cache', async () => {
     await warmCache();
     const delivered: Host[][] = [];
     subscribe((hosts) => delivered.push(hosts));
     await waitUntil(() => delivered.length === 1);
 
-    const ack = push({ name: plain, groupName: 'DEFAULT_GROUP' });
-    assert.deepStrictEqual(ack, {
-      __type: 'NotifySubscriberResponse',
-      requestId: 'r1',
-      resultCode: 200,
-      message: 'success',
-    });
-    await settle();
-    assert.strictEqual(delivered.length, 1);
-    assert.deepStrictEqual(cachedHosts(), ['10.0.0.1']);
+    assert.deepStrictEqual(
+      push({ name: plain, groupName: 'DEFAULT_GROUP', hosts: [] }, 'raw-empty'),
+      {
+        __type: 'NotifySubscriberResponse',
+        requestId: 'raw-empty',
+        resultCode: 200,
+        message: 'success',
+      },
+    );
+    assert.deepStrictEqual(cachedHosts(), []);
+    await waitUntil(() => delivered.length === 2);
+    assert.deepStrictEqual(delivered[1], []);
   });
+
+  for (const [label, fields] of [
+    ['absent', {}],
+    ['null', { hosts: null }],
+    ['non-array', { hosts: {} }],
+    ['empty array', { hosts: [] }],
+  ] as const) {
+    it(`[NAM-30] handles raw resubscribe ${label} hosts with a warm cache`, async () => {
+      await warmCache();
+      const cached = delegate.host.getServiceInfoMap[grouped];
+      const delivered: Host[][] = [];
+      const listener = (hosts: Host[]): void => {
+        delivered.push(hosts);
+      };
+      subscribe(listener);
+      await waitUntil(() => delivered.length === 1);
+      delegate.host.unSubscribe({ serviceName: grouped, clusters: '' }, listener);
+      await waitUntil(() => transport.requests.length === 2);
+      transport.respond(1, decodeRaw('SubscribeServiceResponse', ok()));
+      await waitUntil(() => delegate['subscriptions'].get(grouped) === undefined);
+
+      subscribe(listener);
+      const pending = delegate.host.getServiceInfo(grouped);
+      await waitUntil(() => transport.requests.length === 3 && delivered.length === 2);
+      transport.respond(
+        2,
+        decodeRaw('SubscribeServiceResponse', {
+          resultCode: 200,
+          serviceInfo: { name: plain, groupName: 'DEFAULT_GROUP', ...fields },
+        }),
+      );
+      const result = await pending;
+      if (label === 'empty array') {
+        assert.deepStrictEqual(result!.hosts, []);
+        assert.deepStrictEqual(cachedHosts(), []);
+        await waitUntil(() => delivered.length === 3);
+        assert.deepStrictEqual(delivered[2], []);
+      } else {
+        assert.strictEqual(result, cached);
+        assert.strictEqual(delegate.host.getServiceInfoMap[grouped], cached);
+        assert.deepStrictEqual(cachedHosts(), ['10.0.0.1']);
+        await settle();
+        assert.strictEqual(
+          delivered.length,
+          2,
+          'no change delivery beyond the new listener snapshot',
+        );
+      }
+      assert.strictEqual(transport.requests.length, 3);
+      assert.deepStrictEqual(reactorErrors, []);
+      assert.deepStrictEqual(clientErrors, []);
+    });
+  }
 
   it('[NAM-69] answers a malformed push with ErrorResponse and reports it', async () => {
     const proxy = delegate['proxy'] as any;

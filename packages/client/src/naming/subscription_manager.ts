@@ -92,11 +92,17 @@ export class NamingSubscriptionManager {
    */
   ensureSubscribed(serviceName: string): Promise<void> {
     const state = this.stateFor(serviceName);
-    state.wanted = true;
+    if (!state.wanted) {
+      // A pending unsubscribe still owns the old confirmation. Renew the intent
+      // on the same queue instead of letting discovery reuse that confirmation.
+      state.registered = false;
+      state.wanted = true;
+      state.generation += 1;
+    }
     if (this.closed) {
       return Promise.resolve();
     }
-    if (state.registered && state.epoch === this.transport.epoch) {
+    if (state.registered && state.acceptingPushes && state.epoch === this.transport.epoch) {
       return Promise.resolve();
     }
     const generation = state.generation;
@@ -158,13 +164,6 @@ export class NamingSubscriptionManager {
   addListener(serviceName: string, clusters: string, _listener: unknown): void {
     const state = this.stateFor(serviceName);
     state.listenerCount += 1;
-    if (!state.wanted) {
-      // A previous unsubscribe may still be in flight; ask for a new subscription
-      // instead of trusting the old confirmation (NAM-70).
-      state.registered = false;
-      state.wanted = true;
-      state.generation += 1;
-    }
     void this.ensureSubscribed(serviceName).catch(() => {
       // ensureSubscribed already routed the failure to `error` and redo retries.
     });
@@ -226,7 +225,13 @@ export class NamingSubscriptionManager {
 
   /** Redo local cleanup for `subscription wanted=false, registered=false`. */
   removeState(state: SubscriptionState): void {
-    if (this.states.get(state.serviceName) === state) {
+    if (
+      this.states.get(state.serviceName) === state &&
+      !state.wanted &&
+      !state.registered &&
+      state.queue.pending === 0
+    ) {
+      // Local redo cleanup must not replace the queue of pending foreground calls.
       this.states.delete(state.serviceName);
     }
   }
@@ -254,7 +259,9 @@ export class NamingSubscriptionManager {
       throw new NacosConnectionError('cannot unsubscribe while disconnected');
     }
     await state.queue.run(async () => {
-      if (this.closed) return;
+      if (this.closed || this.states.get(serviceName) !== state) {
+        return;
+      }
       const { serviceName: plainName, groupName } = splitGroupedName(serviceName);
       const response = await this.transport.request(
         buildSubscribeRequest('unsubscribe', this.namespace, plainName, groupName),

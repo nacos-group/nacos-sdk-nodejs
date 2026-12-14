@@ -144,6 +144,57 @@ describe('test/contract/naming_payloads.test.ts', () => {
     assert.strictEqual(unsubscribe.clusters, '');
   });
 
+  for (const type of ['NotifySubscriberRequest', 'SubscribeServiceResponse']) {
+    for (const [label, fields] of [
+      ['absent', {}],
+      ['null', { hosts: null }],
+      ['object', { hosts: {} }],
+      ['string', { hosts: 'invalid' }],
+      ['number', { hosts: 0 }],
+      ['boolean', { hosts: false }],
+      ['empty array', { hosts: [] }],
+    ] as const) {
+      it(`[NAM-30][WIRE-03] preserves ${label} hosts in raw ${type}`, () => {
+        const serviceInfo = { name: 'unit.wire', groupName: 'GROUP_A', ...fields };
+        const codec = new PayloadCodec();
+        const decoded = codec.decode({
+          metadata: { type, clientIp: '', headers: {} },
+          body: {
+            value: Buffer.from(
+              JSON.stringify({ requestId: 'raw-1', resultCode: 200, serviceInfo }),
+            ),
+            typeUrl: '',
+          },
+        });
+        assert.strictEqual(decoded.type, type);
+        assert.strictEqual(decoded.body.requestId, 'raw-1');
+        assert.strictEqual(decoded.body.serviceInfo.name, 'unit.wire');
+        assert.strictEqual(decoded.body.serviceInfo.groupName, 'GROUP_A');
+        assert.strictEqual(
+          Object.prototype.hasOwnProperty.call(decoded.body.serviceInfo, 'hosts'),
+          Object.prototype.hasOwnProperty.call(serviceInfo, 'hosts'),
+        );
+        assert.deepStrictEqual(decoded.body.serviceInfo.hosts, (serviceInfo as any).hosts);
+      });
+    }
+  }
+
+  it('[WIRE-03] leaves raw Config message decoding unchanged', () => {
+    const codec = new PayloadCodec();
+    const decoded = codec.decode({
+      metadata: { type: 'ConfigChangeNotifyRequest', clientIp: '', headers: {} },
+      body: {
+        value: Buffer.from('{"requestId":"cfg-1","dataId":"unit.config","group":"DEFAULT_GROUP"}'),
+        typeUrl: '',
+      },
+    });
+    assert.strictEqual(decoded.body.requestId, 'cfg-1');
+    assert.strictEqual(decoded.body.dataId, 'unit.config');
+    assert.strictEqual(decoded.body.group, 'DEFAULT_GROUP');
+    assert.strictEqual(decoded.body.tenant, '');
+    assert.strictEqual(decoded.body.serviceInfo, undefined);
+  });
+
   it('[NAM-66] encodes the NotifySubscriberResponse with the request ID', () => {
     const transport = new ControlledNamingTransport();
     const proxy = new GrpcNamingProxy({ transportClient: transport, logger });

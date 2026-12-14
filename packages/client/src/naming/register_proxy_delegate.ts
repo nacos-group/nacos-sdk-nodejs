@@ -269,54 +269,39 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     const epoch = this.transport.epoch;
     const revision = state.revision;
     const remaining = [...state.desired.values()];
-    let publishedSet = false;
+    if (mode === 'register' && remaining.length === 0 && !state.batched) return;
     let removed: Instance | undefined;
 
-    if (mode === 'register') {
-      if (remaining.length === 0 && !state.batched) {
-        // Naming 6.2 Empty/No: nothing can be registered before the first
-        // publication, so drop the record locally instead of sending an empty set.
-        this.registry.remove(state.serviceName);
-        return;
-      }
-      if (state.batched || remaining.length !== 1) {
-        await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
-        publishedSet = true;
-      } else {
-        await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
-      }
-    } else if (state.batched) {
+    if (state.batched || remaining.length > 1) {
+      state.batched = true;
       await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
-      publishedSet = true;
-    } else if (remaining.length === 0) {
-      const instance = target || lastRemoval(state);
-      if (instance) {
-        await this.proxy.deregisterInstance(state.serviceName, state.groupName, instance);
-        removed = instance;
+    } else if (remaining.length === 1) {
+      await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
+    } else {
+      removed = target || lastRemoval(state);
+      if (removed) {
+        await this.proxy.deregisterInstance(state.serviceName, state.groupName, removed);
       } else {
         await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, []);
-        publishedSet = true;
       }
-    } else if (remaining.length === 1) {
-      // Replaces the previous publication with the complete remaining set.
-      await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
-      publishedSet = true;
-    } else {
-      await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
-      publishedSet = true;
     }
 
-    if (epoch !== this.transport.epoch || revision !== state.revision) {
+    if (
+      epoch !== this.transport.epoch ||
+      state.closed ||
+      this.registry.get(state.serviceName) !== state
+    ) {
       return;
     }
-    if (publishedSet) {
-      state.removal.clear();
-    } else if (removed) {
-      state.removal.delete(instanceKey(removed));
-    }
-    state.registered = true;
-    state.dirty = false;
+    state.registered = remaining.length > 0;
     state.epoch = epoch;
+    if (revision !== state.revision) return;
+    if (removed) {
+      state.removal.delete(instanceKey(removed));
+    } else {
+      state.removal.clear();
+    }
+    state.dirty = false;
     if (state.desired.size === 0 && state.removal.size === 0) {
       this.registry.remove(state.serviceName);
     }

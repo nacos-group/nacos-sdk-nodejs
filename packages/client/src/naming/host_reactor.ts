@@ -401,14 +401,20 @@ export class HostReactor extends Base {
     let removed = 0;
     if (entries) {
       if (listener) {
-        const index = entries.findIndex((entry) => entry.listener === listener);
+        const index = entries.findIndex(
+          (entry) => entry.listener === listener && entry.clusters === clusters,
+        );
         if (index >= 0) {
           entries.splice(index, 1);
           removed = 1;
         }
       } else {
-        removed = entries.length;
-        entries.length = 0;
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          if (entries[i].clusters === clusters) {
+            entries.splice(i, 1);
+            removed += 1;
+          }
+        }
       }
       if (entries.length === 0) {
         this._grpcListeners.delete(serviceName);

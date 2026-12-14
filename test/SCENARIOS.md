@@ -127,9 +127,30 @@ unit tests; the real MSE end-to-end path is still unverified.
 `AUTH-05`, `AUTH-06`, and `AUTH-07` now have dedicated integration cases in
 `test/integration/grpc/auth_identities.test.ts`. The admin identity creates throwaway
 users, roles, and permissions through the v3 console API, then removes them best-effort.
-These cases run in the CI gRPC job against Nacos 3.3 with auth on; they were not run locally
-in this change because no Nacos or Docker instance was available. Unit tests still cover the
-same rejection classes, the snapshot bypass, and the refreshed-token header path.
+With the checksum-verified Nacos 3.3.0 archive's default user cache (`true`), the
+standard full gRPC run on 2026-12-14 had 28 passing and two failures: AUTH-06/07
+attempted login before newly created users reached the server cache. Direct HTTP
+checks confirmed temporary HTTP 403 followed by successful login with the same
+credentials. A temporary per-account readiness launcher yielded 30 passing;
+explicitly disabling the archive's cache also yielded 30. These conditional
+archive runs are not evidence that the unchanged CI image passes.
+
+The official Docker `v3.3.0` release instead replaces the archive's properties
+with its own template: `nacos.plugin.auth.nacos.caching.enabled` defaults to
+`${NACOS_AUTH_CACHE_ENABLE:false}`. CI does not set that environment variable.
+The exact Docker release commit is `b44baee7511751df79afcc381a4679a6d178afd5`;
+its image index digest matches both the registry and GitHub CI run 49205998652:
+`sha256:bf18e41d09efd4e72edc46b010d42dca49f776421413cb2637be1fff0d6ef90f`.
+That historical run of PR head `99545e8` had 29 passing and one failure;
+AUTH-06/07 passed, and the sole failure was `JSON.parse` on an already decoded
+Naming push in `grpc_proxy.test.ts`. The repaired revision then ran the
+unchanged full gRPC suite against that official image with the original CI
+environment on 2026-12-14: 30 passing, 0 failing, including AUTH-06/07 and the
+repaired decoded-push case. The run used Linux x64 Node 22.23.5 with amd64
+emulation on an arm64 host; the container console became ready later than the
+CI wait window, so the same bootstrap admin-password request was re-issued
+once. No SDK auth behavior, CI cache option, or server configuration was
+changed.
 
 `AUTH-10` and `AUTH-17` stay `Partial`. CI does not configure a short token TTL, so a live
 short-TTL run would need a dedicated server setup; the refresh window and the retry after a
@@ -274,23 +295,23 @@ identities and the wider server matrix stay in
 | NAM-12 | Register the same `ip:port` again | Replaces that instance. | U | rc | Naming 2.2 | Covered |
 | NAM-13 | `batchRegisterInstance` | Replaces the set. | I | rc | Naming 2.2 | Covered |
 | NAM-14 | `batchDeregisterInstance` | Removes by `ip` and `port`, and keeps the rest. | I | rc | Naming 2.2 | Covered |
-| NAM-15 | Concurrent calls for one service | Run in order, and the final set is correct. | U | rc | Naming 2.2 | Covered |
+| NAM-15 | Concurrent calls for one service | Run in order, and the final set is correct. A superseded registration and queued redo cannot discard an explicit cancellation or replace the queue before it sends. Public calls verify the final server set independently of the cache. | U | rc | Naming 2.2, 2.4, 6.2 | Covered |
 | NAM-16 | Persistent instance | The server shows `ephemeral=false`, and it survives `close()`. | I | rc | Naming 2.1 | Covered |
 | NAM-17 | Persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Covered |
 | NAM-18 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | U | rc | Naming 2.3, 6.2 | Covered |
 | NAM-19 | Register fails, connection down | The call rejects, the latest intent stays, and redo registers after reconnect. | U | rc | Naming 2.3 | Covered |
 | NAM-20 | Deregister a missing instance | Succeeds. | I | rc | Naming 2.4 | Covered |
-| NAM-21 | Deregister during an outage | The instance is gone after reconnect. | U, R | rc | Naming 2.4 | Pending |
+| NAM-21 | Deregister during an outage | The instance is gone after reconnect. Public-client controlled events and manual Nacos 3.2/3.3 restarts verify offline removal, direct server state, original-listener recovery, and a later changed push. The passing 3.3 restart keeps auth enabled and sets `nacos.plugin.auth.nacos.caching.enabled=false`; with the archive's default user cache, early login HTTP 403 still stops auth recovery. CI restart coverage remains pending. | U, R | rc | Naming 2.4 | Partial |
 | NAM-22 | Deregister an ephemeral instance | It is gone, and the record is removed. | I | rc | Naming 2.4 | Covered |
 | NAM-23 | Deregister a persistent instance | Uses the persistent path, not `InstanceRequest`. | I | rc | Naming 2.4 | Covered |
 | NAM-24 | Deregister a persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Covered |
 | NAM-25 | Deregister rejected by the server | The call rejects; the removal intent stays and the confirmed registration is preserved; redo retries the remote removal, never a local `REMOVE` or a re-registration. Verify the record state and the next redo request. | U | rc | Naming 2.4, 6.2 | Covered |
-| NAM-26 | Deregister fails on a live connection, from a confirmed registration | The call rejects, the confirmation is preserved, redo selects the remote removal, retries until confirmed, and the eventual remote state is checked. | U | rc | Naming 2.4 | Covered |
+| NAM-26 | Deregister fails on a live connection, from a confirmed registration | The call rejects, the confirmation is preserved, redo selects the remote removal, retries until confirmed, and the eventual remote state is checked. A registration success remains confirmed even if removal intent changed its revision while the request was in flight. | U | rc | Naming 2.4, 6.1 | Covered |
 | NAM-27 | Disconnect during deregistration | The instance is not registered again after reconnect. | U, R | rc | Naming 2.4 | Partial |
 | NAM-28 | Remove one member after a batch, then reconnect | The others return, and the removed one does not. | U, R | rc | Naming 2.4 | Partial |
 | NAM-29 | Persistent deregistration retry | The delegate issues one transport request per logical call and a thrown failure rejects; the runtime retry budget is covered by CON-14 (`rpc_client_retry`). No background redo record exists, so reconnect does not re-register or deregister the instance. | U | rc | Naming 2.4, Runtime 3.5 | Covered |
 | NAM-33 | Register again during a pending removal | The instance stays registered. | U | rc | Naming 2.4 | Covered |
-| NAM-30 | Invalid view, `hosts` missing | Ignored, with a success ACK. | U | rc | Naming 4.1 | Covered |
+| NAM-30 | Invalid view, `hosts` missing | Missing, null, and non-array `hosts` remain distinguishable after raw payload decoding and are ignored without clearing the cache or notifying listeners; a decoded push receives a success ACK. Explicit `hosts: []` clears the cache and notifies. Subscribe responses use the same cache acceptance rules. | U, W | rc | Naming 4.1 | Covered |
 | NAM-31 | Cluster filter | Filters locally for reads and listeners. | U | rc | Naming 4 | Covered |
 | NAM-32 | No polling on gRPC | No periodic query. | U | rc | Naming 4 | Covered |
 | NAM-40 | Two listeners on one service | One server subscription. | U | rc | Naming 5 | Covered |
@@ -311,28 +332,35 @@ identities and the wider server matrix stay in
 | NAM-58 | `close()` | Sends no deregister request. | U | rc | Naming 7 | Covered |
 | NAM-59 | Invalid local arguments | Rejected before any intent is recorded or request is sent. No redo record is created. | U | rc | Naming 2 | Covered |
 | NAM-60 | Register fails, then connectivity or permissions recover | The call rejects, the intent stays, and redo registers the instance later. | U, R | rc | Naming 2.3, 6.2 | Partial |
-| NAM-61 | Batch and ordering | Single → multiple → one → empty; a failed batch; deregister then register; late response from an old epoch. Both completion orders end at the latest intent and the correct members. | U | rc | Naming 2.3, 2.4, 2.2 | Covered |
+| NAM-61 | Batch and ordering | Single → multiple → one → empty; automatic batching remains sticky through shrink, reconnect, and empty-set clearing; a failed batch; deregister then register; late response from an old epoch. Both completion orders end at the latest intent and the correct members. | U | rc | Naming 2.3, 2.4, 2.2 | Covered |
 | NAM-62 | `getAllInstances → subscribe(L) → unSubscribe(L) → getAllInstances` | Initial discovery subscribes; L shares the subscription; removing the last listener unsubscribes and retains the cache; the final discovery restores the server subscription. Remote subscribe/unsubscribe operations and cache state are asserted separately. A later service change updates the cache and is visible to later discovery calls, while L is not called again. An explicit `subscribe(L)` afterwards is a new registration, and a different listener `L2` receives its specified notifications while L remains removed. | U, I | rc | Naming 3, 5 | Partial |
 | NAM-63 | Resubscription fails | With a cached view the allowed view is returned; with no cache the call rejects. Both keep the recovery intent and see new data after recovery. | U, R | rc | Naming 3, 5 | Partial |
-| NAM-64 | Multiple cluster-filtered listeners | One server subscription; removing one listener keeps the others subscribed and notified. | U | rc | Naming 5 | Covered |
+| NAM-64 | Multiple cluster-filtered listeners | One server subscription; removing one listener keeps the others subscribed and notified. The same callback registered for two clusters is removed only for the requested cluster; listener-less removal also preserves entries for other clusters. | U | rc | Naming 5 | Covered |
 | NAM-65 | `subscribe: false` | Queries the server without creating a lasting subscription and without disturbing an existing listener subscription. | U | rc | Naming 3 | Covered |
-| NAM-66 | Normal valid push | The view is accepted, the cache is updated, notification is scheduled, and the outbound `NotifySubscriberResponse` is observed with its type, request ID, and result. Encoding is checked with a fixed vector. | U, W, I | rc | Naming 4.1, 5 | Covered |
+| NAM-66 | Normal valid push | The view is accepted, the cache is updated, notification is scheduled, and the outbound `NotifySubscriberResponse` is observed with its type, request ID, and result. Encoding is checked with a fixed vector. Real-server tests establish the subscription before registration and require the later changed push, not only the initial subscribe response. | U, W, I | rc | Naming 4.1, 5 | Covered |
 | NAM-67 | Listener returns a pending Promise | The ACK is sent and the accepted cache is readable while the Promise is unsettled. Later settle or reject does not change or repeat that ACK. | U | rc | Naming 5 | Covered |
 | NAM-68 | Listener throws or rejects | The ACK is sent, the failure goes to `error`, the accepted cache is not rolled back, and Config-style retry is not introduced. | U | rc | Naming 5 | Covered |
 | NAM-69 | Duplicate push, malformed view, stale epoch, push after unsubscribe | Each case follows section 4.1; a decoded view gets a success ACK, and no removed listener starts a new callback. | U | rc | Naming 4.1, 5 | Covered |
-| NAM-70 | Unsubscribe fails, resubscribe before the old unsubscribe completes, a late cleanup or redo response, `close()`, or unsubscribe during dispatch | Both completion orders; the latest intent wins, old work does not advance the new subscription, no removed listener starts a callback, an already executing callback is not forcibly interrupted, and no write is required on an already closed stream. A removed listener stays removed after connectivity recovery; retained cleanup intent must not recreate it. | U | rc | Naming 5 | Covered |
+| NAM-70 | Unsubscribe fails, resubscribe before the old unsubscribe completes, a late cleanup or redo response, `close()`, or unsubscribe during dispatch | Both completion orders; the latest intent wins, old work does not advance the new subscription, no removed listener starts a callback, an already executing callback is not forcibly interrupted, and no write is required on an already closed stream. Cold subscribe cancellation retains the original queue through redo cleanup. Discovery during pending unsubscribe queues a fresh subscribe after either success or failure; public-client tests verify later pushes and cache updates. Obsolete records cannot send unsubscribe against a replacement subscription. A removed listener stays removed after connectivity recovery; retained cleanup intent must not recreate it. | U | rc | Naming 3, 5, 6.2 | Covered |
 | NAM-72 | Registration may have applied without a confirmed response, then deregistration fails | The direct deregistration is attempted, and the documented Java-compatible state transitions occur. No stronger surviving-connection cleanup guarantee is asserted. | U | rc | Naming 2.4, 6.2 | Covered |
 | NAM-71 | `selectOneHealthyInstance` boundaries | No eligible instance returns `null`; one eligible instance returns it; weighted selection uses controlled randomness at the weight boundaries. | U | beta | Impl 5.2 | Pending |
 
-#171 note: `test/integration/grpc/naming_lifecycle.test.ts` ran against a local
-Nacos 3.3 on 2026-12-14 (4 passing) together with
-`test/integration/grpc/naming_client_grpc.test.ts` (2 passing). It asserts the
-batch empty-set clear and remove-all, NAM-10/11 accumulation and removal,
-NAM-16/23 persistent routing with a server-side `ephemeral=false` and survival
-after the owner closes, NAM-20/22, and NAM-66. Rows whose Layer includes `R`
-or an integration-only path that was not asserted stay `Partial`; NAM-21 and
-NAM-71 remain `Pending` because they need an outage/restart or a real-server
-selection fixture.
+#171 note: the repaired revision was revalidated on 2026-12-14 against isolated
+Nacos 3.2 and the checksum-verified official Nacos 3.3.0 archive. On each server,
+`test/integration/grpc/naming_lifecycle.test.ts`,
+`test/integration/grpc/naming_client_grpc.test.ts`, and
+`test/integration/grpc/grpc_proxy.test.ts` had 10 passing total, including a later
+changed push after subscription. Separate 3.2 and 3.3 container restarts verified
+NAM-21 offline removal, the remaining server publication, original-listener
+recovery, and a later changed push. The passing 3.3 restart kept authentication
+enabled and set `nacos.plugin.auth.nacos.caching.enabled=false`; the same
+configuration also passed all 30 standard gRPC integration cases. With the
+archive's default user cache, the 3.3 restart still fails: early login HTTP 403
+causes the existing auth runtime to shut down recovery, although the same
+credentials work once startup settles. No SDK auth behavior was changed.
+NAM-21 stays `Partial` because default-cache startup recovery remains unresolved
+and the restart probes are not automated in CI. NAM-71 remains `Pending` because
+it needs a real-server selection fixture.
 
 ## Client Isolation
 
