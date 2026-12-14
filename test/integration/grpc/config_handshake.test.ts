@@ -32,7 +32,7 @@ function uniqueDataId(prefix: string): string {
 
 async function waitForValue(
   read: () => Promise<string | null>,
-  expected: string,
+  expected: string | null,
   timeout = 15000,
 ): Promise<void> {
   const deadline = Date.now() + timeout;
@@ -62,6 +62,74 @@ describe('test/integration/grpc/config_handshake.test.ts', () => {
       assert.equal(await client.publishSingle(dataId, group, 'handshake-value'), true);
       await waitForValue(() => client.getConfig(dataId, group), 'handshake-value');
       assert.equal(await client.getConfig(dataId, group), 'handshake-value');
+    } finally {
+      try {
+        await client.remove(dataId, group);
+      } catch (_error) {
+        // best-effort cleanup
+      }
+      await client.close();
+    }
+  });
+
+  it('[CFG-02][CFG-03] returns null after removal and treats a repeated removal as success', async function () {
+    this.timeout(60000);
+    const client = new NacosConfigClient({
+      serverAddr: `${NACOS_HOST}:${NACOS_PORT}`,
+      namespace: '',
+      username: NACOS_USERNAME,
+      password: NACOS_PASSWORD,
+      logger,
+    });
+    const dataId = uniqueDataId('config.remove');
+    const group = 'DEFAULT_GROUP';
+    try {
+      await client.ready();
+      assert.equal(await client.publishSingle(dataId, group, 'to-be-removed'), true);
+      await waitForValue(() => client.getConfig(dataId, group), 'to-be-removed');
+
+      assert.equal(await client.remove(dataId, group), true);
+      await waitForValue(() => client.getConfig(dataId, group), null);
+      assert.equal(await client.getConfig(dataId, group), null);
+      assert.equal(
+        await client.remove(dataId, group),
+        true,
+        'removing a missing config is idempotent',
+      );
+    } finally {
+      try {
+        await client.remove(dataId, group);
+      } catch (_error) {
+        // best-effort cleanup
+      }
+      await client.close();
+    }
+  });
+
+  it('[ERR-03] rejects a stale CAS md5 and accepts the current one', async function () {
+    this.timeout(60000);
+    const client = new NacosConfigClient({
+      serverAddr: `${NACOS_HOST}:${NACOS_PORT}`,
+      namespace: '',
+      username: NACOS_USERNAME,
+      password: NACOS_PASSWORD,
+      logger,
+    });
+    const dataId = uniqueDataId('config.cas');
+    const group = 'DEFAULT_GROUP';
+    const initial = 'cas-initial';
+    const staleMd5 = crypto.createHash('md5').update('cas-stale').digest('hex');
+    const currentMd5 = crypto.createHash('md5').update(initial).digest('hex');
+    try {
+      await client.ready();
+      assert.equal(await client.publishSingle(dataId, group, initial), true);
+      await waitForValue(() => client.getConfig(dataId, group), initial);
+
+      assert.equal(await client.publishConfigCas(dataId, group, 'cas-rejected', staleMd5), false);
+      assert.equal(await client.getConfig(dataId, group), initial);
+
+      assert.equal(await client.publishConfigCas(dataId, group, 'cas-accepted', currentMd5), true);
+      await waitForValue(() => client.getConfig(dataId, group), 'cas-accepted');
     } finally {
       try {
         await client.remove(dataId, group);

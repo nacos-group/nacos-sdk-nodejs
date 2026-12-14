@@ -52,6 +52,11 @@ export interface DisasterRecoveryHooks {
    * 由 readConfigWithFailover 统一清除本地快照（对齐 Java ConfigQueryResponse）。
    */
   fetchFromServer: () => Promise<string | null>;
+  /**
+   * An error that must not fall back to a snapshot, such as rejected credentials.
+   * Background spec §9.1: authorization rejection rejects instead of resolving stale data.
+   */
+  isFatalError?: (err: Error) => boolean;
   /** 服务端不可用时的快照回退读取（HTTP 带 legacy key 迁移，gRPC 直读） */
   readSnapshotFallback: () => Promise<string | null>;
   /** 服务端异常但命中快照回退时的错误上报（HTTP _error / gRPC throwError） */
@@ -80,6 +85,9 @@ export function readConfigWithFailover(hooks: DisasterRecoveryHooks): Promise<Co
     try {
       content = await hooks.fetchFromServer();
     } catch (err) {
+      if (hooks.isFatalError && hooks.isFatalError(err as Error)) {
+        throw err;
+      }
       const cache = await hooks.readSnapshotFallback();
       if (cache !== null) {
         hooks.onServerError(err as Error);

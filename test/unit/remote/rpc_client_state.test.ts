@@ -227,6 +227,39 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     assert.strictEqual(created.length, 0);
   });
 
+  it('P2-2: later requests surface the shutdown reason', async () => {
+    const { rpc } = createRpc();
+    await rpc.connect();
+    const payload = new PayloadCodec().encode({ requestId: 'r' }, 'HealthCheckRequest');
+    const reason = new NacosAuthError('credentials rejected');
+
+    rpc.close(reason);
+
+    await assert.rejects(
+      () => rpc.request(payload),
+      (error: unknown) => error === reason,
+    );
+    await assert.rejects(
+      () => rpc.requestOnce(payload),
+      (error: unknown) => error === reason,
+    );
+    assert.strictEqual(rpc.getShutdownError(), reason);
+  });
+
+  it('P2-2: an ordinary shutdown still reports a connection error', async () => {
+    const { rpc } = createRpc();
+    await rpc.connect();
+    const payload = new PayloadCodec().encode({ requestId: 'r' }, 'HealthCheckRequest');
+
+    rpc.close();
+
+    await assert.rejects(
+      () => rpc.request(payload),
+      (error: unknown) =>
+        error instanceof NacosConnectionError && !(error instanceof NacosAuthError),
+    );
+  });
+
   it('reconnects when a server list refresh removes the current server', async () => {
     const { rpc, provider, created } = createRpc({
       servers: ['a:8848', 'b:8848'],
@@ -247,11 +280,12 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
   });
 
   it('logs in on every connection and passes the token headers to the transport', async () => {
-    const logins: string[] = [];
+    const logins: string[][] = [];
     const auth: RuntimeAuth = {
-      async login(server: string) {
-        logins.push(server);
-        return { accessToken: `token-${server}` };
+      async login(servers: string[]) {
+        logins.push(servers);
+        const server = servers[0];
+        return { server, headers: { accessToken: `token-${server}` } };
       },
     };
     const { rpc, created, authHeaders } = createRpc({
@@ -261,13 +295,16 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     });
 
     await rpc.connect();
-    assert.deepStrictEqual(logins, ['a:8848']);
+    assert.deepStrictEqual(logins, [['a:8848', 'b:8848']]);
     assert.deepStrictEqual(authHeaders[0], { accessToken: 'token-a:8848' });
 
     const nextConnected = waitForEvent(rpc, 'connected');
     created[0].transport.emit('disconnected', new Error('lost'));
     await nextConnected;
-    assert.deepStrictEqual(logins, ['a:8848', 'b:8848']);
+    assert.deepStrictEqual(logins, [
+      ['a:8848', 'b:8848'],
+      ['b:8848', 'a:8848'],
+    ]);
     assert.deepStrictEqual(authHeaders[1], { accessToken: 'token-b:8848' });
     rpc.close();
   });
@@ -311,8 +348,8 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
   });
 
   it('LC-06: close during login settles the attempt and stays shut down', async () => {
-    let releaseLogin!: (headers: Record<string, string>) => void;
-    const login = new Promise<Record<string, string>>((resolve) => {
+    let releaseLogin!: (login: { server: string; headers: Record<string, string> }) => void;
+    const login = new Promise<{ server: string; headers: Record<string, string> }>((resolve) => {
       releaseLogin = resolve;
     });
     const auth: RuntimeAuth = { login: () => login };
@@ -323,7 +360,7 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     const pending = rpc.connect();
     await new Promise((resolve) => setTimeout(resolve, 10));
     rpc.close();
-    releaseLogin({ accessToken: 'late' });
+    releaseLogin({ server: 'a:8848', headers: { accessToken: 'late' } });
 
     await assert.rejects(pending, NacosConnectionError);
     assert.strictEqual(rpc.state, 'SHUTDOWN');

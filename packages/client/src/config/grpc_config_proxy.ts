@@ -17,7 +17,43 @@
 
 const Base = require('sdk-base');
 
+import { NacosAuthError, NacosServerError } from '../common/errors';
 import { NamingTransportClient } from '../remote/rpc_transport_client';
+
+/** Nacos ErrorCode.RESOURCE_CONFLICT, returned when a CAS publish loses the race. */
+const RESOURCE_CONFLICT = 20005;
+
+function isCasConflict(response: any): boolean {
+  if (!response) {
+    return false;
+  }
+  // Nacos 3.3.0 reports a CAS loss as resultCode/errorCode 500 with this
+  // message; 20005 (RESOURCE_CONFLICT) is kept for older/newer servers.
+  if (response.errorCode === RESOURCE_CONFLICT) {
+    return true;
+  }
+  return typeof response.message === 'string' && /cas publish fail/i.test(response.message);
+}
+
+function toConfigError(
+  operation: string,
+  dataId: string,
+  group: string,
+  tenant: string | undefined,
+  response: any,
+): NacosServerError {
+  const resultCode = response ? response.resultCode : undefined;
+  const errorCode = response ? response.errorCode : undefined;
+  const message = response && response.message ? response.message : 'unknown error';
+  const text =
+    `[GrpcConfigProxy] ${operation} failed for dataId=${dataId}, group=${group}, ` +
+    `tenant=${tenant}: resultCode=${resultCode}, errorCode=${errorCode}, message=${message}`;
+  const options = { resultCode, errorCode };
+  if (resultCode === 401 || resultCode === 403 || errorCode === 401 || errorCode === 403) {
+    return new NacosAuthError(text, options);
+  }
+  return new NacosServerError(text, options);
+}
 
 interface ListenContext {
   dataId: string;
@@ -104,7 +140,18 @@ export class GrpcConfigProxy extends Base {
       configListenContexts,
     };
     try {
-      await this._transportClient.request(request, 'ConfigBatchListenRequest');
+      const response = await this._transportClient.request(request, 'ConfigBatchListenRequest');
+      if (response && response.resultCode === 200) {
+        return;
+      }
+      const context = contexts[0];
+      throw toConfigError(
+        listen ? 'addListener' : 'removeListener',
+        context.dataId,
+        context.group,
+        context.tenant,
+        response,
+      );
     } catch (err) {
       this._logger.error(
         '[GrpcConfigProxy] ConfigBatchListenRequest failed: %s',
@@ -142,16 +189,7 @@ export class GrpcConfigProxy extends Base {
     if (errorCode === 300) {
       return null;
     }
-    const resultCode = response ? response.resultCode : undefined;
-    const serverMessage = response && response.message ? response.message : 'unknown error';
-    const err: any = new Error(
-      `[GrpcConfigProxy] getConfig failed for dataId=${dataId}, group=${group}, tenant=${resolvedTenant}: ` +
-        `resultCode=${resultCode}, errorCode=${errorCode}, message=${serverMessage}`,
-    );
-    err.resultCode = resultCode;
-    err.errorCode = errorCode;
-    err.serverMessage = serverMessage;
-    throw err;
+    throw toConfigError('getConfig', dataId, group, resolvedTenant, response);
   }
 
   /**
@@ -185,7 +223,15 @@ export class GrpcConfigProxy extends Base {
       request.casMd5 = casMd5;
     }
     const response = await this._transportClient.request(request, 'ConfigPublishRequest');
-    return response.resultCode === 200;
+    if (response && response.resultCode === 200) {
+      return true;
+    }
+    // A CAS mismatch is the only failure that resolves false; every other
+    // failure is an error (SDK Impl Spec §5.1).
+    if (casMd5 && isCasConflict(response)) {
+      return false;
+    }
+    throw toConfigError('publishSingle', dataId, group, resolvedTenant, response);
   }
 
   /**
@@ -205,7 +251,10 @@ export class GrpcConfigProxy extends Base {
       tenant: resolvedTenant,
     };
     const response = await this._transportClient.request(request, 'ConfigRemoveRequest');
-    return response.resultCode === 200;
+    if (response && response.resultCode === 200) {
+      return true;
+    }
+    throw toConfigError('remove', dataId, group, resolvedTenant, response);
   }
 
   /**

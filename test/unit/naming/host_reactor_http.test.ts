@@ -195,6 +195,26 @@ describe('HTTP-01: controlled legacy HostReactor behavior', () => {
     });
   }
 
+  it('[F3] HTTP-01: a cold query failure reports through error and resolves an empty view', async () => {
+    const failure = new Error('controlled cold failure');
+    query = async () => {
+      throw failure;
+    };
+    const errorEvent = once(reactor as any, 'error');
+
+    const info = await reactor.getServiceInfo(serviceName, clusters);
+    const [error] = await errorEvent;
+
+    assert.strictEqual(error, failure);
+    assert.match(
+      error.message,
+      /failed to update serviceName: DEFAULT_GROUP@@controlled.http.service/,
+    );
+    assert.deepStrictEqual(info!.hosts, []);
+    assert.strictEqual(reactor.getServiceInfoMap[key], info);
+    assert.deepStrictEqual(requests, [[serviceName, clusters, 0, false]]);
+  });
+
   for (const method of ['updateServiceNow', 'refreshOnly'] as const) {
     it(`HTTP-01: ${method} propagates query failure through error with service diagnostics`, async () => {
       const cached = reactor.processServiceJSON(view([first]));

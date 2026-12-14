@@ -89,4 +89,57 @@ describe('test/unit/common/options.test.ts', () => {
     assert.strictEqual(options.grpcPortOffset, 500);
     assert.strictEqual(options.contextPath, 'custom');
   });
+
+  it('defaults the HTTP credential cache policy and refresh window', () => {
+    const options = normalizeCommonOptions({ serverAddr: 'a:8848' });
+    assert.strictEqual(options.cacheSecurityCredentials, true);
+    assert.strictEqual(options.timeToRefreshInMillisecond, 180000);
+  });
+
+  it('folds the Java-style credential aliases into the canonical fields', () => {
+    const options = normalizeCommonOptions({
+      serverAddr: 'a:8848',
+      'security.credentials': '{"AccessKeyId":"alias-ak"}',
+      'security.credentials.url': 'http://metadata.local/credentials',
+      'ram.role.name': 'alias-role',
+      'cache.security.credentials': 'false',
+      'time.to.refresh.in.millisecond': '600000',
+    });
+    assert.strictEqual(options.securityCredentials, '{"AccessKeyId":"alias-ak"}');
+    assert.strictEqual(options.securityCredentialsUrl, 'http://metadata.local/credentials');
+    assert.strictEqual(options.ramRoleName, 'alias-role');
+    assert.strictEqual(options.cacheSecurityCredentials, false);
+    assert.strictEqual(options.timeToRefreshInMillisecond, 600000);
+  });
+
+  it('lets the canonical credential options win over the Java-style aliases', () => {
+    const options = normalizeCommonOptions({
+      serverAddr: 'a:8848',
+      securityCredentials: 'canonical',
+      'security.credentials': 'alias',
+      securityCredentialsUrl: 'http://canonical.local/credentials',
+      'security.credentials.url': 'http://alias.local/credentials',
+      ramRoleName: 'canonical-role',
+      'ram.role.name': 'alias-role',
+      cacheSecurityCredentials: false,
+      'cache.security.credentials': 'true',
+      timeToRefreshInMillisecond: 1000,
+      'time.to.refresh.in.millisecond': '2000',
+    });
+    assert.strictEqual(options.securityCredentials, 'canonical');
+    assert.strictEqual(options.securityCredentialsUrl, 'http://canonical.local/credentials');
+    assert.strictEqual(options.ramRoleName, 'canonical-role');
+    assert.strictEqual(options.cacheSecurityCredentials, false);
+    assert.strictEqual(options.timeToRefreshInMillisecond, 1000);
+  });
+
+  it('accepts the camelCase credential cache switch and refreshes on zero like HTTP', () => {
+    const disabled = normalizeCommonOptions({
+      serverAddr: 'a:8848',
+      cacheSecurityCredentials: false,
+      timeToRefreshInMillisecond: 0,
+    });
+    assert.strictEqual(disabled.cacheSecurityCredentials, false);
+    assert.strictEqual(disabled.timeToRefreshInMillisecond, 180000);
+  });
 });

@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { NacosConnectionError, NacosServerError } from '../common/errors';
+import { NacosAuthError, NacosConnectionError, NacosServerError } from '../common/errors';
 import { Payload, PayloadCodec } from './payload_codec';
 import { RpcClient } from './rpc_client';
 
@@ -9,6 +9,20 @@ function createRequestId(): string {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = bytes.toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function toErrorResponse(body: any): NacosServerError {
+  const message = `ErrorResponse: errorCode=${body.errorCode}, resultCode=${body.resultCode}, message=${body.message || ''}`;
+  const options = { resultCode: body.resultCode, errorCode: body.errorCode };
+  if (
+    body.resultCode === 401 ||
+    body.resultCode === 403 ||
+    body.errorCode === 401 ||
+    body.errorCode === 403
+  ) {
+    return new NacosAuthError(message, options);
+  }
+  return new NacosServerError(message, options);
 }
 
 interface PendingRequest {
@@ -36,17 +50,30 @@ export class RpcTransportClient implements NamingTransportClient {
   private readonly codec = new PayloadCodec();
   private readonly handlers = new Map<string, (request: any) => any>();
   private readonly pending = new Map<string, PendingRequest>();
-  private readonly authHeaders: () => Record<string, string>;
+  private readonly authHeaders:
+    ((requestType: string, body: any) => Record<string, string>) | undefined;
 
-  constructor(rpc: RpcClient, authHeaders?: () => Record<string, string>) {
+  constructor(
+    rpc: RpcClient,
+    authHeaders?: (requestType: string, body: any) => Record<string, string>,
+  ) {
     this.rpc = rpc;
-    this.authHeaders = authHeaders || (() => this.rpc.getAuthHeaders());
+    this.authHeaders = authHeaders;
     this.rpc.on('payload', (decoded: { type: string; body: any }) => {
       this.handlePayload(decoded);
     });
     this.rpc.on('closed', () => {
-      this.rejectPending(new NacosConnectionError('RPC client is shut down'));
+      this.rejectPending(
+        this.rpc.getShutdownError() ?? new NacosConnectionError('RPC client is shut down'),
+      );
     });
+  }
+
+  private headersFor(requestType: string, body: any): Record<string, string> {
+    if (this.authHeaders) {
+      return this.authHeaders(requestType, body);
+    }
+    return this.rpc.getAuthHeaders(requestType, body);
   }
 
   private rejectPending(error: Error): void {
@@ -63,14 +90,15 @@ export class RpcTransportClient implements NamingTransportClient {
     timeoutMs: number = this.rpc.requestTimeout,
   ): Promise<Res> {
     const requestId = createRequestId();
-    const payload = this.codec.encode({ ...message, requestId }, requestType, this.authHeaders());
+    const payload = this.codec.encode(
+      { ...message, requestId },
+      requestType,
+      this.headersFor(requestType, message),
+    );
     const responsePayload = await this.rpc.request(payload, timeoutMs);
     const decoded = this.codec.decode(responsePayload);
     if (decoded.type === 'ErrorResponse') {
-      throw new NacosServerError(
-        `ErrorResponse: errorCode=${decoded.body.errorCode}, resultCode=${decoded.body.resultCode}, message=${decoded.body.message || ''}`,
-        { resultCode: decoded.body.resultCode, errorCode: decoded.body.errorCode },
-      );
+      throw toErrorResponse(decoded.body);
     }
     return decoded.body as Res;
   }
@@ -81,7 +109,11 @@ export class RpcTransportClient implements NamingTransportClient {
     timeoutMs: number = this.rpc.requestTimeout,
   ): Promise<Res> {
     const requestId = createRequestId();
-    const payload = this.codec.encode({ ...message, requestId }, requestType, this.authHeaders());
+    const payload = this.codec.encode(
+      { ...message, requestId },
+      requestType,
+      this.headersFor(requestType, message),
+    );
 
     return new Promise<Res>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -132,12 +164,7 @@ export class RpcTransportClient implements NamingTransportClient {
     clearTimeout(pending.timer);
     this.pending.delete(requestId);
     if (decoded.type === 'ErrorResponse') {
-      pending.reject(
-        new NacosServerError(
-          `ErrorResponse: errorCode=${decoded.body.errorCode}, resultCode=${decoded.body.resultCode}, message=${decoded.body.message || ''}`,
-          { resultCode: decoded.body.resultCode, errorCode: decoded.body.errorCode },
-        ),
-      );
+      pending.reject(toErrorResponse(decoded.body));
     } else {
       pending.resolve(decoded.body);
     }

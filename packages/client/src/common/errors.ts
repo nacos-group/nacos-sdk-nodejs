@@ -73,6 +73,14 @@ export class NacosServerError extends NacosError {
 }
 
 /**
+ * The login endpoint answered without a usable token payload. Startup must fail,
+ * while a running refresh keeps the previous token and retries.
+ *
+ * Internal to the runtime; not re-exported from the package entry point.
+ */
+export class NacosLoginResponseError extends NacosServerError {}
+
+/**
  * The server rejected the credentials or the identity has no permission.
  */
 export class NacosAuthError extends NacosServerError {
