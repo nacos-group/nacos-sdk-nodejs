@@ -1,0 +1,452 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import type { NamingTransportClient } from '../remote/rpc_transport_client';
+import { NacosValidationError } from '../common/errors';
+import { InstanceOptions, NamingLogger, NamingRedoPendingInfo } from './interface';
+import { Instance } from './instance';
+import { GrpcNamingProxy } from './grpc_proxy';
+import { NamingProxy } from './proxy';
+import { HostReactor } from './host_reactor';
+import { NamingInstanceRegistry, InstanceSetState, instanceKey } from './instance_registry';
+import { NamingSubscriptionManager } from './subscription_manager';
+import {
+  InstanceRedoAction,
+  NamingRedoService,
+  NamingRedoTarget,
+  SubscriptionRedoAction,
+} from './redo_service';
+import { SubscriptionState } from './subscription_manager';
+import { DEFAULT_GROUP, SERVER_PERSISTENT_INSTANCE_BY_GRPC } from './const';
+import { getGroupedName, splitGroupedName } from './utils';
+
+export interface NamingClientProxyDelegateOptions {
+  namespace: string;
+  logger: NamingLogger;
+  grpcProxy: GrpcNamingProxy;
+  /** Persistent registration falls back to this proxy when the gRPC ability is absent. */
+  httpProxy?: NamingProxy;
+  /**
+   * Builds the HTTP fallback on first use. gRPC-only clients avoid creating the
+   * legacy proxy, and its endpoint refresh timer, until a persistent instance
+   * actually needs the HTTP route.
+   */
+  createHttpProxy?: () => NamingProxy;
+  transport: NamingTransportClient;
+  onError?: (error: unknown) => void;
+  onRedoPending?: (info: NamingRedoPendingInfo) => void;
+  onRedoRestored?: () => void;
+  /** Test hook; the public default is `REDO_INTERVAL_MS`. */
+  redoIntervalMs?: number;
+}
+
+type StateRequest = 'register' | 'deregister';
+
+/**
+ * Routes Naming writes, validates arguments, and owns the lifecycle state for
+ * gRPC. Ephemeral instances go through the registry and the redo service;
+ * persistent instances are sent once and belong to the server (Naming 2).
+ */
+export class NamingClientProxyDelegate implements NamingRedoTarget {
+  private readonly namespace: string;
+  private readonly logger: NamingLogger;
+  private readonly proxy: GrpcNamingProxy;
+  private readonly createHttpProxy: (() => NamingProxy) | null;
+  private httpProxy: NamingProxy | null;
+  private httpReady = false;
+  private readonly transport: NamingTransportClient;
+  private readonly registry: NamingInstanceRegistry;
+  private readonly subscriptions: NamingSubscriptionManager;
+  private readonly redo: NamingRedoService;
+  private readonly hostReactor: HostReactor;
+  private readonly onError?: (error: unknown) => void;
+  private closed = false;
+
+  constructor(options: NamingClientProxyDelegateOptions) {
+    this.namespace = options.namespace;
+    this.logger = options.logger;
+    this.proxy = options.grpcProxy;
+    this.httpProxy = options.httpProxy ?? null;
+    this.createHttpProxy = options.createHttpProxy ?? null;
+    this.transport = options.transport;
+    this.onError = options.onError;
+    this.registry = new NamingInstanceRegistry();
+    this.subscriptions = new NamingSubscriptionManager({
+      transport: this.transport,
+      namespace: this.namespace,
+      logger: this.logger,
+      onView: (view, serviceName, epoch) => this.acceptSubscribeView(view, serviceName, epoch),
+      onError: (error) => this.emitBackgroundError(error),
+    });
+    this.hostReactor = new HostReactor({
+      serverProxy: this.proxy,
+      logger: this.logger,
+      transport: 'grpc',
+      subscriptionManager: this.subscriptions,
+    });
+    this.redo = new NamingRedoService({
+      transport: this.transport,
+      registry: this.registry,
+      subscriptions: this.subscriptions,
+      target: this,
+      logger: this.logger,
+      intervalMs: options.redoIntervalMs,
+    });
+    this.redo.on('redoPending', (info: NamingRedoPendingInfo) => {
+      if (options.onRedoPending) options.onRedoPending(info);
+    });
+    this.redo.on('redoRestored', () => {
+      if (options.onRedoRestored) options.onRedoRestored();
+    });
+    this.redo.on('error', (error) => this.forwardError(error));
+    // A push that cannot be decoded still gets an ErrorResponse; keep the
+    // background failure visible on the public client (Naming 4.1).
+    this.proxy.on('error', (error: unknown) => this.forwardError(error));
+
+    this.proxy.registerPushHandler((view, epoch) => {
+      if (!this.subscriptions.acceptsPush(view.name, epoch)) return;
+      this.hostReactor.acceptView(view, { source: 'push', epoch });
+    });
+  }
+
+  get redoService(): NamingRedoService {
+    return this.redo;
+  }
+
+  get host(): HostReactor {
+    return this.hostReactor;
+  }
+
+  async ready(): Promise<void> {
+    await this.hostReactor.ready();
+  }
+
+  start(): void {
+    this.redo.start();
+  }
+
+  async registerInstance(
+    serviceName: string,
+    instance: Instance | InstanceOptions,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    this.assertService(serviceName, groupName);
+    const normalized = this.toInstance(instance);
+    const grouped = getGroupedName(serviceName, groupName);
+    if (!normalized.ephemeral) {
+      await this.sendPersistent('register', grouped, groupName, normalized);
+      return;
+    }
+    const state = this.registry.register(grouped, groupName, this.withPlainName(normalized));
+    try {
+      await state.queue.run(() => this.sendState(state, 'register', normalized));
+    } catch (error) {
+      state.dirty = true;
+      throw error;
+    }
+  }
+
+  async deregisterInstance(
+    serviceName: string,
+    instance: Instance | InstanceOptions,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    this.assertService(serviceName, groupName);
+    const normalized = this.toInstance(instance);
+    const grouped = getGroupedName(serviceName, groupName);
+    if (!normalized.ephemeral) {
+      await this.sendPersistent('deregister', grouped, groupName, normalized);
+      return;
+    }
+    const state = this.registry.deregister(grouped, groupName, this.withPlainName(normalized));
+    try {
+      await state.queue.run(() => this.sendState(state, 'deregister', normalized));
+    } catch (error) {
+      state.dirty = true;
+      throw error;
+    }
+  }
+
+  async batchRegisterInstance(
+    serviceName: string,
+    instances: Array<Instance | InstanceOptions>,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    const normalized = this.validateBatch(serviceName, instances, groupName);
+    const grouped = getGroupedName(serviceName, groupName);
+    const state = this.registry.batchRegister(
+      grouped,
+      groupName,
+      normalized.map((instance) => this.withPlainName(instance)),
+    );
+    try {
+      await state.queue.run(() => this.sendState(state, 'register'));
+    } catch (error) {
+      state.dirty = true;
+      throw error;
+    }
+  }
+
+  async batchDeregisterInstance(
+    serviceName: string,
+    instances: Array<Instance | InstanceOptions>,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    const normalized = this.validateBatch(serviceName, instances, groupName);
+    if (normalized.length === 0) {
+      throw new NacosValidationError(
+        '[NamingClientProxyDelegate] batchDeregisterInstance requires at least one instance',
+      );
+    }
+    const grouped = getGroupedName(serviceName, groupName);
+    const state = this.registry.batchDeregister(
+      grouped,
+      groupName,
+      normalized.map((instance) => this.withPlainName(instance)),
+    );
+    try {
+      await state.queue.run(() => this.sendState(state, 'deregister'));
+    } catch (error) {
+      state.dirty = true;
+      throw error;
+    }
+  }
+
+  /** Applies one redo decision; the redo service owns scheduling and error reporting. */
+  async applyInstance(state: InstanceSetState, action: InstanceRedoAction): Promise<void> {
+    if (action === 'REGISTER') {
+      await this.sendState(state, 'register');
+    } else if (action === 'UNREGISTER') {
+      await this.sendState(state, 'deregister');
+    } else if (action === 'REMOVE') {
+      this.registry.remove(state.serviceName);
+    }
+  }
+
+  async applySubscription(state: SubscriptionState, action: SubscriptionRedoAction): Promise<void> {
+    if (action === 'SUBSCRIBE') {
+      await this.subscriptions.subscribeNow(state.serviceName);
+    } else if (action === 'UNSUBSCRIBE') {
+      await this.subscriptions.unsubscribeNow(state);
+    } else if (action === 'REMOVE') {
+      this.subscriptions.removeState(state);
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.redo.close();
+    this.subscriptions.close();
+    this.registry.close();
+    await this.hostReactor.close();
+    await this.proxy.close();
+    if (this.httpProxy) {
+      await this.httpProxy._close();
+    }
+  }
+
+  private async sendState(
+    state: InstanceSetState,
+    mode: StateRequest,
+    target?: Instance,
+  ): Promise<void> {
+    if (state.closed || this.registry.get(state.serviceName) !== state) return;
+    const epoch = this.transport.epoch;
+    const revision = state.revision;
+    const remaining = [...state.desired.values()];
+    let publishedSet = false;
+    let removed: Instance | undefined;
+
+    if (mode === 'register') {
+      if (remaining.length === 0 && !state.batched) {
+        // Naming 6.2 Empty/No: nothing can be registered before the first
+        // publication, so drop the record locally instead of sending an empty set.
+        this.registry.remove(state.serviceName);
+        return;
+      }
+      if (state.batched || remaining.length !== 1) {
+        await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
+        publishedSet = true;
+      } else {
+        await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
+      }
+    } else if (state.batched) {
+      await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
+      publishedSet = true;
+    } else if (remaining.length === 0) {
+      const instance = target || lastRemoval(state);
+      if (instance) {
+        await this.proxy.deregisterInstance(state.serviceName, state.groupName, instance);
+        removed = instance;
+      } else {
+        await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, []);
+        publishedSet = true;
+      }
+    } else if (remaining.length === 1) {
+      // Replaces the previous publication with the complete remaining set.
+      await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
+      publishedSet = true;
+    } else {
+      await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
+      publishedSet = true;
+    }
+
+    if (epoch !== this.transport.epoch || revision !== state.revision) {
+      return;
+    }
+    if (publishedSet) {
+      state.removal.clear();
+    } else if (removed) {
+      state.removal.delete(instanceKey(removed));
+    }
+    state.registered = true;
+    state.dirty = false;
+    state.epoch = epoch;
+    if (state.desired.size === 0 && state.removal.size === 0) {
+      this.registry.remove(state.serviceName);
+    }
+  }
+
+  private async sendPersistent(
+    type: StateRequest,
+    grouped: string,
+    groupName: string,
+    instance: Instance,
+  ): Promise<void> {
+    if (this.transport.supports(SERVER_PERSISTENT_INSTANCE_BY_GRPC)) {
+      const prepared = this.withPlainName(instance);
+      if (type === 'register') {
+        await this.proxy.persistentRegister(grouped, groupName, prepared);
+      } else {
+        await this.proxy.persistentDeregister(grouped, groupName, prepared);
+      }
+      return;
+    }
+    if (type === 'register') {
+      const httpProxy = await this.getHttpProxy();
+      await httpProxy.registerService(grouped, groupName, instance);
+    } else {
+      const httpProxy = await this.getHttpProxy();
+      await httpProxy.deregisterService(grouped, instance);
+    }
+  }
+
+  /** Creates and readies the HTTP fallback only when a persistent write needs it. */
+  private async getHttpProxy(): Promise<NamingProxy> {
+    let proxy = this.httpProxy;
+    if (!proxy) {
+      if (!this.createHttpProxy) {
+        throw new NacosValidationError(
+          '[NamingClientProxyDelegate] no HTTP fallback proxy is configured',
+        );
+      }
+      proxy = this.createHttpProxy();
+      this.httpProxy = proxy;
+    }
+    if (!this.httpReady) {
+      await proxy.ready();
+      this.httpReady = true;
+    }
+    return proxy;
+  }
+
+  private acceptSubscribeView(view: unknown, serviceName: string, epoch: number): void {
+    if (!view || typeof view !== 'object') return;
+    const normalized = { ...(view as Record<string, unknown>) } as { name?: string };
+    if (!normalized.name) normalized.name = serviceName;
+    this.hostReactor.acceptView(normalized, { source: 'subscribe', epoch });
+  }
+
+  private emitBackgroundError(error: unknown): void {
+    if (this.closed) return;
+    const message = error instanceof Error ? error.message : String(error);
+    this.logger.warn('[NamingClientProxyDelegate] background error: %s', message);
+    this.forwardError(error);
+  }
+
+  private forwardError(error: unknown): void {
+    if (this.closed) return;
+    if (this.onError) this.onError(error);
+  }
+
+  private assertService(serviceName: string, groupName: string): void {
+    if (typeof serviceName !== 'string' || serviceName.length === 0) {
+      throw new NacosValidationError('[NamingClientProxyDelegate] serviceName is required');
+    }
+    if (typeof groupName !== 'string' || groupName.length === 0) {
+      throw new NacosValidationError(
+        '[NamingClientProxyDelegate] groupName must be a non-empty string',
+      );
+    }
+  }
+
+  private validateBatch(
+    serviceName: string,
+    instances: Array<Instance | InstanceOptions>,
+    groupName: string,
+  ): Instance[] {
+    this.assertService(serviceName, groupName);
+    if (!Array.isArray(instances)) {
+      throw new NacosValidationError('[NamingClientProxyDelegate] instances must be an array');
+    }
+    const normalized = instances.map((instance) => this.toInstance(instance));
+    for (const instance of normalized) {
+      if (instance.ephemeral !== true) {
+        throw new NacosValidationError(
+          '[NamingClientProxyDelegate] batch operations accept ephemeral instances only',
+        );
+      }
+    }
+    return normalized;
+  }
+
+  private toInstance(value: Instance | InstanceOptions): Instance {
+    if (!value || typeof value !== 'object') {
+      throw new NacosValidationError('[NamingClientProxyDelegate] instance is required');
+    }
+    const instance = value instanceof Instance ? value : new Instance(value);
+    if (typeof instance.ip !== 'string' || instance.ip.length === 0) {
+      throw new NacosValidationError('[NamingClientProxyDelegate] instance ip is required');
+    }
+    if (
+      typeof instance.port !== 'number' ||
+      !Number.isInteger(instance.port) ||
+      instance.port < 1 ||
+      instance.port > 65535
+    ) {
+      throw new NacosValidationError(
+        '[NamingClientProxyDelegate] instance port must be an integer between 1 and 65535',
+      );
+    }
+    return instance;
+  }
+
+  private withPlainName(instance: Instance): Instance {
+    const copy = new Instance(instance);
+    copy.serviceName = splitGroupedName(instance.serviceName || '').serviceName;
+    return copy;
+  }
+}
+
+function lastRemoval(state: InstanceSetState): Instance | undefined {
+  let last: Instance | undefined;
+  for (const instance of state.removal.values()) {
+    last = instance;
+  }
+  return last;
+}

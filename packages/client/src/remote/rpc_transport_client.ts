@@ -31,6 +31,10 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+/** A connection change observed by naming lifecycle state. */
+export type NamingConnectionEvent =
+  { type: 'connected'; epoch: number } | { type: 'disconnected'; epoch: number };
+
 /** The domain-facing transport contract used by the naming and config proxies. */
 export interface NamingTransportClient {
   request<Res = any>(message: any, requestType: string, timeoutMs?: number): Promise<Res>;
@@ -38,8 +42,11 @@ export interface NamingTransportClient {
   registerServerPushHandler(type: string, handler: (request: any) => any): void;
   removeServerPushHandler(type: string): void;
   getServerPushHandler?(type: string): ((request: any) => any) | undefined;
+  readonly epoch: number;
+  supports(ability: string): boolean;
   isConnected(): boolean;
   onReconnect(callback: () => void): void;
+  onConnectionChange(callback: (event: NamingConnectionEvent) => void): () => void;
 }
 
 /**
@@ -151,8 +158,27 @@ export class RpcTransportClient implements NamingTransportClient {
     return this.rpc.state === 'RUNNING';
   }
 
+  get epoch(): number {
+    return this.rpc.epoch;
+  }
+
+  supports(ability: string): boolean {
+    return this.rpc.supports(ability);
+  }
+
   onReconnect(callback: () => void): void {
     this.rpc.on('connected', callback);
+  }
+
+  onConnectionChange(callback: (event: NamingConnectionEvent) => void): () => void {
+    const onConnected = () => callback({ type: 'connected', epoch: this.rpc.epoch });
+    const onDisconnected = () => callback({ type: 'disconnected', epoch: this.rpc.epoch });
+    this.rpc.on('connected', onConnected);
+    this.rpc.on('disconnected', onDisconnected);
+    return () => {
+      this.rpc.removeListener('connected', onConnected);
+      this.rpc.removeListener('disconnected', onDisconnected);
+    };
   }
 
   private handlePayload(decoded: { type: string; body: any }): void {

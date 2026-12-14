@@ -1,0 +1,192 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import * as assert from 'assert';
+import { NamingClientProxyDelegate } from '../../../packages/client/src/naming/register_proxy_delegate';
+import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
+import { SERVER_PERSISTENT_INSTANCE_BY_GRPC } from '../../../packages/client/src/naming/const';
+import { NacosConnectionError } from '../../../packages/client/src/common/errors';
+import { ControlledNamingTransport } from '../../support/naming_controlled_transport';
+
+const logger = { info() {}, debug() {}, warn() {}, error() {} };
+/** The wire key from AbilityKey.SERVER_PERSISTENT_INSTANCE_BY_GRPC. */
+const PERSISTENT_ABILITY = 'supportPersistentInstanceByGrpc';
+const plain = 'unit.persistent';
+const persistent = { ip: '10.0.0.9', port: 8848, ephemeral: false };
+
+function ok(): any {
+  return { resultCode: 200 };
+}
+
+async function waitUntil(check: () => boolean, timeout = 1000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`condition not met within ${timeout}ms`);
+}
+
+describe('test/unit/naming/persistent_route.test.ts', () => {
+  let transport: ControlledNamingTransport;
+  let delegate: NamingClientProxyDelegate;
+  let httpCalls: string[];
+  let httpProxyCreated: number;
+  let httpReadyCalls: number;
+
+  beforeEach(() => {
+    transport = new ControlledNamingTransport();
+    httpCalls = [];
+    httpProxyCreated = 0;
+    httpReadyCalls = 0;
+    const httpProxy = {
+      registerService: async () => {
+        httpCalls.push('register');
+        return 'ok';
+      },
+      deregisterService: async () => {
+        httpCalls.push('deregister');
+        return 'ok';
+      },
+      ready: async () => {
+        httpReadyCalls += 1;
+      },
+      _close: async () => {},
+    };
+    delegate = new NamingClientProxyDelegate({
+      namespace: 'public',
+      logger,
+      grpcProxy: new GrpcNamingProxy({ transportClient: transport, logger }),
+      createHttpProxy: () => {
+        httpProxyCreated += 1;
+        return httpProxy as any;
+      },
+      transport,
+      redoIntervalMs: 1000,
+    });
+    delegate.start();
+  });
+
+  afterEach(async () => {
+    await delegate.close();
+    transport.close();
+  });
+
+  it('[M5] does not create or ready the HTTP fallback in gRPC mode', async () => {
+    await delegate.ready();
+    assert.strictEqual(httpProxyCreated, 0);
+    assert.strictEqual(httpReadyCalls, 0);
+    await delegate.close();
+  });
+
+  it('[NAM-16][NAM-56] uses PersistentInstanceRequest and never redoes it', async () => {
+    assert.strictEqual(SERVER_PERSISTENT_INSTANCE_BY_GRPC, PERSISTENT_ABILITY);
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    await delegate.ready();
+    assert.strictEqual(httpProxyCreated, 0);
+    const call = delegate.registerInstance(plain, persistent);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'PersistentInstanceRequest');
+    assert.strictEqual(transport.requests[0].message.type, 'registerInstance');
+    assert.strictEqual(transport.requests[0].message.instance.ephemeral, false);
+    transport.respond(0, ok());
+    await call;
+    assert.strictEqual(httpProxyCreated, 0, 'the gRPC route never builds the HTTP proxy');
+
+    assert.deepStrictEqual(
+      delegate['registry'].all(),
+      [],
+      'persistent instances have no redo record',
+    );
+
+    transport.disconnect();
+    transport.connect();
+    delegate.redoService.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.strictEqual(transport.requests.length, 1, 'reconnect must not replay persistent state');
+  });
+
+  it('[NAM-17] falls back to HTTP when the ability is absent', async () => {
+    await delegate.registerInstance(plain, persistent);
+    assert.deepStrictEqual(httpCalls, ['register']);
+    assert.strictEqual(httpProxyCreated, 1);
+    assert.strictEqual(httpReadyCalls, 1);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+  });
+
+  it('[NAM-17] treats an explicitly unsupported ability as HTTP', async () => {
+    transport.setAbility(PERSISTENT_ABILITY, false);
+    await delegate.registerInstance(plain, persistent);
+    assert.deepStrictEqual(httpCalls, ['register']);
+    assert.strictEqual(transport.requests.length, 0);
+  });
+
+  it('[NAM-23] deregisters a persistent instance over gRPC when supported', async () => {
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    const call = delegate.deregisterInstance(plain, persistent);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'PersistentInstanceRequest');
+    assert.strictEqual(transport.requests[0].message.type, 'deregisterInstance');
+    assert.strictEqual(transport.requests[0].message.instance.ephemeral, false);
+    transport.respond(0, ok());
+    await call;
+  });
+
+  it('[NAM-24] deregisters a persistent instance over HTTP when the ability is absent', async () => {
+    await delegate.deregisterInstance(plain, persistent);
+    assert.deepStrictEqual(httpCalls, ['deregister']);
+    assert.strictEqual(transport.requests.length, 0);
+  });
+
+  it('[NAM-29] surfaces a thrown transport failure once and creates no redo record', async () => {
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    const call = delegate.registerInstance(plain, persistent);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.fail(0, new NacosConnectionError('connection lost'));
+    await assert.rejects(() => call, /connection lost/);
+
+    // The delegate issues exactly one transport request per logical call. The
+    // bounded runtime retry budget lives in RpcTransportClient (CON-14), covered
+    // by test/unit/remote/rpc_client_retry.test.ts, not here.
+    assert.strictEqual(transport.requests.length, 1);
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+
+    transport.disconnect();
+    transport.connect();
+    delegate.redoService.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.strictEqual(
+      transport.requests.length,
+      1,
+      'no redo record means reconnect sends nothing',
+    );
+  });
+
+  it('[NAM-29] surfaces a persistent failure and creates no background retry', async () => {
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    const call = delegate.registerInstance(plain, persistent);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, { resultCode: 500, errorCode: 500, message: 'rejected' });
+    await assert.rejects(() => call, /rejected/);
+
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+    delegate.redoService.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.strictEqual(transport.requests.length, 1, 'no redo record means no retry');
+  });
+});

@@ -101,6 +101,30 @@ const operations: Array<{ name: string; run: (proxy: GrpcNamingProxy) => Promise
     name: 'subscribe',
     run: (proxy) => proxy.subscribe('unit.svc', 'DEFAULT_GROUP', ''),
   },
+  {
+    name: 'batchRegisterInstances',
+    run: (proxy) => proxy.batchRegisterInstances('unit.svc', 'DEFAULT_GROUP', [instance as any]),
+  },
+  {
+    name: 'persistentRegister',
+    run: (proxy) => proxy.persistentRegister('unit.svc', 'DEFAULT_GROUP', instance as any),
+  },
+  {
+    name: 'persistentDeregister',
+    run: (proxy) => proxy.persistentDeregister('unit.svc', 'DEFAULT_GROUP', instance as any),
+  },
+  {
+    name: 'queryView',
+    run: (proxy) => proxy.queryView('unit.svc'),
+  },
+  {
+    name: 'subscribeView',
+    run: (proxy) => proxy.subscribeView('unit.svc'),
+  },
+  {
+    name: 'unsubscribe',
+    run: (proxy) => proxy.unsubscribe('unit.svc'),
+  },
 ];
 
 describe('test/unit/naming/grpc_proxy.test.ts', () => {
@@ -168,57 +192,42 @@ describe('test/unit/naming/grpc_proxy.test.ts', () => {
     });
   });
 
-  it('does not log a successful re-register on a typed 403 and retries on the next reconnect', async () => {
+  it('sends the batch type and a plain nested service name', async () => {
     const transport = new FakeTransport();
-    const { proxy, info, error } = createProxyWithLogs(transport);
-    await proxy.registerService('unit.svc', 'DEFAULT_GROUP', instance);
-    transport.requests.length = 0;
+    const proxy = createProxy(transport);
 
-    transport.response = { resultCode: 500, errorCode: 403, message: 'forbidden' };
-    await transport.reconnect();
+    await proxy.batchRegisterInstances('GROUP_A@@unit.svc', 'GROUP_A', [instance as any]);
+    const batch = transport.requests[0];
+    assert.strictEqual(batch.type, 'BatchInstanceRequest');
+    assert.strictEqual(batch.message.type, 'batchRegisterInstance');
+    assert.strictEqual(batch.message.serviceName, 'unit.svc');
+    assert.strictEqual(batch.message.groupName, 'GROUP_A');
+    assert.strictEqual(batch.message.instances.length, 1);
+    assert.strictEqual(batch.message.instances[0].ephemeral, true);
 
-    assert.strictEqual(
-      info.some((line) => line.includes('re-registered instance')),
-      false,
-      'a rejected replay must not log success',
-    );
-    assert.ok(error.some((line) => line.includes('re-register') && line.includes('rejected')));
-    assert.strictEqual(transport.requests.length, 1);
-
-    transport.response = { resultCode: 200 };
-    await transport.reconnect();
-    assert.ok(info.some((line) => line.includes('re-registered instance')));
-    assert.strictEqual(
-      transport.requests.length,
-      2,
-      'the registration intent must survive a failure',
-    );
+    await proxy.persistentRegister('unit.svc', 'DEFAULT_GROUP', instance as any);
+    const persistent = transport.requests[1];
+    assert.strictEqual(persistent.type, 'PersistentInstanceRequest');
+    assert.strictEqual(persistent.message.instance.ephemeral, false);
   });
 
-  it('does not log a successful re-subscribe on a typed 500 and retries on the next reconnect', async () => {
+  it('does not replay registrations or subscriptions on reconnect', async () => {
     const transport = new FakeTransport();
-    const { proxy, info, warn } = createProxyWithLogs(transport);
+    const { proxy } = createProxyWithLogs(transport);
+    await proxy.registerService('unit.svc', 'DEFAULT_GROUP', instance);
+    transport.response = {
+      resultCode: 200,
+      serviceInfo: { name: 'unit.svc', groupName: 'DEFAULT_GROUP', hosts: [instance] },
+    };
     await proxy.subscribe('unit.svc', 'DEFAULT_GROUP', '');
     transport.requests.length = 0;
 
-    transport.response = { resultCode: 500, errorCode: 500, message: 'server rejected' };
+    // Redo owns replay after a connection change; the proxy must not subscribe
+    // to reconnects or keep its own registration map.
+    assert.strictEqual(transport.reconnectHandler, undefined);
+    assert.strictEqual((proxy as any)._registeredInstances, undefined);
+    assert.strictEqual((proxy as any)._activeSubscriptions, undefined);
     await transport.reconnect();
-
-    assert.strictEqual(
-      info.some((line) => line.includes('re-subscribed')),
-      false,
-      'a rejected replay must not log success',
-    );
-    assert.ok(warn.some((line) => line.includes('re-subscribe') && line.includes('failed')));
-    assert.strictEqual(transport.requests.length, 1);
-
-    transport.response = { resultCode: 200 };
-    await transport.reconnect();
-    assert.ok(info.some((line) => line.includes('re-subscribed')));
-    assert.strictEqual(
-      transport.requests.length,
-      2,
-      'the subscription intent must survive a failure',
-    );
+    assert.strictEqual(transport.requests.length, 0);
   });
 });

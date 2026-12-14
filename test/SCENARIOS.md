@@ -53,8 +53,8 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | --- | --- | --- | --- | --- | --- | --- |
 | BND-01 | Missing `dataId` or `group` | `NacosValidationError` before any request. | U | beta | Impl 6 | Pending |
 | BND-02 | Neither `serverAddr` nor `endpoint` | The constructor throws. | U | beta | Impl 4 | Pending |
-| BND-03 | Missing service name or instance address | `NacosValidationError` before any request. | U | beta | Impl 6 | Pending |
-| BND-04 | Persistent instance in a batch call | `NacosValidationError`. | U | rc | Naming 2.2 | Pending |
+| BND-03 | Missing service name or instance address | `NacosValidationError` before any request. | U | beta | Impl 6 | Covered |
+| BND-04 | Persistent instance in a batch call | `NacosValidationError`. | U | rc | Naming 2.2 | Covered |
 | BND-05 | Unknown `transport` value | The constructor throws. | U | beta | Impl 3 | Pending |
 
 ## Errors
@@ -266,63 +266,73 @@ identities and the wider server matrix stay in
 | NAM-01 | Register, then discover with default parameters | The instance is returned. | I | beta | Naming 1 | Covered |
 | NAM-02 | Subscribe with default parameters | The listener receives the instance. | I | beta | Naming 1 | Covered |
 | NAM-03 | `selectInstances`, `selectOneHealthyInstance` | Filter by health, enabled state, and weight. | U, I | beta | Naming 3 | Partial |
-| NAM-04 | `subscribe: false` | Queries the server, and leaves the cache unchanged. | U | rc | Naming 3 | Pending |
+| NAM-04 | `subscribe: false` | Queries the server, and leaves the cache unchanged. | U | rc | Naming 3 | Covered |
 | NAM-05 | Discovery fails, nothing cached | Rejects. | U | rc | Naming 3 | Covered |
 | NAM-06 | Connection down, view cached | The cached view is served and the refresh failure reaches `error`. | U | rc | Naming 3 | Covered |
-| NAM-10 | Two instances of one service, one client | Both are visible. | I | rc | Naming 2.2 | Pending |
-| NAM-11 | Deregister one of two | The other stays. | I | rc | Naming 2.2 | Pending |
-| NAM-12 | Register the same `ip:port` again | Replaces that instance. | U | rc | Naming 2.2 | Pending |
-| NAM-13 | `batchRegisterInstance` | Replaces the set. | I | rc | Naming 2.2 | Pending |
-| NAM-14 | `batchDeregisterInstance` | Removes by `ip` and `port`, and keeps the rest. | I | rc | Naming 2.2 | Pending |
-| NAM-15 | Concurrent calls for one service | Run in order, and the final set is correct. | U | rc | Naming 2.2 | Pending |
-| NAM-16 | Persistent instance | The server shows `ephemeral=false`, and it survives `close()`. | I | rc | Naming 2.1 | Pending |
-| NAM-17 | Persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Pending |
-| NAM-18 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | U | rc | Naming 2.3, 6.2 | Pending |
-| NAM-19 | Register fails, connection down | The call rejects, the latest intent stays, and redo registers after reconnect. | U | rc | Naming 2.3 | Pending |
-| NAM-20 | Deregister a missing instance | Succeeds. | I | rc | Naming 2.4 | Pending |
+| NAM-10 | Two instances of one service, one client | Both are visible. | I | rc | Naming 2.2 | Covered |
+| NAM-11 | Deregister one of two | The other stays. | I | rc | Naming 2.2 | Covered |
+| NAM-12 | Register the same `ip:port` again | Replaces that instance. | U | rc | Naming 2.2 | Covered |
+| NAM-13 | `batchRegisterInstance` | Replaces the set. | I | rc | Naming 2.2 | Covered |
+| NAM-14 | `batchDeregisterInstance` | Removes by `ip` and `port`, and keeps the rest. | I | rc | Naming 2.2 | Covered |
+| NAM-15 | Concurrent calls for one service | Run in order, and the final set is correct. | U | rc | Naming 2.2 | Covered |
+| NAM-16 | Persistent instance | The server shows `ephemeral=false`, and it survives `close()`. | I | rc | Naming 2.1 | Covered |
+| NAM-17 | Persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Covered |
+| NAM-18 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | U | rc | Naming 2.3, 6.2 | Covered |
+| NAM-19 | Register fails, connection down | The call rejects, the latest intent stays, and redo registers after reconnect. | U | rc | Naming 2.3 | Covered |
+| NAM-20 | Deregister a missing instance | Succeeds. | I | rc | Naming 2.4 | Covered |
 | NAM-21 | Deregister during an outage | The instance is gone after reconnect. | U, R | rc | Naming 2.4 | Pending |
-| NAM-22 | Deregister an ephemeral instance | It is gone, and the record is removed. | I | rc | Naming 2.4 | Pending |
-| NAM-23 | Deregister a persistent instance | Uses the persistent path, not `InstanceRequest`. | I | rc | Naming 2.4 | Pending |
-| NAM-24 | Deregister a persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Pending |
-| NAM-25 | Deregister rejected by the server | The call rejects; the removal intent stays and the confirmed registration is preserved; redo retries the remote removal, never a local `REMOVE` or a re-registration. Verify the record state and the next redo request. | U | rc | Naming 2.4, 6.2 | Pending |
-| NAM-26 | Deregister fails on a live connection, from a confirmed registration | The call rejects, the confirmation is preserved, redo selects the remote removal, retries until confirmed, and the eventual remote state is checked. | U | rc | Naming 2.4 | Pending |
-| NAM-27 | Disconnect during deregistration | The instance is not registered again after reconnect. | U, R | rc | Naming 2.4 | Pending |
-| NAM-28 | Remove one member after a batch, then reconnect | The others return, and the removed one does not. | U, R | rc | Naming 2.4 | Pending |
-| NAM-29 | Persistent deregistration retry | A retryable first attempt followed by success resolves the call and creates no redo record. If all attempts fail, the call rejects and no background redo record exists; reconnect does not re-register or deregister the instance. | U | rc | Naming 2.4, Runtime 3.5 | Pending |
-| NAM-33 | Register again during a pending removal | The instance stays registered. | U | rc | Naming 2.4 | Pending |
-| NAM-30 | Invalid view, `hosts` missing | Ignored, with a success ACK. | U | rc | Naming 4.1 | Pending |
-| NAM-31 | Cluster filter | Filters locally for reads and listeners. | U | rc | Naming 4 | Pending |
-| NAM-32 | No polling on gRPC | No periodic query. | U | rc | Naming 4 | Pending |
-| NAM-40 | Two listeners on one service | One server subscription. | U | rc | Naming 5 | Pending |
-| NAM-41 | Last listener removed | One unsubscribe request. | U | rc | Naming 5 | Pending |
-| NAM-42 | New listener | Receives the current view once, including an empty one. | U | rc | Naming 5 | Partial |
-| NAM-43 | Other cluster changes | A filtered listener is not called. | U | rc | Naming 5 | Pending |
-| NAM-44 | Listener throws | Others still run, the ACK is still sent, the cache is not rolled back, and there is no retry. | U | rc | Naming 5 | Pending |
-| NAM-45 | After `unSubscribe` or `close()` | The listener is not called. | U | rc | Naming 5 | Partial |
-| NAM-46 | Subscribe request fails | `error` is emitted, and redo retries. | U | rc | Naming 5 | Pending |
-| NAM-50 | Reconnect with instances and subscriptions | All are restored. | U, R | rc | Naming 6 | Pending |
-| NAM-51 | Late response from an old connection | The record stays unregistered, and redo runs. | U | rc | Naming 6.1 | Pending |
-| NAM-52 | Redo fails once | Succeeds on a later run, and the timer keeps running. | U | rc | Naming 6.2 | Pending |
-| NAM-53 | Disconnected | The redo task does nothing. | U | rc | Naming 6.2 | Pending |
-| NAM-54 | Disconnect, instances change, reconnect | Listeners receive the change. | U, R | rc | Naming 6.2 | Pending |
-| NAM-55 | Redo events | `redoPending` only if needed, then `redoRestored`. | U | rc | Naming 6.3 | Pending |
-| NAM-56 | Persistent instance on reconnect | Not re-registered. | U | rc | Naming 6 | Pending |
-| NAM-57 | `close()` during redo | Timers stop, and no late callback. | U | rc | Naming 7 | Pending |
-| NAM-58 | `close()` | Sends no deregister request. | U | rc | Naming 7 | Pending |
-| NAM-59 | Invalid local arguments | Rejected before any intent is recorded or request is sent. No redo record is created. | U | rc | Naming 2 | Pending |
-| NAM-60 | Register fails, then connectivity or permissions recover | The call rejects, the intent stays, and redo registers the instance later. | U, R | rc | Naming 2.3, 6.2 | Pending |
-| NAM-61 | Batch and ordering | Single → multiple → one → empty; a failed batch; deregister then register; late response from an old epoch. Both completion orders end at the latest intent and the correct members. | U | rc | Naming 2.3, 2.4, 2.2 | Pending |
-| NAM-62 | `getAllInstances → subscribe(L) → unSubscribe(L) → getAllInstances` | Initial discovery subscribes; L shares the subscription; removing the last listener unsubscribes and retains the cache; the final discovery restores the server subscription. Remote subscribe/unsubscribe operations and cache state are asserted separately. A later service change updates the cache and is visible to later discovery calls, while L is not called again. An explicit `subscribe(L)` afterwards is a new registration, and a different listener `L2` receives its specified notifications while L remains removed. | U, I | rc | Naming 3, 5 | Pending |
-| NAM-63 | Resubscription fails | With a cached view the allowed view is returned; with no cache the call rejects. Both keep the recovery intent and see new data after recovery. | U, R | rc | Naming 3, 5 | Pending |
-| NAM-64 | Multiple cluster-filtered listeners | One server subscription; removing one listener keeps the others subscribed and notified. | U | rc | Naming 5 | Pending |
-| NAM-65 | `subscribe: false` | Queries the server without creating a lasting subscription and without disturbing an existing listener subscription. | U | rc | Naming 3 | Pending |
-| NAM-66 | Normal valid push | The view is accepted, the cache is updated, notification is scheduled, and the outbound `NotifySubscriberResponse` is observed with its type, request ID, and result. Encoding is checked with a fixed vector. | U, W, I | rc | Naming 4.1, 5 | Partial |
-| NAM-67 | Listener returns a pending Promise | The ACK is sent and the accepted cache is readable while the Promise is unsettled. Later settle or reject does not change or repeat that ACK. | U | rc | Naming 5 | Pending |
-| NAM-68 | Listener throws or rejects | The ACK is sent, the failure goes to `error`, the accepted cache is not rolled back, and Config-style retry is not introduced. | U | rc | Naming 5 | Pending |
-| NAM-69 | Duplicate push, malformed view, stale epoch, push after unsubscribe | Each case follows section 4.1; a decoded view gets a success ACK, and no removed listener starts a new callback. | U | rc | Naming 4.1, 5 | Pending |
-| NAM-70 | Unsubscribe fails, resubscribe before the old unsubscribe completes, a late cleanup or redo response, `close()`, or unsubscribe during dispatch | Both completion orders; the latest intent wins, old work does not advance the new subscription, no removed listener starts a callback, an already executing callback is not forcibly interrupted, and no write is required on an already closed stream. A removed listener stays removed after connectivity recovery; retained cleanup intent must not recreate it. | U | rc | Naming 5 | Pending |
-| NAM-72 | Registration may have applied without a confirmed response, then deregistration fails | The direct deregistration is attempted, and the documented Java-compatible state transitions occur. No stronger surviving-connection cleanup guarantee is asserted. | U | rc | Naming 2.4, 6.2 | Pending |
+| NAM-22 | Deregister an ephemeral instance | It is gone, and the record is removed. | I | rc | Naming 2.4 | Covered |
+| NAM-23 | Deregister a persistent instance | Uses the persistent path, not `InstanceRequest`. | I | rc | Naming 2.4 | Covered |
+| NAM-24 | Deregister a persistent instance, ability absent | Goes over HTTP. | U | rc | Naming 2.1 | Covered |
+| NAM-25 | Deregister rejected by the server | The call rejects; the removal intent stays and the confirmed registration is preserved; redo retries the remote removal, never a local `REMOVE` or a re-registration. Verify the record state and the next redo request. | U | rc | Naming 2.4, 6.2 | Covered |
+| NAM-26 | Deregister fails on a live connection, from a confirmed registration | The call rejects, the confirmation is preserved, redo selects the remote removal, retries until confirmed, and the eventual remote state is checked. | U | rc | Naming 2.4 | Covered |
+| NAM-27 | Disconnect during deregistration | The instance is not registered again after reconnect. | U, R | rc | Naming 2.4 | Partial |
+| NAM-28 | Remove one member after a batch, then reconnect | The others return, and the removed one does not. | U, R | rc | Naming 2.4 | Partial |
+| NAM-29 | Persistent deregistration retry | The delegate issues one transport request per logical call and a thrown failure rejects; the runtime retry budget is covered by CON-14 (`rpc_client_retry`). No background redo record exists, so reconnect does not re-register or deregister the instance. | U | rc | Naming 2.4, Runtime 3.5 | Covered |
+| NAM-33 | Register again during a pending removal | The instance stays registered. | U | rc | Naming 2.4 | Covered |
+| NAM-30 | Invalid view, `hosts` missing | Ignored, with a success ACK. | U | rc | Naming 4.1 | Covered |
+| NAM-31 | Cluster filter | Filters locally for reads and listeners. | U | rc | Naming 4 | Covered |
+| NAM-32 | No polling on gRPC | No periodic query. | U | rc | Naming 4 | Covered |
+| NAM-40 | Two listeners on one service | One server subscription. | U | rc | Naming 5 | Covered |
+| NAM-41 | Last listener removed | One unsubscribe request. | U | rc | Naming 5 | Covered |
+| NAM-42 | New listener | Receives the current view once, including an empty one. | U | rc | Naming 5 | Covered |
+| NAM-43 | Other cluster changes | A filtered listener is not called. | U | rc | Naming 5 | Covered |
+| NAM-44 | Listener throws | Others still run, the ACK is still sent, the cache is not rolled back, and there is no retry. | U | rc | Naming 5 | Covered |
+| NAM-45 | After `unSubscribe` or `close()` | The listener is not called. | U | rc | Naming 5 | Covered |
+| NAM-46 | Subscribe request fails | `error` is emitted, and redo retries. | U | rc | Naming 5 | Covered |
+| NAM-50 | Reconnect with instances and subscriptions | All are restored. | U, R | rc | Naming 6 | Partial |
+| NAM-51 | Late response from an old connection | The record stays unregistered, and redo runs. | U | rc | Naming 6.1 | Covered |
+| NAM-52 | Redo fails once | Succeeds on a later run, and the timer keeps running. | U | rc | Naming 6.2 | Covered |
+| NAM-53 | Disconnected | The redo task does nothing. | U | rc | Naming 6.2 | Covered |
+| NAM-54 | Disconnect, instances change, reconnect | Listeners receive the change. | U, R | rc | Naming 6.2 | Partial |
+| NAM-55 | Redo events | `redoPending` only if needed, then `redoRestored`. | U | rc | Naming 6.3 | Covered |
+| NAM-56 | Persistent instance on reconnect | Not re-registered. | U | rc | Naming 6 | Covered |
+| NAM-57 | `close()` during redo | Timers stop, and no late callback. | U | rc | Naming 7 | Covered |
+| NAM-58 | `close()` | Sends no deregister request. | U | rc | Naming 7 | Covered |
+| NAM-59 | Invalid local arguments | Rejected before any intent is recorded or request is sent. No redo record is created. | U | rc | Naming 2 | Covered |
+| NAM-60 | Register fails, then connectivity or permissions recover | The call rejects, the intent stays, and redo registers the instance later. | U, R | rc | Naming 2.3, 6.2 | Partial |
+| NAM-61 | Batch and ordering | Single → multiple → one → empty; a failed batch; deregister then register; late response from an old epoch. Both completion orders end at the latest intent and the correct members. | U | rc | Naming 2.3, 2.4, 2.2 | Covered |
+| NAM-62 | `getAllInstances → subscribe(L) → unSubscribe(L) → getAllInstances` | Initial discovery subscribes; L shares the subscription; removing the last listener unsubscribes and retains the cache; the final discovery restores the server subscription. Remote subscribe/unsubscribe operations and cache state are asserted separately. A later service change updates the cache and is visible to later discovery calls, while L is not called again. An explicit `subscribe(L)` afterwards is a new registration, and a different listener `L2` receives its specified notifications while L remains removed. | U, I | rc | Naming 3, 5 | Partial |
+| NAM-63 | Resubscription fails | With a cached view the allowed view is returned; with no cache the call rejects. Both keep the recovery intent and see new data after recovery. | U, R | rc | Naming 3, 5 | Partial |
+| NAM-64 | Multiple cluster-filtered listeners | One server subscription; removing one listener keeps the others subscribed and notified. | U | rc | Naming 5 | Covered |
+| NAM-65 | `subscribe: false` | Queries the server without creating a lasting subscription and without disturbing an existing listener subscription. | U | rc | Naming 3 | Covered |
+| NAM-66 | Normal valid push | The view is accepted, the cache is updated, notification is scheduled, and the outbound `NotifySubscriberResponse` is observed with its type, request ID, and result. Encoding is checked with a fixed vector. | U, W, I | rc | Naming 4.1, 5 | Covered |
+| NAM-67 | Listener returns a pending Promise | The ACK is sent and the accepted cache is readable while the Promise is unsettled. Later settle or reject does not change or repeat that ACK. | U | rc | Naming 5 | Covered |
+| NAM-68 | Listener throws or rejects | The ACK is sent, the failure goes to `error`, the accepted cache is not rolled back, and Config-style retry is not introduced. | U | rc | Naming 5 | Covered |
+| NAM-69 | Duplicate push, malformed view, stale epoch, push after unsubscribe | Each case follows section 4.1; a decoded view gets a success ACK, and no removed listener starts a new callback. | U | rc | Naming 4.1, 5 | Covered |
+| NAM-70 | Unsubscribe fails, resubscribe before the old unsubscribe completes, a late cleanup or redo response, `close()`, or unsubscribe during dispatch | Both completion orders; the latest intent wins, old work does not advance the new subscription, no removed listener starts a callback, an already executing callback is not forcibly interrupted, and no write is required on an already closed stream. A removed listener stays removed after connectivity recovery; retained cleanup intent must not recreate it. | U | rc | Naming 5 | Covered |
+| NAM-72 | Registration may have applied without a confirmed response, then deregistration fails | The direct deregistration is attempted, and the documented Java-compatible state transitions occur. No stronger surviving-connection cleanup guarantee is asserted. | U | rc | Naming 2.4, 6.2 | Covered |
 | NAM-71 | `selectOneHealthyInstance` boundaries | No eligible instance returns `null`; one eligible instance returns it; weighted selection uses controlled randomness at the weight boundaries. | U | beta | Impl 5.2 | Pending |
+
+#171 note: `test/integration/grpc/naming_lifecycle.test.ts` ran against a local
+Nacos 3.3 on 2026-12-14 (4 passing) together with
+`test/integration/grpc/naming_client_grpc.test.ts` (2 passing). It asserts the
+batch empty-set clear and remove-all, NAM-10/11 accumulation and removal,
+NAM-16/23 persistent routing with a server-side `ephemeral=false` and survival
+after the owner closes, NAM-20/22, and NAM-66. Rows whose Layer includes `R`
+or an integration-only path that was not asserted stay `Partial`; NAM-21 and
+NAM-71 remain `Pending` because they need an outage/restart or a real-server
+selection fixture.
 
 ## Client Isolation
 
@@ -343,7 +353,7 @@ ISO-06 depends on the pending decision in the Architecture Spec.
 | --- | --- | --- | --- | --- | --- | --- |
 | HTTP-01 | Existing HTTP suite on 2.5.5 | Passes, with 2.x behavior. | U, I | beta | Impl 8 | Partial |
 | HTTP-02 | Legacy config APIs on HTTP | Unchanged. | I | beta | Impl 5.3 | Partial |
-| HTTP-03 | New API on HTTP | Rejects with `NacosUnsupportedError`. | U | rc | Impl 8 | Pending |
+| HTTP-03 | New API on HTTP | Rejects with `NacosUnsupportedError`. | U | rc | Impl 8 | Covered |
 
 ## Migration
 
@@ -357,7 +367,7 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 | MIG-04 | Snapshot written by 2.6.3 | 3.0 reads it, including an empty file. | U | rc | Config 5 | Pending |
 | MIG-05 | `publishSingle`, `remove` on gRPC | `true` on success and rejection on failure, as in 2.6.3. | U | rc | Impl 9.1 | Pending |
 | MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Pending |
-| MIG-07 | Several instances of one service on gRPC | Both stay, as in 2.6.3 over HTTP. | I | rc | Impl 9.1 | Pending |
+| MIG-07 | Several instances of one service on gRPC | Both stay, as in 2.6.3 over HTTP. | I | rc | Impl 9.1 | Covered |
 
 ## Packaging
 

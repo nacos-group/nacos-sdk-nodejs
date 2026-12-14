@@ -103,11 +103,13 @@ describe('test/naming/grpc_default_parameters.test.ts', () => {
 
   it('should normalize a push to the grouped name', () => {
     let received: any = null;
-    proxy.registerPushHandler((json) => {
-      received = JSON.parse(json);
+    const response = proxy.registerPushHandler((view) => {
+      received = view;
     });
+    assert.strictEqual(response, undefined, 'registering a push handler returns nothing');
 
-    transportClient.pushHandler!({
+    const ack = transportClient.pushHandler!({
+      requestId: 'push-1',
       serviceInfo: {
         name: 'nodejs.test.svc',
         groupName: 'DEFAULT_GROUP',
@@ -119,7 +121,9 @@ describe('test/naming/grpc_default_parameters.test.ts', () => {
 
     assert(received, 'the push handler should receive a view');
     assert(received.name === 'DEFAULT_GROUP@@nodejs.test.svc', `unexpected name: ${received.name}`);
-    assert(received.dom === 'DEFAULT_GROUP@@nodejs.test.svc', `unexpected dom: ${received.dom}`);
+    assert.strictEqual(ack.__type, 'NotifySubscriberResponse');
+    assert.strictEqual(ack.requestId, 'push-1');
+    assert.strictEqual(ack.resultCode, 200);
   });
 
   it('should use one cache key for default gRPC parameters', async () => {

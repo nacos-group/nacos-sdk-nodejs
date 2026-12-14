@@ -43,7 +43,8 @@ import { Instance } from './instance';
 import { NamingProxy } from './proxy';
 import { GrpcNamingProxy } from './grpc_proxy';
 import { BeatReactor } from './beat_reactor';
-import { HostReactor } from './host_reactor';
+import { HostReactor, filterHostsByClusters } from './host_reactor';
+import { NamingClientProxyDelegate } from './register_proxy_delegate';
 import {
   NacosNamingClientOptions,
   NamingLogger,
@@ -52,10 +53,12 @@ import {
   Host,
   SubscribeInfo,
   BeatInfo,
+  NamingRedoPendingInfo,
 } from './interface';
 import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
+import { NacosUnsupportedError } from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 
 const defaultOptions = {
@@ -66,6 +69,7 @@ export class NacosNamingClient extends Base {
   private _serverProxy: NamingProxy | GrpcNamingProxy;
   private _beatReactor: BeatReactor | null;
   private _hostReactor: HostReactor;
+  private _delegate: NamingClientProxyDelegate | null;
   private _transport: 'grpc' | 'http';
   private _connection: RpcClient | null;
   private _transportClient: RpcTransportClient | null;
@@ -81,6 +85,7 @@ export class NacosNamingClient extends Base {
     // Default transport is 'grpc'
     this._transport = options.transport || 'grpc';
     this._beatReactor = null;
+    this._delegate = null;
     this._connection = null;
     this._transportClient = null;
     this._serverList = null;
@@ -146,17 +151,25 @@ export class NacosNamingClient extends Base {
       });
       this._serverProxy = grpcProxy;
 
-      // No BeatReactor or PushReceiver in gRPC mode
-      this._hostReactor = new HostReactor({
-        serverProxy: grpcProxy,
-        logger: this.logger,
-        transport: 'grpc',
+      // Persistent instances without the gRPC ability fall back to HTTP. The
+      // legacy proxy (and its endpoint refresh timer) is created only on first use.
+      const httpOptions = Object.assign({}, this.options, {
+        serverList: this._commonOptions.servers,
+        endpoint: this._commonOptions.endpoint || null,
       });
 
-      // Wire gRPC server push to HostReactor
-      grpcProxy.registerPushHandler((json: string) => {
-        this._hostReactor.processServiceJSON(json);
+      // No BeatReactor or PushReceiver in gRPC mode.
+      this._delegate = new NamingClientProxyDelegate({
+        namespace: options.namespace || 'public',
+        logger: this.logger,
+        grpcProxy,
+        createHttpProxy: () => new NamingProxy(httpOptions),
+        transport: this._transportClient,
+        onError: (error) => this.emit('error', error),
+        onRedoPending: (info) => this.emit('redoPending', info),
+        onRedoRestored: () => this.emit('redoRestored'),
       });
+      this._hostReactor = this._delegate.host;
     }
 
     // A cold subscription or background refresh failure stays visible on the
@@ -172,7 +185,26 @@ export class NacosNamingClient extends Base {
       }
       await this._connection.connect();
     }
-    await this._hostReactor.ready();
+    if (this._delegate) {
+      await this._delegate.ready();
+      this._delegate.start();
+    } else {
+      await this._hostReactor.ready();
+    }
+  }
+
+  on(event: 'redoPending', listener: (info: NamingRedoPendingInfo) => void): this;
+  on(event: 'redoRestored', listener: () => void): this;
+  on(event: string | symbol, listener: (...args: any[]) => void): this;
+  on(event: string | symbol, listener: (...args: any[]) => void): this {
+    return super.on(event, listener);
+  }
+
+  once(event: 'redoPending', listener: (info: NamingRedoPendingInfo) => void): this;
+  once(event: 'redoRestored', listener: () => void): this;
+  once(event: string | symbol, listener: (...args: any[]) => void): this;
+  once(event: string | symbol, listener: (...args: any[]) => void): this {
+    return super.once(event, listener);
   }
 
   get logger(): NamingLogger {
@@ -184,6 +216,10 @@ export class NacosNamingClient extends Base {
     instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    if (this._delegate) {
+      await this._delegate.registerInstance(serviceName, instance, groupName);
+      return;
+    }
     if (!(instance instanceof Instance)) {
       instance = new Instance(instance);
     }
@@ -208,6 +244,10 @@ export class NacosNamingClient extends Base {
     instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    if (this._delegate) {
+      await this._delegate.deregisterInstance(serviceName, instance, groupName);
+      return;
+    }
     if (!(instance instanceof Instance)) {
       instance = new Instance(instance);
     }
@@ -216,6 +256,40 @@ export class NacosNamingClient extends Base {
       this._beatReactor.removeBeatInfo(serviceNameWithGroup, instance.ip, instance.port);
     }
     await this._serverProxy.deregisterService(serviceNameWithGroup, instance);
+  }
+
+  /**
+   * Publishes a complete set of ephemeral instances for one service.
+   * Batch registration is available on the gRPC transport only.
+   */
+  async batchRegisterInstance(
+    serviceName: string,
+    instances: Array<Instance | InstanceOptions>,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    if (!this._delegate) {
+      throw new NacosUnsupportedError(
+        '[NacosNamingClient] batchRegisterInstance is not supported over HTTP',
+      );
+    }
+    await this._delegate.batchRegisterInstance(serviceName, instances, groupName);
+  }
+
+  /**
+   * Removes instances from the published set and sends the remaining set.
+   * Batch deregistration is available on the gRPC transport only.
+   */
+  async batchDeregisterInstance(
+    serviceName: string,
+    instances: Array<Instance | InstanceOptions>,
+    groupName: string = DEFAULT_GROUP,
+  ): Promise<void> {
+    if (!this._delegate) {
+      throw new NacosUnsupportedError(
+        '[NacosNamingClient] batchDeregisterInstance is not supported over HTTP',
+      );
+    }
+    await this._delegate.batchDeregisterInstance(serviceName, instances, groupName);
   }
 
   async getAllInstances(
@@ -235,7 +309,7 @@ export class NacosNamingClient extends Base {
       );
     }
     if (!serviceInfo) return [];
-    return serviceInfo.hosts;
+    return this.filterClusters(serviceInfo.hosts, clusters);
   }
 
   async selectInstances(
@@ -258,9 +332,15 @@ export class NacosNamingClient extends Base {
     if (!serviceInfo || !serviceInfo.hosts || !serviceInfo.hosts.length) {
       return [];
     }
-    return serviceInfo.hosts.filter((host: Host) => {
+    return this.filterClusters(serviceInfo.hosts, clusters).filter((host: Host) => {
       return host.healthy === healthy && host.enabled && host.weight > 0;
     });
+  }
+
+  /** gRPC caches one all-cluster view, so cluster filters apply locally. */
+  private filterClusters(hosts: Host[], clusters: string): Host[] {
+    if (this._transport !== 'grpc') return hosts;
+    return filterHostsByClusters(hosts, clusters);
   }
 
   /**
@@ -326,7 +406,13 @@ export class NacosNamingClient extends Base {
       this._hostReactor.removeListener('error', this._hostReactorErrorHandler);
       this._hostReactorErrorHandler = null;
     }
-    await this._hostReactor.close();
+    if (this._delegate) {
+      // Stops redo, drops subscriptions and the cache, then removes the push
+      // handler before the connection closes.
+      await this._delegate.close();
+    } else {
+      await this._hostReactor.close();
+    }
     if (this._connection) {
       this._connection.close();
     }
