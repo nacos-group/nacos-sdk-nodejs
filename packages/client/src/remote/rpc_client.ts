@@ -75,7 +75,9 @@ export class RpcClient extends EventEmitter {
   private connectionAbilities: Record<string, boolean> = {};
   /** The reason the client stopped, so later callers see the original failure. */
   private shutdownError: Error | undefined;
-  private readonly serverPushHandlers = new Map<string, (request: any) => any>();
+  private readonly serverPushHandlers = new Map<string, (request: any, epoch: number) => any>();
+  /** Maps each transport connection to the epoch it entered RUNNING with. */
+  private readonly transportEpochs = new WeakMap<RpcTransport, number>();
   private readonly onServerListReconnect = (): void => {
     if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
     this.handleTransportDisconnect(
@@ -182,6 +184,18 @@ export class RpcClient extends EventEmitter {
     payload: Payload,
     timeoutMs: number = this.options.common.requestTimeout,
   ): Promise<Payload> {
+    const { response } = await this.requestWithEpoch(payload, timeoutMs);
+    return response;
+  }
+
+  /**
+   * Sends a request and returns the connection epoch that served the successful
+   * attempt. Callers compare it with the current epoch before confirming state.
+   */
+  async requestWithEpoch(
+    payload: Payload,
+    timeoutMs: number = this.options.common.requestTimeout,
+  ): Promise<{ response: Payload; epoch: number }> {
     const start = Date.now();
     const budget = this.options.common.requestTimeout;
     let sentAny = false;
@@ -214,13 +228,14 @@ export class RpcClient extends EventEmitter {
         }
       }
 
+      const attemptEpoch = this._epoch;
       try {
         const response = await this.transport.request(payload, timeoutMs);
         const decoded = this.codec.decode(response);
         if (decoded.type !== 'ErrorResponse') {
           this.markAuthFailure(decoded.body);
           this.lastActivity = Date.now();
-          return response;
+          return { response, epoch: attemptEpoch };
         }
         sentAny = true;
         lastKind = 'server';
@@ -295,9 +310,12 @@ export class RpcClient extends EventEmitter {
     this.transport.streamWrite(payload);
   }
 
-  onServerPush(type: string, handler: (request: any) => any): void {
-    this.serverPushHandlers.set(type, handler);
-    this.transport?.onServerPush?.(type, handler);
+  onServerPush(type: string, handler: (request: any, epoch?: number) => any): void {
+    const stored = (request: any, epoch: number): any => handler(request, epoch);
+    this.serverPushHandlers.set(type, stored);
+    if (this.transport) {
+      this.transport.onServerPush?.(type, this.bindServerPush(this.transport, stored));
+    }
   }
 
   removeServerPushHandler(type: string): void {
@@ -490,7 +508,7 @@ export class RpcClient extends EventEmitter {
     transport.on('payload', (decoded: unknown) => this.emit('payload', decoded));
     transport.on('error', (error: unknown) => this.emitError(error));
     for (const [type, handler] of this.serverPushHandlers) {
-      transport.onServerPush?.(type, handler);
+      transport.onServerPush?.(type, this.bindServerPush(transport, handler));
     }
 
     try {
@@ -512,6 +530,9 @@ export class RpcClient extends EventEmitter {
     if (!this.isCurrentGeneration(generation)) return;
     this._state = 'RUNNING';
     this._epoch += 1;
+    if (this.transport) {
+      this.transportEpochs.set(this.transport, this._epoch);
+    }
     this.backoff = this.baseDelay;
     this.lastActivity = Date.now();
     this.startHealthCheck();
@@ -644,6 +665,13 @@ export class RpcClient extends EventEmitter {
       this.reconnectTimer = null;
     }
     this.stopHealthCheck();
+  }
+
+  private bindServerPush(
+    transport: RpcTransport,
+    handler: (request: any, epoch: number) => any,
+  ): (request: any) => any {
+    return (request: any) => handler(request, this.transportEpochs.get(transport) ?? -1);
   }
 
   private emitError(error: unknown): void {

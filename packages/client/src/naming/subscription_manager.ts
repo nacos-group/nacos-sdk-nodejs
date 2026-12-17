@@ -31,6 +31,8 @@ export interface SubscriptionState {
   generation: number;
   acceptingPushes: boolean;
   redoQueued: boolean;
+  /** Whether the cache holds a usable view, independent of remote confirmation. */
+  hasView: boolean;
   queue: ServiceQueue;
   listenerCount: number;
 }
@@ -42,6 +44,8 @@ export interface NamingSubscriptionManagerOptions {
   /** Routes a subscribe response through the shared cache path. */
   onView(view: unknown, serviceName: string, epoch: number): void;
   onError(error: unknown): void;
+  /** Reports whether the cache currently holds a usable view for the service. */
+  hasUsableView?: (serviceName: string) => boolean;
 }
 
 /**
@@ -55,7 +59,12 @@ export class NamingSubscriptionManager {
   private readonly logger: NamingLogger;
   private readonly onView: NamingSubscriptionManagerOptions['onView'];
   private readonly onError: NamingSubscriptionManagerOptions['onError'];
+  private readonly usableView: ((serviceName: string) => boolean) | undefined;
   private readonly states = new Map<string, SubscriptionState>();
+  private readonly unsubscribeTasks = new Map<
+    string,
+    { generation: number; promise: Promise<void> }
+  >();
   /**
    * In-flight subscribe per service. The generation is captured when the caller
    * asks so a request from an older intent is shared only while that intent is
@@ -70,6 +79,7 @@ export class NamingSubscriptionManager {
     this.logger = options.logger;
     this.onView = options.onView;
     this.onError = options.onError;
+    this.usableView = options.hasUsableView;
   }
 
   get(serviceName: string): SubscriptionState | undefined {
@@ -91,18 +101,26 @@ export class NamingSubscriptionManager {
    * request; a newer intent chains its own request behind the old one.
    */
   ensureSubscribed(serviceName: string): Promise<void> {
+    if (this.closed) {
+      return Promise.reject(
+        new NacosConnectionError('[NamingSubscriptionManager] subscription client is closed'),
+      );
+    }
     const state = this.stateFor(serviceName);
     if (!state.wanted) {
       // A pending unsubscribe still owns the old confirmation. Renew the intent
       // on the same queue instead of letting discovery reuse that confirmation.
       state.registered = false;
       state.wanted = true;
+      state.acceptingPushes = false;
       state.generation += 1;
     }
-    if (this.closed) {
-      return Promise.resolve();
-    }
-    if (state.registered && state.acceptingPushes && state.epoch === this.transport.epoch) {
+    if (
+      state.registered &&
+      state.acceptingPushes &&
+      state.epoch === this.transport.epoch &&
+      this.hasUsableView(serviceName, state)
+    ) {
       return Promise.resolve();
     }
     const generation = state.generation;
@@ -110,41 +128,47 @@ export class NamingSubscriptionManager {
     if (inFlight && inFlight.generation === generation) {
       return inFlight.promise;
     }
-    // A changed generation means the old request can no longer satisfy the
-    // current intent; chain a fresh subscribe behind it on the same queue.
+    // Capture the intent when queued so a later subscribe/unsubscribe cannot
+    // let this request publish a view for a different listener lifetime.
     const task = state.queue.run(async () => {
-      if (this.closed) return;
+      if (this.closed) {
+        throw new NacosConnectionError('[NamingSubscriptionManager] subscription client is closed');
+      }
       if (!this.transport.isConnected()) {
         throw new NacosConnectionError('cannot subscribe while disconnected');
       }
-      const requestEpoch = this.transport.epoch;
-      const requestGeneration = state.generation;
       const { serviceName: plainName, groupName } = splitGroupedName(serviceName);
-      const response = await this.transport.request(
+      const { body: response, epoch: servedEpoch } = await this.requestWithEpoch(
         buildSubscribeRequest('subscribe', this.namespace, plainName, groupName),
         'SubscribeServiceRequest',
       );
       assertSubscribeSuccess('subscribe', serviceName, response);
-      if (
-        this.closed ||
-        this.states.get(serviceName) !== state ||
-        state.generation !== requestGeneration ||
-        requestEpoch !== this.transport.epoch
-      ) {
-        return;
-      }
+      if (this.closed || this.states.get(serviceName) !== state) return;
+      if (servedEpoch !== this.transport.epoch) return;
+      // The server subscription exists on the live connection even when the
+      // listener that asked for it already left; retain it for cleanup.
       state.registered = true;
-      state.epoch = requestEpoch;
-      state.generation += 1;
-      state.acceptingPushes = true;
-      const info = response && (response as any).serviceInfo;
-      this.onView(info, serviceName, requestEpoch);
+      state.epoch = servedEpoch;
+      if (state.generation === generation && state.wanted) {
+        state.acceptingPushes = true;
+        const info = response && (response as any).serviceInfo;
+        this.onView(info, serviceName, servedEpoch);
+        state.hasView = this.usableView
+          ? this.usableView(serviceName)
+          : !!(info && Array.isArray(info.hosts));
+        state.generation += 1;
+      } else {
+        // Obsolete intent: never update the cache or notify a replacement listener.
+        state.acceptingPushes = false;
+      }
     });
     const tracked: Promise<void> = task
       .catch((error) => {
         if (!this.closed && this.states.get(serviceName) === state) {
-          state.registered = false;
-          state.acceptingPushes = false;
+          if (state.generation === generation) {
+            state.registered = false;
+            state.acceptingPushes = false;
+          }
         }
         if (!this.closed) {
           this.onError(error);
@@ -162,6 +186,7 @@ export class NamingSubscriptionManager {
 
   /** Records one application listener and keeps the server subscription wanted. */
   addListener(serviceName: string, clusters: string, _listener: unknown): void {
+    if (this.closed) return;
     const state = this.stateFor(serviceName);
     state.listenerCount += 1;
     void this.ensureSubscribed(serviceName).catch(() => {
@@ -178,7 +203,8 @@ export class NamingSubscriptionManager {
     state.wanted = false;
     state.acceptingPushes = false;
     state.generation += 1;
-    void this.sendUnsubscribe(state, state.generation).catch((error) => {
+    const generation = state.generation;
+    void this.sendUnsubscribe(state, generation).catch((error) => {
       // Failure stays on the record for redo, but the foreground call must not
       // disappear silently.
       if (!this.closed) {
@@ -190,6 +216,12 @@ export class NamingSubscriptionManager {
         );
       }
     });
+  }
+
+  hasView(serviceName: string): boolean {
+    const state = this.states.get(serviceName);
+    if (!state) return false;
+    return this.hasUsableView(serviceName, state);
   }
 
   acceptsPush(serviceName: string, epoch: number): boolean {
@@ -243,6 +275,7 @@ export class NamingSubscriptionManager {
   close(): void {
     this.closed = true;
     this.ensuring.clear();
+    this.unsubscribeTasks.clear();
     for (const state of this.states.values()) {
       state.wanted = false;
       state.acceptingPushes = false;
@@ -251,36 +284,63 @@ export class NamingSubscriptionManager {
     // No unsubscribe on close; the server drops the connection's subscriptions.
   }
 
-  private async sendUnsubscribe(state: SubscriptionState, generation: number): Promise<void> {
-    if (this.closed) return;
-    const serviceName = state.serviceName;
-    const epoch = this.transport.epoch;
-    if (!this.transport.isConnected()) {
-      throw new NacosConnectionError('cannot unsubscribe while disconnected');
+  private async requestWithEpoch<Res = any>(
+    message: any,
+    requestType: string,
+  ): Promise<{ body: Res; epoch: number }> {
+    if (this.transport.requestWithEpoch) {
+      return this.transport.requestWithEpoch<Res>(message, requestType);
     }
-    await state.queue.run(async () => {
+    const epoch = this.transport.epoch;
+    const body = await this.transport.request<Res>(message, requestType);
+    return { body, epoch };
+  }
+
+  private hasUsableView(serviceName: string, state: SubscriptionState): boolean {
+    if (this.usableView) return this.usableView(serviceName);
+    return state.hasView;
+  }
+
+  private sendUnsubscribe(state: SubscriptionState, generation: number): Promise<void> {
+    if (this.closed || this.states.get(state.serviceName) !== state) {
+      return Promise.resolve();
+    }
+    const serviceName = state.serviceName;
+    if (!this.transport.isConnected()) {
+      return Promise.reject(new NacosConnectionError('cannot unsubscribe while disconnected'));
+    }
+    const existing = this.unsubscribeTasks.get(serviceName);
+    if (existing && existing.generation === generation && existing.promise) {
+      return existing.promise;
+    }
+    const task = state.queue.run(async () => {
       if (this.closed || this.states.get(serviceName) !== state) {
         return;
       }
       const { serviceName: plainName, groupName } = splitGroupedName(serviceName);
-      const response = await this.transport.request(
+      const { body: response, epoch: servedEpoch } = await this.requestWithEpoch(
         buildSubscribeRequest('unsubscribe', this.namespace, plainName, groupName),
         'SubscribeServiceRequest',
       );
       assertSubscribeSuccess('unsubscribe', serviceName, response);
-      if (
-        this.closed ||
-        this.states.get(serviceName) !== state ||
-        state.generation !== generation ||
-        epoch !== this.transport.epoch
-      ) {
+      if (this.closed || this.states.get(serviceName) !== state) {
         return;
       }
+      if (servedEpoch !== this.transport.epoch) return;
       state.registered = false;
-      if (!state.wanted) {
+      state.epoch = servedEpoch;
+      if (state.generation === generation && !state.wanted) {
+        state.acceptingPushes = false;
         this.states.delete(serviceName);
       }
     });
+    const tracked: Promise<void> = task.finally(() => {
+      if (this.unsubscribeTasks.get(serviceName)?.promise === tracked) {
+        this.unsubscribeTasks.delete(serviceName);
+      }
+    });
+    this.unsubscribeTasks.set(serviceName, { generation, promise: tracked });
+    return tracked;
   }
 
   private stateFor(serviceName: string): SubscriptionState {
@@ -296,6 +356,7 @@ export class NamingSubscriptionManager {
         generation: 0,
         acceptingPushes: false,
         redoQueued: false,
+        hasView: false,
         queue: new ServiceQueue(),
         listenerCount: 0,
       };

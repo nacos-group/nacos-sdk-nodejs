@@ -30,6 +30,7 @@ interface PendingRequest extends ControlledRequest {
   resolve: (value: any) => void;
   reject: (error: Error) => void;
   settled: boolean;
+  epoch: number;
 }
 
 /**
@@ -41,18 +42,29 @@ export class ControlledNamingTransport implements NamingTransportClient {
   connected = true;
   abilities: Record<string, boolean> = {};
   requests: PendingRequest[] = [];
-  pushHandler: ((request: any) => any) | null = null;
+  pushHandler: ((request: any, epoch?: number) => any) | null = null;
   /** When set, requests resolve immediately and are recorded as settled. */
   autoRespond: ((message: any, type: string) => any) | null = null;
   private readonly events = new EventEmitter();
 
-  request<Res = any>(message: any, _requestType: string): Promise<Res> {
-    const type = _requestType;
+  request<Res = any>(message: any, requestType: string): Promise<Res> {
+    return this.enqueue<Res>(message, requestType);
+  }
+
+  requestWithEpoch<Res = any>(
+    message: any,
+    requestType: string,
+  ): Promise<{ body: Res; epoch: number }> {
+    const epoch = this.epoch;
+    return this.enqueue<Res>(message, requestType).then((body) => ({ body, epoch }));
+  }
+
+  private enqueue<Res>(message: any, type: string): Promise<Res> {
     if (this.autoRespond) {
       return Promise.resolve(this.autoRespond(message, type) as Res);
     }
     return new Promise<Res>((resolve, reject) => {
-      this.requests.push({ type, message, resolve, reject, settled: false });
+      this.requests.push({ type, message, resolve, reject, settled: false, epoch: this.epoch });
     });
   }
 
@@ -119,12 +131,12 @@ export class ControlledNamingTransport implements NamingTransportClient {
     this.abilities[name] = value;
   }
 
-  push(request: any): any {
+  push(request: any, epoch: number = this.epoch): any {
     if (!this.pushHandler) throw new Error('no push handler registered');
-    return this.pushHandler(request);
+    return this.pushHandler(request, epoch);
   }
 
-  registerServerPushHandler(_type: string, handler: (request: any) => any): void {
+  registerServerPushHandler(_type: string, handler: (request: any, epoch?: number) => any): void {
     this.pushHandler = handler;
   }
 
@@ -132,7 +144,7 @@ export class ControlledNamingTransport implements NamingTransportClient {
     this.pushHandler = null;
   }
 
-  getServerPushHandler(_type: string): ((request: any) => any) | undefined {
+  getServerPushHandler(_type: string): ((request: any, epoch?: number) => any) | undefined {
     return this.pushHandler || undefined;
   }
 

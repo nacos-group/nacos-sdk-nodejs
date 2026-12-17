@@ -189,4 +189,104 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.strictEqual(transport.requests.length, 1, 'no redo record means no retry');
   });
+
+  it('[closed] rejects every write and read before selecting a route with an existing HTTP proxy', async () => {
+    await delegate.registerInstance(plain, persistent);
+    assert.strictEqual(httpProxyCreated, 1);
+    assert.deepStrictEqual(httpCalls, ['register']);
+    httpCalls.length = 0;
+    await delegate.close();
+
+    const requestsBefore = transport.requests.length;
+    const readyBefore = httpReadyCalls;
+    const ephemeral = { ip: '10.0.0.10', port: 8848 };
+    await assert.rejects(() => delegate.registerInstance(plain, persistent), /client is closed/);
+    await assert.rejects(() => delegate.deregisterInstance(plain, persistent), /client is closed/);
+    await assert.rejects(
+      () => delegate.registerInstance('unit.closed.ephemeral', ephemeral),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.deregisterInstance('unit.closed.ephemeral', ephemeral),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.batchRegisterInstance('unit.closed.ephemeral', [ephemeral]),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.batchDeregisterInstance('unit.closed.ephemeral', [ephemeral]),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.host.getServiceInfo('DEFAULT_GROUP@@unit.closed.read'),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.host.getServiceInfoDirectlyFromServer('DEFAULT_GROUP@@unit.closed.read'),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate['subscriptions'].ensureSubscribed('DEFAULT_GROUP@@unit.closed.read'),
+      /client is closed/,
+    );
+    delegate.host.subscribe(
+      { serviceName: 'DEFAULT_GROUP@@unit.closed.read', clusters: '' },
+      () => {},
+    );
+    delegate.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.strictEqual(httpProxyCreated, 1, 'the existing HTTP proxy is not rebuilt');
+    assert.strictEqual(httpReadyCalls, readyBefore, 'the HTTP fallback is not readied again');
+    assert.deepStrictEqual(httpCalls, [], 'no HTTP request is sent after close');
+    assert.strictEqual(
+      transport.requests.length,
+      requestsBefore,
+      'no gRPC request is sent after close',
+    );
+    assert.deepStrictEqual(
+      delegate['registry'].all(),
+      [],
+      'no instance record is created after close',
+    );
+    assert.deepStrictEqual(
+      delegate['subscriptions'].all(),
+      [],
+      'no subscription record is created after close',
+    );
+    assert.strictEqual((delegate.redoService as any).timer, null, 'redo timers are not recreated');
+    assert.strictEqual(
+      (transport as any).events.listenerCount('change'),
+      0,
+      'connection listeners are not recreated',
+    );
+  });
+
+  it('[closed] rejects persistent writes without creating the HTTP proxy after close', async () => {
+    await delegate.close();
+
+    const requestsBefore = transport.requests.length;
+    await assert.rejects(() => delegate.registerInstance(plain, persistent), /client is closed/);
+    await assert.rejects(() => delegate.deregisterInstance(plain, persistent), /client is closed/);
+    await assert.rejects(
+      () => delegate.registerInstance('unit.closed.ephemeral', { ip: '10.0.0.11', port: 8848 }),
+      /client is closed/,
+    );
+    await assert.rejects(
+      () => delegate.host.getServiceInfo('DEFAULT_GROUP@@unit.closed.read'),
+      /client is closed/,
+    );
+    delegate.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.strictEqual(httpProxyCreated, 0, 'the HTTP proxy is never created after close');
+    assert.deepStrictEqual(httpCalls, []);
+    assert.strictEqual(httpReadyCalls, 0);
+    assert.strictEqual(transport.requests.length, requestsBefore);
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+    assert.deepStrictEqual(delegate['subscriptions'].all(), []);
+    assert.strictEqual((delegate.redoService as any).timer, null);
+    assert.strictEqual((transport as any).events.listenerCount('change'), 0);
+  });
 });

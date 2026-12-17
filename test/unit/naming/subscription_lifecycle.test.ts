@@ -670,4 +670,277 @@ describe('test/unit/naming/subscription_lifecycle.test.ts', () => {
     await settle();
     assert.strictEqual(delegate['subscriptions'].get(grouped), undefined);
   });
+
+  it('[NAM-70] retains cleanup when an in-flight subscribe is cancelled and removal keeps failing', async () => {
+    const delivered: Host[][] = [];
+    const listener = (hosts: Host[]): void => {
+      delivered.push(hosts);
+    };
+    subscribe(listener);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].message.subscribe, true);
+
+    unsubscribe(listener);
+    await settle();
+    assert.strictEqual(transport.requests.length, 1, 'the cancel waits behind the subscribe');
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, false);
+
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert(state, 'the confirmed remote subscription stays recorded for cleanup');
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.wanted, false);
+    assert.strictEqual(state.acceptingPushes, false);
+    assert.strictEqual(delivered.length, 0, 'the cancelled listener is not notified');
+
+    transport.fail(1, new NacosServerError('unsubscribe rejected', { resultCode: 500 }));
+    await settle();
+    assert.strictEqual(delegate['subscriptions'].get(grouped), state);
+    assert.strictEqual(state.registered, true);
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      delegate.redoService.tick();
+      await waitUntil(() => transport.requests.length === 3 + pass);
+      assert.strictEqual(transport.requests[2 + pass].message.subscribe, false);
+      transport.respond(2 + pass, {
+        resultCode: 500,
+        errorCode: 500,
+        message: `redo removal rejected ${pass + 1}`,
+      });
+      await settle();
+      assert.strictEqual(
+        delegate['subscriptions'].get(grouped),
+        state,
+        'a failed redo pass keeps the cleanup record',
+      );
+      assert.strictEqual(state.registered, true);
+      assert.strictEqual(state.wanted, false);
+      assert.strictEqual(delivered.length, 0, 'redo does not revive the removed listener');
+    }
+
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 5);
+    assert.strictEqual(transport.requests[4].message.subscribe, false);
+    transport.respond(4, ok());
+    await waitUntil(() => delegate['subscriptions'].get(grouped) === undefined);
+
+    delegate.redoService.tick();
+    delegate.redoService.tick();
+    await settle();
+    assert.strictEqual(transport.requests.length, 5, 'a successful cleanup is not duplicated');
+    assert.strictEqual(delivered.length, 0);
+    assert.deepStrictEqual(delegate['subscriptions'].all(), []);
+  });
+
+  it('[NAM-70] cancels a subscribe queued before dispatch and cleans it up once', async () => {
+    const delivered: Host[][] = [];
+    const listener = (hosts: Host[]): void => {
+      delivered.push(hosts);
+    };
+    subscribe(listener);
+    unsubscribe(listener);
+    assert.strictEqual(transport.requests.length, 0, 'no request is dispatched in the same turn');
+
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].message.subscribe, true);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, false);
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert(state);
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.wanted, false);
+
+    transport.respond(1, ok());
+    await waitUntil(() => delegate['subscriptions'].get(grouped) === undefined);
+    await settle();
+    assert.strictEqual(delivered.length, 0, 'the cancelled listener stays silent');
+    assert.strictEqual(transport.requests.length, 2);
+  });
+
+  it('[NAM-70] keeps an obsolete response from a replacement listener queued before dispatch', async () => {
+    const first: Host[][] = [];
+    const second: Host[][] = [];
+    const firstListener = (hosts: Host[]): void => {
+      first.push(hosts);
+    };
+    subscribe(firstListener);
+    unsubscribe(firstListener);
+    subscribe((hosts) => second.push(hosts));
+
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].message.subscribe, true);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, false);
+    transport.respond(1, ok());
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.subscribe, true);
+    await settle();
+
+    assert.strictEqual(first.length, 0);
+    assert.strictEqual(
+      second.length,
+      0,
+      'the obsolete subscribe view is not delivered to the replacement listener',
+    );
+    transport.respond(2, view(plain, [host('10.0.0.2')]));
+    await waitUntil(() => second.some((hosts) => hosts.some((item) => item.ip === '10.0.0.2')));
+    assert.deepStrictEqual(
+      second.map((hosts) => hosts.map((item) => item.ip)),
+      [['10.0.0.2']],
+    );
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert.strictEqual(state.wanted, true);
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.acceptingPushes, true);
+    assert.strictEqual(state.listenerCount, 1);
+    assert.strictEqual(first.length, 0);
+  });
+
+  for (const [label, fields] of [
+    ['absent', {}],
+    ['null', { hosts: null }],
+    ['non-array', { hosts: {} }],
+  ] as const) {
+    it(`[NAM-30][NAM-70] refetches a cold subscription response with ${label} hosts`, async () => {
+      const firstRead = delegate.host.getServiceInfo(grouped);
+      await waitUntil(() => transport.requests.length === 1);
+      transport.respond(0, {
+        resultCode: 200,
+        serviceInfo: {
+          name: plain,
+          groupName: 'DEFAULT_GROUP',
+          clusters: '',
+          cacheMillis: 60000,
+          lastRefTime: 1,
+          ...fields,
+        },
+      });
+      await assert.rejects(() => firstRead, /no usable view/);
+      assert.strictEqual(
+        delegate.host.getServiceInfoMap[grouped],
+        undefined,
+        'a response without usable hosts does not create a cache entry',
+      );
+      const state = delegate['subscriptions'].get(grouped)!;
+      assert(state);
+      assert.strictEqual(state.registered, true);
+      assert.strictEqual(state.wanted, true);
+      assert.strictEqual(state.hasView, false);
+
+      const secondRead = delegate.host.getServiceInfo(grouped);
+      await waitUntil(() => transport.requests.length === 2);
+      assert.strictEqual(transport.requests[1].message.subscribe, true);
+      transport.respond(1, view(plain, [host('10.0.0.2')]));
+      const info = await secondRead;
+      assert.deepStrictEqual(
+        info!.hosts.map((item) => item.ip),
+        ['10.0.0.2'],
+      );
+      assert.strictEqual(state.hasView, true);
+      assert.strictEqual(state.registered, true);
+      assert.deepStrictEqual(
+        (delegate.host.getServiceInfoMap[grouped] as any).hosts.map((item: Host) => item.ip),
+        ['10.0.0.2'],
+      );
+      assert.strictEqual(transport.requests.length, 2);
+    });
+  }
+
+  it('[NAM-30][NAM-70] retries a cold subscription without a usable view during redo', async () => {
+    const delivered: Host[][] = [];
+    delegate.host.subscribe({ serviceName: grouped, clusters: '' }, (hosts) =>
+      delivered.push(hosts),
+    );
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, {
+      resultCode: 200,
+      serviceInfo: {
+        name: plain,
+        groupName: 'DEFAULT_GROUP',
+        clusters: '',
+        cacheMillis: 60000,
+        lastRefTime: 1,
+      },
+    });
+    await settle();
+    assert.strictEqual(delivered.length, 0);
+    assert.strictEqual(delegate.host.getServiceInfoMap[grouped], undefined);
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.hasView, false);
+
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, true);
+    transport.respond(1, view(plain, [host('10.0.0.3')]));
+    await waitUntil(() => delivered.some((hosts) => hosts.some((item) => item.ip === '10.0.0.3')));
+    assert.strictEqual(state.hasView, true);
+    assert.strictEqual(transport.requests.length, 2);
+  });
+
+  it('[NAM-30][NAM-70] keeps a warm cache when a resubscription response has no usable hosts', async () => {
+    const first = delegate.host.getServiceInfo(grouped);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await first;
+    const delivered: Host[][] = [];
+    delegate.host.subscribe({ serviceName: grouped, clusters: '' }, (hosts) =>
+      delivered.push(hosts),
+    );
+    await waitUntil(() => delivered.length === 1);
+
+    transport.disconnect();
+    transport.connect();
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].message.subscribe, true);
+    transport.respond(1, {
+      resultCode: 200,
+      serviceInfo: {
+        name: plain,
+        groupName: 'DEFAULT_GROUP',
+        clusters: '',
+        cacheMillis: 60000,
+        lastRefTime: 2,
+      },
+    });
+    const state = delegate['subscriptions'].get(grouped)!;
+    await waitUntil(() => state.registered === true);
+    await settle();
+    assert.deepStrictEqual(
+      delegate.host.getServiceInfoMap[grouped].hosts.map((item) => item.ip),
+      ['10.0.0.1'],
+      'the warm cache survives a response without usable hosts',
+    );
+    assert.strictEqual(delivered.length, 1);
+    assert.strictEqual(state.hasView, true);
+
+    delegate.redoService.tick();
+    await settle();
+    assert.strictEqual(transport.requests.length, 2, 'the warm cache needs no extra refetch');
+  });
+
+  it('[NAM-30][NAM-70] treats an explicit empty hosts list as a valid cold view', async () => {
+    const delivered: Host[][] = [];
+    delegate.host.subscribe({ serviceName: grouped, clusters: '' }, (hosts) =>
+      delivered.push(hosts),
+    );
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, []));
+    await waitUntil(() => delivered.length === 1);
+    assert.deepStrictEqual(delivered[0], []);
+    assert.deepStrictEqual(delegate.host.getServiceInfoMap[grouped].hosts, []);
+    const state = delegate['subscriptions'].get(grouped)!;
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.hasView, true);
+
+    const info = await delegate.host.getServiceInfo(grouped);
+    assert.deepStrictEqual(info!.hosts, []);
+    delegate.redoService.tick();
+    await settle();
+    assert.strictEqual(transport.requests.length, 1, 'an explicit empty view is not refetched');
+  });
 });

@@ -119,7 +119,10 @@ export class NamingRedoService extends EventEmitter {
           });
       }
       for (const state of this.subscriptions.all()) {
-        const action = decideSubscriptionAction(state);
+        const action = decideSubscriptionAction(
+          state,
+          this.subscriptions.hasView(state.serviceName),
+        );
         if (action === 'NONE' || state.redoQueued) continue;
         state.redoQueued = true;
         // The manager queues its own subscribe/unsubscribe requests on the same
@@ -127,7 +130,10 @@ export class NamingRedoService extends EventEmitter {
         void Promise.resolve()
           .then(() => {
             if (this.closed || this.subscriptions.get(state.serviceName) !== state) return;
-            const currentAction = decideSubscriptionAction(state);
+            const currentAction = decideSubscriptionAction(
+              state,
+              this.subscriptions.hasView(state.serviceName),
+            );
             if (currentAction === 'NONE') return;
             return this.target.applySubscription(state, currentAction);
           })
@@ -166,7 +172,7 @@ export class NamingRedoService extends EventEmitter {
     }
     let subscriptions = 0;
     for (const state of this.subscriptions.all()) {
-      if (state.wanted && !state.registered) {
+      if (state.wanted && (!state.registered || !this.subscriptions.hasView(state.serviceName))) {
         subscriptions += 1;
       }
     }
@@ -199,9 +205,12 @@ export function decideInstanceAction(state: InstanceSetState): InstanceRedoActio
   return state.registered ? 'UNREGISTER' : 'REMOVE';
 }
 
-export function decideSubscriptionAction(state: SubscriptionState): SubscriptionRedoAction {
+export function decideSubscriptionAction(
+  state: SubscriptionState,
+  hasView: boolean = state.hasView,
+): SubscriptionRedoAction {
   if (state.wanted) {
-    return state.registered ? 'NONE' : 'SUBSCRIBE';
+    return state.registered && hasView ? 'NONE' : 'SUBSCRIBE';
   }
   return state.registered ? 'UNSUBSCRIBE' : 'REMOVE';
 }

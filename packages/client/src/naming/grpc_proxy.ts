@@ -115,13 +115,26 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     // Nothing to initialize for proxy itself; connection is managed externally.
   }
 
+  /** Sends one write and returns the connection epoch that served it. */
+  private async requestWithEpoch<Res = any>(
+    message: any,
+    requestType: string,
+  ): Promise<{ body: Res; epoch: number }> {
+    if (this._transportClient.requestWithEpoch) {
+      return this._transportClient.requestWithEpoch<Res>(message, requestType);
+    }
+    const epoch = this._transportClient.epoch;
+    const body = await this._transportClient.request<Res>(message, requestType);
+    return { body, epoch };
+  }
+
   async registerInstance(
     serviceName: string,
     groupName: string,
     instance: Instance,
-  ): Promise<void> {
+  ): Promise<number> {
     const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
-    const response = await this._transportClient.request(
+    const { body: response, epoch } = await this.requestWithEpoch(
       buildInstanceRequest(
         'registerInstance',
         this._namespace,
@@ -132,15 +145,16 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
       'InstanceRequest',
     );
     assertSuccess('registerInstance', serviceName, response);
+    return epoch;
   }
 
   async deregisterInstance(
     serviceName: string,
     groupName: string,
     instance: Instance,
-  ): Promise<void> {
+  ): Promise<number> {
     const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
-    const response = await this._transportClient.request(
+    const { body: response, epoch } = await this.requestWithEpoch(
       buildInstanceRequest(
         'deregisterInstance',
         this._namespace,
@@ -151,6 +165,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
       'InstanceRequest',
     );
     assertSuccess('deregisterInstance', serviceName, response);
+    return epoch;
   }
 
   /** Registration and deregistration share this complete-set request (Naming 2.2). */
@@ -158,22 +173,23 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     serviceName: string,
     groupName: string,
     instances: Instance[],
-  ): Promise<void> {
+  ): Promise<number> {
     const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
-    const response = await this._transportClient.request(
+    const { body: response, epoch } = await this.requestWithEpoch(
       buildBatchRequest(this._namespace, plainName, group || groupName, instances),
       'BatchInstanceRequest',
     );
     assertSuccess('batchRegisterInstance', serviceName, response);
+    return epoch;
   }
 
   async persistentRegister(
     serviceName: string,
     groupName: string,
     instance: Instance,
-  ): Promise<void> {
+  ): Promise<number> {
     const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
-    const response = await this._transportClient.request(
+    const { body: response, epoch } = await this.requestWithEpoch(
       buildPersistentRequest(
         'registerInstance',
         this._namespace,
@@ -184,15 +200,16 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
       'PersistentInstanceRequest',
     );
     assertSuccess('persistentRegisterInstance', serviceName, response);
+    return epoch;
   }
 
   async persistentDeregister(
     serviceName: string,
     groupName: string,
     instance: Instance,
-  ): Promise<void> {
+  ): Promise<number> {
     const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
-    const response = await this._transportClient.request(
+    const { body: response, epoch } = await this.requestWithEpoch(
       buildPersistentRequest(
         'deregisterInstance',
         this._namespace,
@@ -203,6 +220,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
       'PersistentInstanceRequest',
     );
     assertSuccess('persistentDeregisterInstance', serviceName, response);
+    return epoch;
   }
 
   /** One server query without touching the cache or a subscription. */
@@ -333,24 +351,27 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
    * the request ID; the callback only decides acceptance and cache updates.
    */
   registerPushHandler(handler: (view: any, epoch: number) => void): void {
-    this._transportClient.registerServerPushHandler('NotifySubscriberRequest', (request: any) => {
-      const epoch = this._transportClient.epoch;
-      const decoded = this.decodePush(request);
-      if (!decoded) {
-        return this.errorResponse(request, 'NotifySubscriberRequest could not be decoded');
-      }
-      try {
-        handler(decoded, epoch);
-      } catch (error) {
-        this.emitBackgroundError(error);
-      }
-      return {
-        __type: 'NotifySubscriberResponse',
-        requestId: request && request.requestId,
-        resultCode: 200,
-        message: 'success',
-      };
-    });
+    this._transportClient.registerServerPushHandler(
+      'NotifySubscriberRequest',
+      (request: any, epoch?: number) => {
+        const pushEpoch = typeof epoch === 'number' ? epoch : this._transportClient.epoch;
+        const decoded = this.decodePush(request);
+        if (!decoded) {
+          return this.errorResponse(request, 'NotifySubscriberRequest could not be decoded');
+        }
+        try {
+          handler(decoded, pushEpoch);
+        } catch (error) {
+          this.emitBackgroundError(error);
+        }
+        return {
+          __type: 'NotifySubscriberResponse',
+          requestId: request && request.requestId,
+          resultCode: 200,
+          message: 'success',
+        };
+      },
+    );
   }
 
   private decodePush(request: any): any | null {

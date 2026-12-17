@@ -22,6 +22,7 @@ const equals = require('equals');
 
 import { ServiceInfo } from './service_info';
 import { PushReceiver } from './push_receiver';
+import { NacosConnectionError, NacosServerError } from '../common/errors';
 import { Host } from './interface';
 import {
   NAMING_DEFAULT_CLUSTER_NAME,
@@ -252,6 +253,11 @@ export class HostReactor extends Base {
     return this.options.subscriptionManager || null;
   }
 
+  /** Reports whether the cache holds a usable view, separate from subscription state. */
+  hasUsableView(serviceName: string): boolean {
+    return !this._closed && this._serviceInfoMap.has(ServiceInfo.getKey(serviceName));
+  }
+
   /**
    * The single cache path for a gRPC subscribe response or push (Naming 4).
    * A missing `hosts` is ignored; an empty array is a valid view. Listeners are
@@ -433,8 +439,14 @@ export class HostReactor extends Base {
     clusters: string = this._defaultClusters(),
   ): Promise<ServiceInfo | null> {
     if (this.options.transport === 'grpc') {
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
       // subscribe=false never writes the cache or touches the subscription (Naming 3).
       const info = await this.serverProxy.queryView(serviceName);
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
       const data = info || {};
       const name = this._groupedViewName({
         name: data.name || serviceName,
@@ -509,16 +521,32 @@ export class HostReactor extends Base {
 
   private async _getGrpcServiceInfo(serviceName: string): Promise<ServiceInfo | undefined> {
     const key = ServiceInfo.getKey(serviceName);
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
     try {
       // Discovery with subscribe=true also ensures the server subscription,
       // even when a cached view already exists (Naming 3).
       await this.subscriptionManager.ensureSubscribed(serviceName);
     } catch (err) {
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
       const cached = this._serviceInfoMap.get(key);
       if (cached) return cached;
       throw err;
     }
-    return this._serviceInfoMap.get(key);
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
+    const cached = this._serviceInfoMap.get(key);
+    if (!cached) {
+      // A subscription response without a usable view is not an empty service.
+      throw new NacosServerError(
+        `[HostReactor] subscription response has no usable view for serviceName=${serviceName}`,
+      );
+    }
+    return cached;
   }
 
   private async _getColdHttpServiceInfo(

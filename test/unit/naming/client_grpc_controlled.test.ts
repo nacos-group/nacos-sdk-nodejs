@@ -156,10 +156,16 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     mm(connection, 'connect', async () => {
       /* no server in this suite */
     });
-    mm((client as any)._transportClient, 'request', async (message: any, type: string) =>
+    const transportClient = (client as any)._transportClient;
+    mm(transportClient, 'request', async (message: any, type: string) =>
       server.respond(message, type),
     );
-    mm((client as any)._transportClient, 'isConnected', () => true);
+    mm(transportClient, 'requestWithEpoch', async (message: any, type: string) => {
+      const epoch = transportClient.epoch;
+      const body = await transportClient.request(message, type);
+      return { body, epoch };
+    });
+    mm(transportClient, 'isConnected', () => true);
     await client.ready();
   });
 

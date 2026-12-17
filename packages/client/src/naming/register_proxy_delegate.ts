@@ -16,7 +16,7 @@
  */
 
 import type { NamingTransportClient } from '../remote/rpc_transport_client';
-import { NacosValidationError } from '../common/errors';
+import { NacosConnectionError, NacosValidationError } from '../common/errors';
 import { InstanceOptions, NamingLogger, NamingRedoPendingInfo } from './interface';
 import { Instance } from './instance';
 import { GrpcNamingProxy } from './grpc_proxy';
@@ -91,6 +91,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
       logger: this.logger,
       onView: (view, serviceName, epoch) => this.acceptSubscribeView(view, serviceName, epoch),
       onError: (error) => this.emitBackgroundError(error),
+      hasUsableView: (serviceName) => this.hostReactor.hasUsableView(serviceName),
     });
     this.hostReactor = new HostReactor({
       serverProxy: this.proxy,
@@ -136,6 +137,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   }
 
   start(): void {
+    if (this.closed) return;
     this.redo.start();
   }
 
@@ -144,6 +146,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    this.assertOpen();
     this.assertService(serviceName, groupName);
     const normalized = this.toInstance(instance);
     const grouped = getGroupedName(serviceName, groupName);
@@ -165,6 +168,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     instance: Instance | InstanceOptions,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    this.assertOpen();
     this.assertService(serviceName, groupName);
     const normalized = this.toInstance(instance);
     const grouped = getGroupedName(serviceName, groupName);
@@ -186,6 +190,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     instances: Array<Instance | InstanceOptions>,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    this.assertOpen();
     const normalized = this.validateBatch(serviceName, instances, groupName);
     const grouped = getGroupedName(serviceName, groupName);
     const state = this.registry.batchRegister(
@@ -206,6 +211,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     instances: Array<Instance | InstanceOptions>,
     groupName: string = DEFAULT_GROUP,
   ): Promise<void> {
+    this.assertOpen();
     const normalized = this.validateBatch(serviceName, instances, groupName);
     if (normalized.length === 0) {
       throw new NacosValidationError(
@@ -265,36 +271,54 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     mode: StateRequest,
     target?: Instance,
   ): Promise<void> {
+    this.assertOpen();
     if (state.closed || this.registry.get(state.serviceName) !== state) return;
-    const epoch = this.transport.epoch;
     const revision = state.revision;
     const remaining = [...state.desired.values()];
     if (mode === 'register' && remaining.length === 0 && !state.batched) return;
     let removed: Instance | undefined;
+    let servedEpoch: number;
 
     if (state.batched || remaining.length > 1) {
       state.batched = true;
-      await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, remaining);
+      servedEpoch = await this.proxy.batchRegisterInstances(
+        state.serviceName,
+        state.groupName,
+        remaining,
+      );
     } else if (remaining.length === 1) {
-      await this.proxy.registerInstance(state.serviceName, state.groupName, remaining[0]);
+      servedEpoch = await this.proxy.registerInstance(
+        state.serviceName,
+        state.groupName,
+        remaining[0],
+      );
     } else {
       removed = target || lastRemoval(state);
       if (removed) {
-        await this.proxy.deregisterInstance(state.serviceName, state.groupName, removed);
+        servedEpoch = await this.proxy.deregisterInstance(
+          state.serviceName,
+          state.groupName,
+          removed,
+        );
       } else {
-        await this.proxy.batchRegisterInstances(state.serviceName, state.groupName, []);
+        servedEpoch = await this.proxy.batchRegisterInstances(
+          state.serviceName,
+          state.groupName,
+          [],
+        );
       }
     }
 
     if (
-      epoch !== this.transport.epoch ||
+      this.closed ||
       state.closed ||
-      this.registry.get(state.serviceName) !== state
+      this.registry.get(state.serviceName) !== state ||
+      servedEpoch !== this.transport.epoch
     ) {
       return;
     }
     state.registered = remaining.length > 0;
-    state.epoch = epoch;
+    state.epoch = servedEpoch;
     if (revision !== state.revision) return;
     if (removed) {
       state.removal.delete(instanceKey(removed));
@@ -313,6 +337,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     groupName: string,
     instance: Instance,
   ): Promise<void> {
+    this.assertOpen();
     if (this.transport.supports(SERVER_PERSISTENT_INSTANCE_BY_GRPC)) {
       const prepared = this.withPlainName(instance);
       if (type === 'register') {
@@ -322,17 +347,18 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
       }
       return;
     }
+    const httpProxy = await this.getHttpProxy();
+    this.assertOpen();
     if (type === 'register') {
-      const httpProxy = await this.getHttpProxy();
       await httpProxy.registerService(grouped, groupName, instance);
     } else {
-      const httpProxy = await this.getHttpProxy();
       await httpProxy.deregisterService(grouped, instance);
     }
   }
 
   /** Creates and readies the HTTP fallback only when a persistent write needs it. */
   private async getHttpProxy(): Promise<NamingProxy> {
+    this.assertOpen();
     let proxy = this.httpProxy;
     if (!proxy) {
       if (!this.createHttpProxy) {
@@ -345,9 +371,16 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     }
     if (!this.httpReady) {
       await proxy.ready();
+      this.assertOpen();
       this.httpReady = true;
     }
     return proxy;
+  }
+
+  private assertOpen(): void {
+    if (this.closed) {
+      throw new NacosConnectionError('[NamingClientProxyDelegate] client is closed');
+    }
   }
 
   private acceptSubscribeView(view: unknown, serviceName: string, epoch: number): void {
