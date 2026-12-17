@@ -100,6 +100,70 @@ describe('test/unit/naming/subscription_lifecycle.test.ts', () => {
     delegate.host.unSubscribe({ serviceName: grouped, clusters }, listener);
   }
 
+  it('[NAM-70] retains remote confirmation through failed renewal and retries final cleanup', async () => {
+    const first = (): void => {};
+    const second = (): void => {};
+    subscribe(first);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => delegate['subscriptions'].get(grouped)!.acceptingPushes);
+
+    unsubscribe(first);
+    await waitUntil(() => transport.requests.length === 2);
+    subscribe(second);
+    transport.respond(1, { resultCode: 500, message: 'removal rejected' });
+    await waitUntil(() => transport.requests.length === 3);
+    transport.respond(2, { resultCode: 500, message: 'renewal rejected' });
+    await waitUntil(() => errors.length === 1);
+    unsubscribe(second);
+    await waitUntil(() => transport.requests.length === 4);
+    transport.respond(3, { resultCode: 500, message: 'cleanup rejected' });
+    const state = delegate['subscriptions'].get(grouped)!;
+    await waitUntil(() => state.queue.pending === 0);
+
+    assert.strictEqual(state.wanted, false);
+    assert.strictEqual(state.registered, true, 'failed calls cannot erase the live subscription');
+    assert.strictEqual(state.acceptingPushes, false);
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 5);
+    assert.deepStrictEqual(
+      transport.requests.map((request) => request.message.subscribe),
+      [true, false, true, false, false],
+    );
+    transport.respond(4, ok());
+    await waitUntil(() => delegate['subscriptions'].get(grouped) === undefined);
+  });
+
+  it('[NAM-70] redoes an unconfirmed listener generation despite a warm view and live subscription', async () => {
+    const first = (): void => {};
+    const second = (): void => {};
+    subscribe(first);
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => delegate['subscriptions'].get(grouped)!.acceptingPushes);
+    unsubscribe(first);
+    await waitUntil(() => transport.requests.length === 2);
+    subscribe(second);
+    transport.respond(1, { resultCode: 500, message: 'removal rejected' });
+    await waitUntil(() => transport.requests.length === 3);
+    transport.respond(2, { resultCode: 500, message: 'renewal rejected' });
+    await waitUntil(() => errors.length === 1);
+    const state = delegate['subscriptions'].get(grouped)!;
+    await waitUntil(() => state.queue.pending === 0);
+
+    assert.strictEqual(state.registered, true);
+    assert.strictEqual(state.hasView, true);
+    assert.strictEqual(state.acceptingPushes, false);
+    assert.strictEqual(delegate['subscriptions'].acceptsPush(grouped, transport.epoch), false);
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 4);
+    assert.strictEqual(transport.requests[3].message.subscribe, true);
+    transport.respond(3, view(plain, [host('10.0.0.2')]));
+    await waitUntil(() => state.acceptingPushes && !state.redoQueued);
+    assert.strictEqual(delegate['subscriptions'].acceptsPush(grouped, transport.epoch), true);
+    assert.strictEqual(delegate.host.getServiceInfoMap[grouped].hosts[0].ip, '10.0.0.2');
+  });
+
   it('[NAM-40] shares one server subscription between two listeners', async () => {
     const first: Host[][] = [];
     const second: Host[][] = [];

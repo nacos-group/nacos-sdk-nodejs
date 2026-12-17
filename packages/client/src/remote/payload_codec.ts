@@ -154,7 +154,9 @@ export class PayloadCodec {
     }
     const body = fns.fromJSON(raw);
     if (
-      (type === 'NotifySubscriberRequest' || type === 'SubscribeServiceResponse') &&
+      (type === 'NotifySubscriberRequest' ||
+        type === 'SubscribeServiceResponse' ||
+        type === 'QueryServiceResponse') &&
       raw.serviceInfo &&
       body.serviceInfo &&
       !Array.isArray(raw.serviceInfo.hosts)

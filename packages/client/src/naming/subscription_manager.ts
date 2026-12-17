@@ -110,7 +110,6 @@ export class NamingSubscriptionManager {
     if (!state.wanted) {
       // A pending unsubscribe still owns the old confirmation. Renew the intent
       // on the same queue instead of letting discovery reuse that confirmation.
-      state.registered = false;
       state.wanted = true;
       state.acceptingPushes = false;
       state.generation += 1;
@@ -166,7 +165,6 @@ export class NamingSubscriptionManager {
       .catch((error) => {
         if (!this.closed && this.states.get(serviceName) === state) {
           if (state.generation === generation) {
-            state.registered = false;
             state.acceptingPushes = false;
           }
         }

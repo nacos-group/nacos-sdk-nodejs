@@ -78,6 +78,7 @@ export class RpcClient extends EventEmitter {
   private readonly serverPushHandlers = new Map<string, (request: any, epoch: number) => any>();
   /** Maps each transport connection to the epoch it entered RUNNING with. */
   private readonly transportEpochs = new WeakMap<RpcTransport, number>();
+  private readonly pendingUnary = new Set<(error: Error) => void>();
   private readonly onServerListReconnect = (): void => {
     if (this._state === 'SHUTDOWN' || this._state === 'UNHEALTHY') return;
     this.handleTransportDisconnect(
@@ -228,25 +229,33 @@ export class RpcClient extends EventEmitter {
         }
       }
 
+      const transport = this.transport;
       const attemptEpoch = this._epoch;
       try {
-        const response = await this.transport.request(payload, timeoutMs);
+        const response = await this.requestOnTransport(transport, payload, timeoutMs);
+        this.throwIfShutdown();
         const decoded = this.codec.decode(response);
-        if (decoded.type !== 'ErrorResponse') {
+        const isCurrent = this.isCurrentTransport(transport, attemptEpoch);
+        if (isCurrent) {
           this.markAuthFailure(decoded.body);
-          this.lastActivity = Date.now();
+        }
+        if (decoded.type !== 'ErrorResponse') {
+          if (isCurrent) {
+            this.lastActivity = Date.now();
+          }
           return { response, epoch: attemptEpoch };
         }
         sentAny = true;
         lastKind = 'server';
         lastServerBody = decoded.body;
         lastError = this.toServerError(decoded.body);
-        if (decoded.body.errorCode === 301) {
+        if (isCurrent && decoded.body.errorCode === 301) {
           // Recover in the background; the foreground loop only waits within
           // its remaining budget. Concurrent 301s share one recovery.
           void this.startRecovery(lastError);
         }
       } catch (error) {
+        this.throwIfShutdown();
         if (error instanceof NacosAuthError) {
           // Local rejection before the attempt is sent, for example a token that
           // was rejected by a refresh. Retrying cannot recover it.
@@ -276,12 +285,20 @@ export class RpcClient extends EventEmitter {
     if (this._state !== 'RUNNING' || !this.transport) {
       throw new NacosConnectionError('RPC client is not running');
     }
+    const transport = this.transport;
+    const attemptEpoch = this._epoch;
     try {
-      const response = await this.transport.request(payload, timeoutMs);
+      const response = await this.requestOnTransport(transport, payload, timeoutMs);
+      this.throwIfShutdown();
       const decoded = this.codec.decode(response);
-      if (decoded.type !== 'ErrorResponse') {
+      const isCurrent = this.isCurrentTransport(transport, attemptEpoch);
+      if (isCurrent) {
         this.markAuthFailure(decoded.body);
-        this.lastActivity = Date.now();
+      }
+      if (decoded.type !== 'ErrorResponse') {
+        if (isCurrent) {
+          this.lastActivity = Date.now();
+        }
         return response;
       }
       throw this.toServerError(decoded.body);
@@ -297,6 +314,36 @@ export class RpcClient extends EventEmitter {
         cause: error,
       });
     }
+  }
+
+  private throwIfShutdown(): void {
+    if (this._state === 'SHUTDOWN') {
+      throw this.shutdownFailure();
+    }
+  }
+
+  private isCurrentTransport(transport: RpcTransport, epoch: number): boolean {
+    return this._state === 'RUNNING' && this.transport === transport && this._epoch === epoch;
+  }
+
+  /** Close settles unary calls even when the underlying transport never responds. */
+  private requestOnTransport(
+    transport: RpcTransport,
+    payload: Payload,
+    timeoutMs: number,
+  ): Promise<Payload> {
+    let rejectPending!: (error: Error) => void;
+    return new Promise<Payload>((resolve, reject) => {
+      rejectPending = reject;
+      this.pendingUnary.add(rejectPending);
+      try {
+        transport.request(payload, timeoutMs).then(resolve, reject);
+      } catch (error) {
+        reject(error);
+      }
+    }).finally(() => {
+      this.pendingUnary.delete(rejectPending);
+    });
   }
 
   streamWrite(payload: Payload): void {
@@ -437,8 +484,6 @@ export class RpcClient extends EventEmitter {
       body.errorCode === 401 ||
       body.errorCode === 403
     ) {
-      // A 403 marks the token for refresh, at most once per 60 seconds.
-      this.auth.markTokenStale?.();
       return new NacosAuthError(message, options);
     }
     return new NacosServerError(message, options);
@@ -472,6 +517,11 @@ export class RpcClient extends EventEmitter {
     this.connectionAbilities = {};
     this.recoveryPromise = null;
     this.stopTimers();
+    const error = this.shutdownFailure();
+    for (const reject of this.pendingUnary) {
+      reject(error);
+    }
+    this.pendingUnary.clear();
     this.closeTransport();
     this.options.serverList.removeListener('reconnect', this.onServerListReconnect);
     this.options.serverList.removeListener('error', this.onServerListError);

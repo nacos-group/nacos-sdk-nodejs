@@ -144,7 +144,11 @@ describe('test/contract/naming_payloads.test.ts', () => {
     assert.strictEqual(unsubscribe.clusters, '');
   });
 
-  for (const type of ['NotifySubscriberRequest', 'SubscribeServiceResponse']) {
+  for (const type of [
+    'NotifySubscriberRequest',
+    'SubscribeServiceResponse',
+    'QueryServiceResponse',
+  ]) {
     for (const [label, fields] of [
       ['absent', {}],
       ['null', { hosts: null }],

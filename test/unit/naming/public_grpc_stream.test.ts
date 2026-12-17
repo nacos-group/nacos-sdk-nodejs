@@ -100,6 +100,49 @@ describe('test/unit/naming/public_grpc_stream.test.ts', () => {
     return currentConnection().channel.stream;
   }
 
+  for (const mode of ['missing-service', 'missing-hosts', 'null-hosts', 'invalid-hosts'] as const) {
+    for (const warm of [false, true]) {
+      it(`[NAM-04][NAM-30] rejects a ${warm ? 'warm' : 'cold'} direct query with ${mode}`, async () => {
+        if (warm) await subscribeAndWarm(() => {});
+        const reactor = (client as any)._hostReactor;
+        const subscriptions = (client as any)._delegate['subscriptions'];
+        const cached = reactor.getServiceInfoMap[grouped];
+        const states = subscriptions.all();
+        server.onRequest = (request) => {
+          if (request.type !== 'ServiceQueryRequest') return;
+          const serviceInfo: any = { name: plain, groupName: 'DEFAULT_GROUP' };
+          if (mode === 'null-hosts') serviceInfo.hosts = null;
+          if (mode === 'invalid-hosts') serviceInfo.hosts = {};
+          return rawPayload('QueryServiceResponse', {
+            resultCode: 200,
+            ...(mode === 'missing-service' ? {} : { serviceInfo }),
+          });
+        };
+        await assert.rejects(
+          () => client.getAllInstances(plain, 'DEFAULT_GROUP', '', false),
+          /no usable view/,
+        );
+        assert.strictEqual(reactor.getServiceInfoMap[grouped], cached);
+        assert.deepStrictEqual(subscriptions.all(), states);
+        assert.strictEqual(server.requests[server.requests.length - 1].type, 'ServiceQueryRequest');
+      });
+    }
+  }
+
+  it('[NAM-04][NAM-30] accepts an explicit empty direct query without changing a warm subscription', async () => {
+    await subscribeAndWarm(() => {});
+    const reactor = (client as any)._hostReactor;
+    const subscriptions = (client as any)._delegate['subscriptions'];
+    const cached = reactor.getServiceInfoMap[grouped];
+    const state = subscriptions.get(grouped);
+    server.set(plain, 'DEFAULT_GROUP', []);
+    const result = await client.getAllInstances(plain, 'DEFAULT_GROUP', '', false);
+    assert.deepStrictEqual(result, []);
+    assert.strictEqual(reactor.getServiceInfoMap[grouped], cached);
+    assert.strictEqual(subscriptions.get(grouped), state);
+    assert.strictEqual(state.acceptingPushes, true);
+  });
+
   it('[NAM-67] writes one success ACK through the public stream while a listener Promise is pending', async () => {
     let release!: () => void;
     let calls = 0;

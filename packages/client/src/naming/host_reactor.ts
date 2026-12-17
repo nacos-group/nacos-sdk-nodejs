@@ -447,7 +447,12 @@ export class HostReactor extends Base {
       if (this._closed) {
         throw new NacosConnectionError('[HostReactor] client is closed');
       }
-      const data = info || {};
+      if (!info || !Array.isArray(info.hosts)) {
+        throw new NacosServerError(
+          `[HostReactor] query response has no usable view for ${serviceName}`,
+        );
+      }
+      const data = info;
       const name = this._groupedViewName({
         name: data.name || serviceName,
         groupName: data.groupName,
@@ -458,7 +463,7 @@ export class HostReactor extends Base {
         groupName: data.groupName,
         clusters: '',
         cacheMillis: data.cacheMillis,
-        hosts: Array.isArray(data.hosts) ? data.hosts : [],
+        hosts: data.hosts,
         lastRefTime: data.lastRefTime,
         checksum: data.checksum,
       });

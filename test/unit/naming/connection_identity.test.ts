@@ -232,6 +232,47 @@ describe('test/unit/naming/connection_identity.test.ts', () => {
     assert.deepStrictEqual(server.hostsFor(name, groupName), []);
   });
 
+  it('[connection-identity] a late 301 does not disconnect or close the healthy replacement', async () => {
+    const name = 'unit.identity.late-301';
+    let release!: () => void;
+    server.onRequest = (request, target) => {
+      if (request.type === 'InstanceRequest' && target.index === 0) {
+        return new Promise((resolve) => {
+          release = () => resolve(redirect301(request));
+        });
+      }
+      return undefined;
+    };
+    const disconnects: number[] = [];
+    connection.on('disconnected', () => disconnects.push(connection.epoch));
+
+    const registration = client.registerInstance(name, instance('10.0.0.10'));
+    await waitUntil(() => !!release);
+    network.connections[0].channel.stream.emit('end');
+    await waitUntil(() => network.connections.length === 2 && connection.state === 'RUNNING');
+    assert.strictEqual(connection.epoch, 3);
+    const replacement = network.connections[1];
+    release();
+    await registration;
+
+    assert.strictEqual(network.connections.length, 2, 'a late 301 must not create connection 2');
+    assert.strictEqual(replacement.channel.closed, false, 'the healthy channel must stay open');
+    assert.strictEqual(
+      replacement.channel.stream.ended,
+      false,
+      'the healthy stream must stay open',
+    );
+    assert.deepStrictEqual(disconnects, [2], 'only the old stream end disconnects');
+    assert.strictEqual(connection.epoch, 3);
+    const state = delegate().registry.get(grouped(name));
+    assert.strictEqual(state.registered, true, 'the foreground retry succeeds on connection 1');
+    assert.strictEqual(state.epoch, 3);
+    assert.strictEqual(state.dirty, false);
+    assert(
+      server.requests.some((item) => item.type === 'InstanceRequest' && item.connection === 1),
+    );
+  });
+
   it('[connection-identity] ignores a late registration response from the old connection', async () => {
     const name = 'unit.identity.late-register';
     let release!: () => void;

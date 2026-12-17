@@ -21,7 +21,6 @@ const Base = require('sdk-base');
 const assert = require('assert');
 const utility = require('utility');
 const localIp = require('address').ip();
-const sleep = require('mz-modules/sleep');
 
 import { parseServerAddress } from '../address';
 import {
@@ -58,6 +57,8 @@ export class NamingProxy extends Base {
   serversFromEndpoint: string[];
   lastSrvRefTime: number;
   private _closed: boolean;
+  private _refreshTimer: NodeJS.Timeout | null = null;
+  private _refreshResolve: (() => void) | null = null;
 
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
     assert(options.logger, '[NameProxy] options.logger is required');
@@ -114,7 +115,7 @@ export class NamingProxy extends Base {
   }
 
   async _refreshSrvIfNeed(): Promise<void> {
-    if (this.serverList.length !== 0) {
+    if (this._closed || this.serverList.length !== 0) {
       return;
     }
 
@@ -124,6 +125,9 @@ export class NamingProxy extends Base {
 
     try {
       const list = await this._getServerListFromEndpoint();
+      if (this._closed) {
+        return;
+      }
       if (!list || !list.length) {
         throw new Error('Can not acquire Nacos list');
       }
@@ -144,7 +148,16 @@ export class NamingProxy extends Base {
 
   async _refreshLoop(): Promise<void> {
     while (!this._closed) {
-      await sleep(this.options.vipSrvRefInterMillis);
+      await new Promise<void>((resolve) => {
+        this._refreshResolve = resolve;
+        this._refreshTimer = setTimeout(resolve, this.options.vipSrvRefInterMillis);
+        this._refreshTimer.unref();
+      });
+      this._refreshTimer = null;
+      this._refreshResolve = null;
+      if (this._closed) {
+        return;
+      }
       await this._refreshSrvIfNeed();
     }
   }
@@ -177,7 +190,13 @@ export class NamingProxy extends Base {
     api: string,
     params: Record<string, any> = {},
   ): Promise<string> {
+    if (this._closed) {
+      throw new Error('[NameProxy] client is closed');
+    }
     await this._checkSignature(params);
+    if (this._closed) {
+      throw new Error('[NameProxy] client is closed');
+    }
     params.namespaceId = this.namespace;
     const headers = this._builderHeaders();
 
@@ -213,6 +232,9 @@ export class NamingProxy extends Base {
   }
 
   async _reqAPI(api: string, params: Record<string, any>, method: string): Promise<string> {
+    if (this._closed) {
+      throw new Error('[NameProxy] client is closed');
+    }
     const servers = this.serverList.length ? this.serverList : this.serversFromEndpoint;
     const size = servers.length;
 
@@ -227,6 +249,9 @@ export class NamingProxy extends Base {
         try {
           return await this._callServer(server, method, api, params);
         } catch (err) {
+          if (this._closed) {
+            throw new Error('[NameProxy] client is closed');
+          }
           this.logger.warn(err);
         }
         index = (index + 1) % size;
@@ -240,6 +265,9 @@ export class NamingProxy extends Base {
       try {
         return await this._callServer(this.nacosDomain!, method, api, params);
       } catch (err) {
+        if (this._closed) {
+          throw new Error('[NameProxy] client is closed');
+        }
         this.logger.warn(err);
       }
     }
@@ -360,5 +388,13 @@ export class NamingProxy extends Base {
 
   async _close(): Promise<void> {
     this._closed = true;
+    if (this._refreshTimer) {
+      clearTimeout(this._refreshTimer);
+      this._refreshTimer = null;
+    }
+    if (this._refreshResolve) {
+      this._refreshResolve();
+      this._refreshResolve = null;
+    }
   }
 }

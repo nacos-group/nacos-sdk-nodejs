@@ -172,7 +172,10 @@ export class NamingRedoService extends EventEmitter {
     }
     let subscriptions = 0;
     for (const state of this.subscriptions.all()) {
-      if (state.wanted && (!state.registered || !this.subscriptions.hasView(state.serviceName))) {
+      if (
+        state.wanted &&
+        decideSubscriptionAction(state, this.subscriptions.hasView(state.serviceName)) !== 'NONE'
+      ) {
         subscriptions += 1;
       }
     }
@@ -210,7 +213,7 @@ export function decideSubscriptionAction(
   hasView: boolean = state.hasView,
 ): SubscriptionRedoAction {
   if (state.wanted) {
-    return state.registered && hasView ? 'NONE' : 'SUBSCRIBE';
+    return state.registered && state.acceptingPushes && hasView ? 'NONE' : 'SUBSCRIBE';
   }
   return state.registered ? 'UNSUBSCRIBE' : 'REMOVE';
 }
