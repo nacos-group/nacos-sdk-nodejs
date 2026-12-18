@@ -253,6 +253,40 @@ describe('test/unit/naming/subscription_lifecycle.test.ts', () => {
     assert.strictEqual(delivered.length, 1, 'a closed client does not deliver');
   });
 
+  it('[NAM-46] reports one error for a failed background redo and recovers next pass', async () => {
+    const delivered: Host[][] = [];
+    subscribe((hosts) => delivered.push(hosts));
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, view(plain, [host('10.0.0.1')]));
+    await waitUntil(() => delegate['subscriptions'].get(grouped)!.acceptingPushes);
+    transport.disconnect();
+    transport.connect();
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 2);
+    const failure = new NacosServerError('redo subscribe failed', {
+      resultCode: 500,
+      errorCode: 500,
+    });
+    transport.fail(1, failure);
+    await waitUntil(() => errors.includes(failure));
+    await settle();
+
+    assert.strictEqual(
+      errors.filter((item) => item === failure).length,
+      1,
+      'one error event per failed redo',
+    );
+    const state = delegate['subscriptions'].get(grouped)!;
+    await waitUntil(() => state.queue.pending === 0);
+    delegate.redoService.tick();
+    await waitUntil(() => transport.requests.length === 3);
+    assert.strictEqual(transport.requests[2].message.subscribe, true);
+    transport.respond(2, view(plain, [host('10.0.0.2')]));
+    await waitUntil(() => state.acceptingPushes && !state.redoQueued);
+    assert.deepStrictEqual(errors, [failure], 'recovery emits no extra error');
+    assert.strictEqual(delivered[delivered.length - 1][0].ip, '10.0.0.2');
+  });
+
   it('[NAM-46] emits a subscription failure and the redo service retries it', async () => {
     const delivered: Host[][] = [];
     subscribe((hosts) => delivered.push(hosts));

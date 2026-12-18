@@ -29,6 +29,7 @@ import {
   getNamingSignData,
 } from '../auth/naming_auth';
 import { BeatInfo, ServiceListResult, NacosNamingClientOptions } from './interface';
+import type { ShutdownSignal } from '../common/shutdown';
 import {
   VERSION,
   NACOS_URL_BASE,
@@ -57,10 +58,14 @@ export class NamingProxy extends Base {
   serversFromEndpoint: string[];
   lastSrvRefTime: number;
   private _closed: boolean;
+  private readonly shutdownSignal?: ShutdownSignal;
   private _refreshTimer: NodeJS.Timeout | null = null;
   private _refreshResolve: (() => void) | null = null;
 
-  constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
+  constructor(
+    options: NacosNamingClientOptions = {} as NacosNamingClientOptions,
+    shutdownSignal?: ShutdownSignal,
+  ) {
     assert(options.logger, '[NameProxy] options.logger is required');
     if (typeof options.serverList === 'string' && options.serverList) {
       options.serverList = (options.serverList as string).split(',');
@@ -78,6 +83,11 @@ export class NamingProxy extends Base {
     this.serversFromEndpoint = [];
     this.lastSrvRefTime = 0;
     this._closed = false;
+    this.shutdownSignal = shutdownSignal;
+  }
+
+  private isStopped(): boolean {
+    return this._closed || this.shutdownSignal?.stopped === true;
   }
 
   get logger(): any {
@@ -115,7 +125,7 @@ export class NamingProxy extends Base {
   }
 
   async _refreshSrvIfNeed(): Promise<void> {
-    if (this._closed || this.serverList.length !== 0) {
+    if (this.isStopped() || this.serverList.length !== 0) {
       return;
     }
 
@@ -125,7 +135,7 @@ export class NamingProxy extends Base {
 
     try {
       const list = await this._getServerListFromEndpoint();
-      if (this._closed) {
+      if (this.isStopped()) {
         return;
       }
       if (!list || !list.length) {
@@ -147,7 +157,7 @@ export class NamingProxy extends Base {
   }
 
   async _refreshLoop(): Promise<void> {
-    while (!this._closed) {
+    while (!this.isStopped()) {
       await new Promise<void>((resolve) => {
         this._refreshResolve = resolve;
         this._refreshTimer = setTimeout(resolve, this.options.vipSrvRefInterMillis);
@@ -155,7 +165,7 @@ export class NamingProxy extends Base {
       });
       this._refreshTimer = null;
       this._refreshResolve = null;
-      if (this._closed) {
+      if (this.isStopped()) {
         return;
       }
       await this._refreshSrvIfNeed();
@@ -190,11 +200,11 @@ export class NamingProxy extends Base {
     api: string,
     params: Record<string, any> = {},
   ): Promise<string> {
-    if (this._closed) {
+    if (this.isStopped()) {
       throw new Error('[NameProxy] client is closed');
     }
     await this._checkSignature(params);
-    if (this._closed) {
+    if (this.isStopped()) {
       throw new Error('[NameProxy] client is closed');
     }
     params.namespaceId = this.namespace;
@@ -232,7 +242,7 @@ export class NamingProxy extends Base {
   }
 
   async _reqAPI(api: string, params: Record<string, any>, method: string): Promise<string> {
-    if (this._closed) {
+    if (this.isStopped()) {
       throw new Error('[NameProxy] client is closed');
     }
     const servers = this.serverList.length ? this.serverList : this.serversFromEndpoint;
@@ -245,11 +255,14 @@ export class NamingProxy extends Base {
     if (size > 0) {
       let index = utility.random(size);
       for (let i = 0; i < size; i++) {
+        if (this.isStopped()) {
+          throw new Error('[NameProxy] client is closed');
+        }
         const server = servers[index];
         try {
           return await this._callServer(server, method, api, params);
         } catch (err) {
-          if (this._closed) {
+          if (this.isStopped()) {
             throw new Error('[NameProxy] client is closed');
           }
           this.logger.warn(err);
@@ -262,10 +275,13 @@ export class NamingProxy extends Base {
     }
 
     for (let i = 0; i < REQUEST_DOMAIN_RETRY_COUNT; i++) {
+      if (this.isStopped()) {
+        throw new Error('[NameProxy] client is closed');
+      }
       try {
         return await this._callServer(this.nacosDomain!, method, api, params);
       } catch (err) {
-        if (this._closed) {
+        if (this.isStopped()) {
           throw new Error('[NameProxy] client is closed');
         }
         this.logger.warn(err);

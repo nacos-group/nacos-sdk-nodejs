@@ -60,6 +60,7 @@ import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
 import { NacosUnsupportedError } from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
+import { createShutdownSignal, ShutdownSignal } from '../common/shutdown';
 
 const defaultOptions = {
   namespace: 'public',
@@ -76,6 +77,7 @@ export class NacosNamingClient extends Base {
   private _serverList: ServerListProvider | null;
   private _hostReactorErrorHandler: ((err: Error) => void) | null;
   private _commonOptions: NormalizedCommonOptions;
+  private readonly _shutdown: ShutdownSignal;
 
   constructor(options: NacosNamingClientOptions);
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
@@ -90,6 +92,7 @@ export class NacosNamingClient extends Base {
     this._transportClient = null;
     this._serverList = null;
     this._hostReactorErrorHandler = null;
+    this._shutdown = createShutdownSignal();
     this._commonOptions = normalizeCommonOptions(options, { transport: this._transport });
     for (const warning of this._commonOptions.warnings) {
       this.logger.warn(`[NacosNamingClient] ${warning}`);
@@ -102,7 +105,7 @@ export class NacosNamingClient extends Base {
         serverList: this._commonOptions.servers,
         endpoint: this._commonOptions.endpoint || null,
       });
-      const proxy = new NamingProxy(httpOptions);
+      const proxy = new NamingProxy(httpOptions, this._shutdown);
       this._serverProxy = proxy;
       this._beatReactor = new BeatReactor({
         serverProxy: proxy,
@@ -124,6 +127,7 @@ export class NacosNamingClient extends Base {
         module: 'naming',
         logger: this.logger,
         serverList: this._serverList,
+        shutdownSignal: this._shutdown,
         createGrpcClient: (server: string) => {
           const target = this._serverList!.getGrpcTarget(server);
           if (!target) {
@@ -163,7 +167,7 @@ export class NacosNamingClient extends Base {
         namespace: options.namespace || 'public',
         logger: this.logger,
         grpcProxy,
-        createHttpProxy: () => new NamingProxy(httpOptions),
+        createHttpProxy: () => new NamingProxy(httpOptions, this._shutdown),
         transport: this._transportClient,
         onError: (error) => this.emit('error', error),
         onRedoPending: (info) => this.emit('redoPending', info),
@@ -399,6 +403,8 @@ export class NacosNamingClient extends Base {
   }
 
   async _close(): Promise<void> {
+    // Block new sends and retries synchronously, before cleanup awaits.
+    this._shutdown.stop();
     if (this._beatReactor) {
       await this._beatReactor.close();
     }

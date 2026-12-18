@@ -19,9 +19,12 @@ import * as assert from 'assert';
 import { NacosNamingClient } from '../../../packages/client/src/naming/client';
 import { NamingProxy } from '../../../packages/client/src/naming/proxy';
 import { Host } from '../../../packages/client/src/naming/interface';
+import { NacosConnectionError } from '../../../packages/client/src/common/errors';
+import { Payload } from '../../../packages/client/src/remote/payload_codec';
 import {
   ControlledGrpcNetwork,
   createPublicNamingClient,
+  rawPayload,
 } from '../../support/controlled_grpc_network';
 import { NamingGrpcTestServer } from '../../support/naming_grpc_test_server';
 
@@ -32,6 +35,15 @@ const ephemeral = { ip: '10.0.0.9', port: 8848 };
 
 async function delay(ms = 20): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(check: () => boolean, timeout = 1000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await delay(5);
+  }
+  throw new Error(`condition not met within ${timeout}ms`);
 }
 
 function deferred<T>() {
@@ -54,6 +66,22 @@ function listenerSnapshot(emitter: any): Record<string, number> {
 
 function grpcRequestCount(network: ControlledGrpcNetwork): number {
   return network.connections.reduce((sum, item) => sum + item.channel.requests.length, 0);
+}
+
+/** Holds the cleanup chain open so shutdown dispatch timing is deterministic. */
+function holdDelegateCleanup(current: NacosNamingClient): { release: () => void } {
+  const delegate = (current as any)._delegate;
+  const proxy = delegate.proxy;
+  const original = proxy.close.bind(proxy);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  proxy.close = async () => {
+    await gate;
+    return original();
+  };
+  return { release };
 }
 
 describe('test/unit/naming/public_close.test.ts', () => {
@@ -257,6 +285,255 @@ describe('test/unit/naming/public_close.test.ts', () => {
       assert(error instanceof Error);
       assert.match(error.message, /client is closed/);
     });
+  }
+
+  for (const action of ['register', 'deregister'] as const) {
+    it(`[LC-06] blocks the persistent gRPC ${action} retry once close starts`, async () => {
+      const current = client!;
+      const connection = (current as any)._connection;
+      connection.connectionAbilities = { supportPersistentInstanceByGrpc: true };
+      const serviceName = `unit.close.grpc.${action}`;
+      const instance = { ip: '10.0.0.21', port: 8848, ephemeral: false };
+      let armed = false;
+      let enteredResolve!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      let pendingRequestId = '';
+      let failFirstResolve!: () => void;
+      const firstResponse = new Promise<Payload>((resolve) => {
+        failFirstResolve = () =>
+          resolve(
+            rawPayload('ErrorResponse', {
+              requestId: pendingRequestId,
+              resultCode: 500,
+              errorCode: 500,
+              message: 'injected protocol failure',
+            }),
+          );
+      });
+      server.onRequest = (request) => {
+        if (request.type !== 'PersistentInstanceRequest') return undefined;
+        const body = request.body;
+        if (armed) {
+          armed = false;
+          pendingRequestId = body.requestId;
+          enteredResolve();
+          return firstResponse;
+        }
+        if (body.type === 'registerInstance') {
+          server.set(body.serviceName, body.groupName, [body.instance]);
+        } else if (body.type === 'deregisterInstance') {
+          server.set(body.serviceName, body.groupName, []);
+        }
+        return undefined;
+      };
+      const attempts = () =>
+        server.requests.filter(
+          (request) =>
+            request.type === 'PersistentInstanceRequest' &&
+            request.body.type ===
+              (action === 'register' ? 'registerInstance' : 'deregisterInstance') &&
+            request.body.serviceName === serviceName,
+        ).length;
+
+      if (action === 'deregister') {
+        await current.registerInstance(serviceName, instance);
+        assert.deepStrictEqual(
+          server.hostsFor(serviceName, 'DEFAULT_GROUP').map((host) => host.ip),
+          [instance.ip],
+        );
+      }
+      armed = true;
+      const pending = (
+        action === 'register'
+          ? current.registerInstance(serviceName, instance)
+          : current.deregisterInstance(serviceName, instance)
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await entered;
+      assert.strictEqual(attempts(), 1, 'the first attempt reached the channel');
+
+      // Release the protocol failure, then start closing before the retry can run.
+      const hold = holdDelegateCleanup(current);
+      failFirstResolve();
+      const closing = current.close();
+      client = null;
+      const error = await pending;
+      hold.release();
+      await closing;
+
+      assert(error instanceof NacosConnectionError);
+      assert.strictEqual(attempts(), 1, 'the retry never reached the channel');
+
+      const observer = await createPublicNamingClient(network, logger, {
+        httpclient: { request: async () => ({ status: 200, data: '' }) },
+      });
+      try {
+        const hosts = await observer.client.getAllInstances(
+          serviceName,
+          'DEFAULT_GROUP',
+          '',
+          false,
+        );
+        const expected = action === 'register' ? [] : [instance.ip];
+        assert.deepStrictEqual(
+          hosts.map((host) => host.ip),
+          expected,
+          'server state matches the failed operation',
+        );
+      } finally {
+        await observer.client.close();
+      }
+    });
+  }
+
+  for (const action of ['register', 'deregister'] as const) {
+    for (const order of ['credentials-then-close', 'close-then-credentials'] as const) {
+      it(`[LC-06] blocks a pending HTTP ${action} send when ${order}`, async () => {
+        await client!.close();
+        client = null;
+        let block = false;
+        let enteredResolve!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enteredResolve = resolve;
+        });
+        let releaseResolve!: () => void;
+        const released = new Promise<void>((resolve) => {
+          releaseResolve = resolve;
+        });
+        const harness = await createPublicNamingClient(network, logger, {
+          aliyunCredentialsProvider: async () => {
+            if (block) {
+              block = false;
+              enteredResolve();
+              await released;
+            }
+            return { accessKeyId: 'test-ak', accessKeySecret: 'test-sk' };
+          },
+          httpclient: {
+            request: async (url: string, options: any) => {
+              httpRequests.push({ url, options });
+              return { status: 200, data: 'ok' };
+            },
+          },
+        });
+        client = harness.client;
+        connection = harness.connection;
+        const current = client;
+        await current.registerInstance(plain, persistent);
+        assert.strictEqual(httpRequests.length, 1, 'warm request sent');
+        assert((current as any)._delegate.httpProxy instanceof NamingProxy);
+        block = true;
+        const pending = (
+          action === 'register'
+            ? current.registerInstance(plain, persistent)
+            : current.deregisterInstance(plain, persistent)
+        ).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        await entered;
+        assert.strictEqual(httpRequests.length, 1, 'credentials gate blocked the first send');
+        const hold = holdDelegateCleanup(current);
+        let closing: Promise<void>;
+        if (order === 'credentials-then-close') {
+          releaseResolve();
+          closing = current.close();
+          client = null;
+        } else {
+          closing = current.close();
+          client = null;
+          releaseResolve();
+        }
+        const error = await pending;
+        hold.release();
+        assert(error instanceof Error);
+        assert.match(error.message, /client is closed/);
+        assert.strictEqual(httpRequests.length, 1, 'no HTTP request after close starts');
+        await closing;
+      });
+    }
+  }
+
+  for (const failure of ['connection failure', 'HTTP 500'] as const) {
+    for (const order of ['credentials-then-close', 'close-then-credentials'] as const) {
+      it(`[LC-06] blocks the next-server HTTP retry after ${failure} when ${order}`, async () => {
+        await client!.close();
+        client = null;
+        let block = false;
+        let enteredResolve!: () => void;
+        const entered = new Promise<void>((resolve) => {
+          enteredResolve = resolve;
+        });
+        let releaseResolve!: () => void;
+        const released = new Promise<void>((resolve) => {
+          releaseResolve = resolve;
+        });
+        const response = deferred<{ status: number; data: string }>();
+        const harness = await createPublicNamingClient(network, logger, {
+          serverList: ['127.0.0.1:8848', '127.0.0.2:8848'],
+          aliyunCredentialsProvider: async () => {
+            if (block) {
+              block = false;
+              enteredResolve();
+              await released;
+            }
+            return { accessKeyId: 'test-ak', accessKeySecret: 'test-sk' };
+          },
+          httpclient: {
+            request: async (url: string, options: any) => {
+              httpRequests.push({ url, options });
+              if (httpRequests.length === 1) {
+                return { status: 200, data: 'ok' };
+              }
+              if (httpRequests.length === 2) {
+                block = true;
+                return await response.promise;
+              }
+              return { status: 200, data: 'ok' };
+            },
+          },
+        });
+        client = harness.client;
+        connection = harness.connection;
+        const current = client;
+        await current.registerInstance(plain, persistent);
+        assert.strictEqual(httpRequests.length, 1, 'warm request sent');
+        assert((current as any)._delegate.httpProxy instanceof NamingProxy);
+        const pending = current.registerInstance(plain, persistent).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        await waitFor(() => httpRequests.length === 2);
+        if (failure === 'connection failure') {
+          response.reject(new Error('connection lost'));
+        } else {
+          response.resolve({ status: 500, data: 'server failed' });
+        }
+        await entered;
+        assert.strictEqual(httpRequests.length, 2, 'the retry is blocked before its send');
+        const hold = holdDelegateCleanup(current);
+        let closing: Promise<void>;
+        if (order === 'credentials-then-close') {
+          releaseResolve();
+          closing = current.close();
+          client = null;
+        } else {
+          closing = current.close();
+          client = null;
+          releaseResolve();
+        }
+        const error = await pending;
+        hold.release();
+        assert(error instanceof Error);
+        assert.match(error.message, /client is closed/);
+        assert.strictEqual(httpRequests.length, 2, 'no next-server call after close starts');
+        await closing;
+      });
+    }
   }
 
   it('[LC-06] rejects public operations after close without creating the HTTP proxy', async () => {

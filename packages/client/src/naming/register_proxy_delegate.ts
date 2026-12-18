@@ -245,7 +245,12 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
 
   async applySubscription(state: SubscriptionState, action: SubscriptionRedoAction): Promise<void> {
     if (action === 'SUBSCRIBE') {
-      await this.subscriptions.subscribeNow(state.serviceName);
+      try {
+        await this.subscriptions.subscribeNow(state.serviceName);
+      } catch {
+        // The subscription manager already reported this failure through
+        // onError; do not emit the same background redo failure twice.
+      }
     } else if (action === 'UNSUBSCRIBE') {
       await this.subscriptions.unsubscribeNow(state);
     } else if (action === 'REMOVE') {
