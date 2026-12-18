@@ -15,11 +15,6 @@
  * limitations under the License.
  */
 
-// Public-client regressions for #167. The transport is controlled in-process, so the
-// public client and the cache path are the code under test. Remote subscribe,
-// unsubscribe, ACK and redo lifecycle stays in #171; ordinary-user identities and the
-// wider server matrix stay in #168/#170.
-
 import * as assert from 'assert';
 import * as mm from 'mm';
 import { NacosNamingClient } from '../../../packages/client/src/naming/client';
@@ -93,6 +88,16 @@ class ControlledServer {
   respond(message: any, type: string): any {
     this.requests.push({ type, message });
     switch (type) {
+      case 'InstanceRequest':
+        this.set(
+          message.serviceName,
+          message.groupName,
+          message.type === 'deregisterInstance' ? [] : [message.instance],
+        );
+        return { resultCode: 200 };
+      case 'BatchInstanceRequest':
+        this.set(message.serviceName, message.groupName, message.instances);
+        return { resultCode: 200 };
       case 'ServiceQueryRequest':
       case 'SubscribeServiceRequest':
         return {
@@ -151,9 +156,16 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     mm(connection, 'connect', async () => {
       /* no server in this suite */
     });
-    mm((client as any)._transportClient, 'request', async (message: any, type: string) =>
+    const transportClient = (client as any)._transportClient;
+    mm(transportClient, 'request', async (message: any, type: string) =>
       server.respond(message, type),
     );
+    mm(transportClient, 'requestWithEpoch', async (message: any, type: string) => {
+      const epoch = transportClient.epoch;
+      const body = await transportClient.request(message, type);
+      return { body, epoch };
+    });
+    mm(transportClient, 'isConnected', () => true);
     await client.ready();
   });
 
@@ -162,7 +174,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     await client.close();
   });
 
-  it('[LC-05] preserves legacy close delegation without closing the server proxy', async () => {
+  it('[LC-05] closes the push handler and then the connection', async () => {
     const calls: string[] = [];
     mm((client as any)._serverProxy, 'close', async () => {
       calls.push('proxy');
@@ -173,7 +185,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
       disconnect();
     });
     await client.close();
-    assert.deepStrictEqual(calls, ['connection']);
+    assert.deepStrictEqual(calls, ['proxy', 'connection']);
   });
 
   it('[NAM-01] should discover, select and pick instances with default parameters', async function () {
@@ -195,10 +207,10 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
       `unexpected instance: ${JSON.stringify(one)}`,
     );
 
-    const queries = server.requests.filter((request) => request.type === 'ServiceQueryRequest');
-    assert(queries.length > 0, 'the cache miss should query the server');
+    const queries = server.requests.filter((request) => request.type === 'SubscribeServiceRequest');
+    assert(queries.length > 0, 'the cache miss should subscribe to the server');
     assert(
-      queries.every((query) => query.message.cluster === ''),
+      queries.every((query) => query.message.clusters === ''),
       'gRPC discovery must not filter the cluster',
     );
     assert.strictEqual(queries[0].message.serviceName, 'unit.discover');
@@ -222,10 +234,10 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
       `unexpected instances: ${JSON.stringify(explicit)}`,
     );
 
-    const queries = server.requests.filter((request) => request.type === 'ServiceQueryRequest');
+    const queries = server.requests.filter((request) => request.type === 'SubscribeServiceRequest');
     assert(queries.length === 2, `expected one query per service, got: ${JSON.stringify(queries)}`);
     assert(
-      queries.every((query) => query.message.cluster === ''),
+      queries.every((query) => query.message.clusters === ''),
       'both forms must query without a cluster filter',
     );
   });
@@ -254,6 +266,190 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
       `unexpected delivery: ${JSON.stringify(deliveries[0])}`,
     );
   });
+
+  it('[NAM-62] unsubscribes the last listener and restores the subscription on discovery', async function () {
+    this.timeout(10000);
+    server.set('unit.discovery-lifecycle', 'DEFAULT_GROUP', [host('10.0.20.1')]);
+    const subscribeCalls = () =>
+      server.requests.filter((request) => request.type === 'SubscribeServiceRequest');
+
+    const discovered = await client.getAllInstances('unit.discovery-lifecycle');
+    assert(hasIp(discovered, '10.0.20.1'), `unexpected instances: ${JSON.stringify(discovered)}`);
+    assert.strictEqual(subscribeCalls().length, 1);
+    assert.strictEqual(subscribeCalls()[0].message.subscribe, true);
+
+    const deliveries: Host[][] = [];
+    const listener = (hosts: Host[]): void => {
+      deliveries.push(hosts);
+    };
+    client.subscribe('unit.discovery-lifecycle', listener);
+    await waitUntil(() => deliveries.length === 1);
+    assert.strictEqual(
+      subscribeCalls().length,
+      1,
+      'the listener shares the discovery subscription',
+    );
+
+    client.unSubscribe('unit.discovery-lifecycle', listener);
+    await waitUntil(() => subscribeCalls().length === 2);
+    assert.strictEqual(subscribeCalls()[1].message.subscribe, false);
+    assert(
+      hasIp(
+        (client as any)._hostReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.discovery-lifecycle']
+          .hosts,
+        '10.0.20.1',
+      ),
+      'unsubscribe keeps the cached view',
+    );
+
+    const restored = await client.getAllInstances('unit.discovery-lifecycle');
+    assert(hasIp(restored, '10.0.20.1'));
+    await waitUntil(() => subscribeCalls().length === 3);
+    assert.strictEqual(subscribeCalls()[2].message.subscribe, true);
+
+    const beforePush = deliveries.length;
+    push('unit.discovery-lifecycle', 'DEFAULT_GROUP', [host('10.0.20.2')]);
+    await waitUntil(() =>
+      hasIp(
+        (client as any)._hostReactor.getServiceInfoMap['DEFAULT_GROUP@@unit.discovery-lifecycle']
+          .hosts,
+        '10.0.20.2',
+      ),
+    );
+    await waitUntil(() => subscribeCalls().length === 3);
+    assert.strictEqual(
+      deliveries.length,
+      beforePush,
+      'a removed listener is not called after the cache changes',
+    );
+  });
+
+  it('[NAM-10][NAM-11][NAM-15][NAM-22] converges public registration calls to the complete desired set', async () => {
+    const serviceName = 'unit.public-set';
+    const first = host('10.0.21.1');
+    const second = host('10.0.21.2');
+    await client.registerInstance(serviceName, first);
+    await client.registerInstance(serviceName, second);
+    const direct = () => client.getAllInstances(serviceName, 'DEFAULT_GROUP', '', false);
+    assert.deepStrictEqual((await direct()).map((item) => item.ip).sort(), [first.ip, second.ip]);
+    await client.deregisterInstance(serviceName, first);
+    assert.deepStrictEqual(
+      (await direct()).map((item) => item.ip),
+      [second.ip],
+    );
+
+    await Promise.all([
+      client.registerInstance(serviceName, second),
+      client.deregisterInstance(serviceName, second),
+    ]);
+    assert.deepStrictEqual(await direct(), []);
+    const writes = server.requests.filter((request) =>
+      ['InstanceRequest', 'BatchInstanceRequest'].includes(request.type),
+    );
+    assert.strictEqual(writes[writes.length - 1].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(writes[writes.length - 1].message.instances, []);
+  });
+
+  it('[NAM-21][NAM-50][NAM-54][NAM-55] public reconnect redo restores only the remaining instances and updates listeners', async () => {
+    const serviceName = 'unit.public-recovery';
+    const first = host('10.0.23.1');
+    const second = host('10.0.23.2');
+    await client.registerInstance(serviceName, first);
+    await client.registerInstance(serviceName, second);
+    const delivered: Host[][] = [];
+    client.subscribe(serviceName, (hosts) => delivered.push(hosts));
+    await waitUntil(() => delivered.length === 1);
+    const pending: any[] = [];
+    let restored = 0;
+    client.on('redoPending', (info) => pending.push(info));
+    client.on('redoRestored', () => {
+      restored += 1;
+    });
+
+    let connected = false;
+    mm((client as any)._transportClient, 'isConnected', () => connected);
+    mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+      if (!connected) throw new NacosConnectionError('connection lost');
+      return server.respond(message, type);
+    });
+    server.set(serviceName, 'DEFAULT_GROUP', []);
+    connection._epoch += 1;
+    connection.emit('disconnected', new NacosConnectionError('connection lost'));
+    await assert.rejects(() => client.deregisterInstance(serviceName, first), /connection lost/);
+    assert.deepStrictEqual(pending, [{ instances: 1, subscriptions: 1 }]);
+
+    connected = true;
+    connection._epoch += 1;
+    connection.emit('connected');
+    await waitUntil(() => restored === 1, 6000);
+    const direct = await client.getAllInstances(serviceName, 'DEFAULT_GROUP', '', false);
+    assert.deepStrictEqual(
+      direct.map((item) => item.ip),
+      [second.ip],
+    );
+    await waitUntil(() => delivered.some((hosts) => hosts.length === 1 && hasIp(hosts, second.ip)));
+    assert.deepStrictEqual(
+      (await client.getAllInstances(serviceName)).map((item) => item.ip),
+      [second.ip],
+    );
+  });
+
+  for (const outcome of ['success', 'failure']) {
+    it(`[NAM-62][NAM-70] public discovery restores updates after pending unsubscribe ${outcome}`, async () => {
+      const serviceName = `unit.public-renewal.${outcome}`;
+      server.set(serviceName, 'DEFAULT_GROUP', [host('10.0.22.1')]);
+      const removed: Host[][] = [];
+      const listener = (hosts: Host[]): void => {
+        removed.push(hosts);
+      };
+      client.subscribe(serviceName, listener);
+      await waitUntil(() => removed.length === 1);
+
+      let finish!: () => void;
+      mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
+        const response = server.respond(message, type);
+        if (type === 'SubscribeServiceRequest' && !message.subscribe) {
+          return new Promise((resolve, reject) => {
+            finish = () => {
+              if (outcome === 'failure') reject(new NacosConnectionError('unsubscribe rejected'));
+              else resolve(response);
+            };
+          });
+        }
+        return response;
+      });
+      client.unSubscribe(serviceName, listener);
+      await waitUntil(() => !!finish);
+      const discovery = client.getAllInstances(serviceName);
+      finish();
+      assert.deepStrictEqual(
+        (await discovery).map((item) => item.ip),
+        ['10.0.22.1'],
+      );
+      assert.deepStrictEqual(
+        server.requests
+          .filter((request) => request.type === 'SubscribeServiceRequest')
+          .map((request) => request.message.subscribe),
+        [true, false, true],
+      );
+
+      const active: Host[][] = [];
+      client.subscribe(serviceName, (hosts) => active.push(hosts));
+      await waitUntil(() => active.length === 1);
+      const ack = push(serviceName, 'DEFAULT_GROUP', [host('10.0.22.2')]);
+      assert.strictEqual(ack.resultCode, 200);
+      await waitUntil(() => active.length === 2);
+      assert.deepStrictEqual(
+        active[1].map((item) => item.ip),
+        ['10.0.22.2'],
+      );
+      assert.deepStrictEqual(
+        (await client.getAllInstances(serviceName)).map((item) => item.ip),
+        ['10.0.22.2'],
+      );
+      assert.strictEqual(removed.length, 1);
+    });
+  }
 
   it('[NAM-45][NAM-66] should apply a push to the listener and the cache, then stop callbacks after unsubscribe', async function () {
     this.timeout(10000);
@@ -312,7 +508,8 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
 
     const alreadyQuery = server.requests.find(
       (request) =>
-        request.type === 'ServiceQueryRequest' && request.message.serviceName === 'unit.already',
+        request.type === 'SubscribeServiceRequest' &&
+        request.message.serviceName === 'unit.already',
     );
     assert(alreadyQuery, 'the already-grouped service should still be queried');
     assert.strictEqual(
@@ -340,7 +537,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     this.timeout(10000);
     const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
     mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
-      if (type === 'ServiceQueryRequest') {
+      if (type === 'SubscribeServiceRequest') {
         throw denied;
       }
       return server.respond(message, type);
@@ -360,7 +557,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     this.timeout(10000);
     const denied = new NacosAuthError('forbidden', { resultCode: 500, errorCode: 403 });
     mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
-      if (type === 'ServiceQueryRequest') {
+      if (type === 'SubscribeServiceRequest') {
         throw denied;
       }
       return server.respond(message, type);
@@ -398,7 +595,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     const failed = new NacosConnectionError('first query failed');
     let queries = 0;
     mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
-      if (type === 'ServiceQueryRequest') {
+      if (type === 'SubscribeServiceRequest') {
         queries += 1;
         if (queries === 1) {
           throw failed;
@@ -450,7 +647,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
     let queries = 0;
 
     mm((client as any)._transportClient, 'request', async (message: any, type: string) => {
-      if (type === 'ServiceQueryRequest') {
+      if (type === 'SubscribeServiceRequest') {
         queries += 1;
         queryMessage = message;
         started = true;
@@ -469,7 +666,7 @@ describe('test/naming/client_grpc_controlled.test.ts', () => {
 
     await waitUntil(() => started);
     await client.close();
-    resolveQuery!(server.respond(queryMessage, 'ServiceQueryRequest'));
+    resolveQuery!(server.respond(queryMessage, 'SubscribeServiceRequest'));
 
     await new Promise((resolve) => setTimeout(resolve, 200));
 

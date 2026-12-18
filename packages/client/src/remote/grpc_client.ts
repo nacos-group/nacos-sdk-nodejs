@@ -148,6 +148,7 @@ export class GrpcClient extends EventEmitter {
   private readonly factory: GrpcChannelFactory;
   private channel: GrpcChannel | null = null;
   private stream: GrpcStream | null = null;
+  private readonly writableStreams = new WeakSet<GrpcStream>();
   private closed = false;
   private pushHandlers: Map<string, (request: any) => any> = new Map();
   private setupAckWaiter: {
@@ -203,20 +204,28 @@ export class GrpcClient extends EventEmitter {
     }
     const body = decoded.body;
 
-    this.stream = this.channel.openStream();
-    this.stream.on('data', (payload: Payload) => this.handleIncoming(payload));
-    this.stream.on('error', (error: Error) => {
-      this.failSetupAck(
-        new NacosConnectionError('gRPC stream failed during setup', { cause: error }),
-      );
-      this.emit('disconnected', error);
+    const stream = this.channel.openStream();
+    this.stream = stream;
+    this.writableStreams.add(stream);
+    stream.on('data', (payload: Payload) => this.handleIncoming(payload, stream));
+    stream.on('error', (error: Error) => {
+      this.writableStreams.delete(stream);
+      if (this.stream === stream) {
+        this.failSetupAck(
+          new NacosConnectionError('gRPC stream failed during setup', { cause: error }),
+        );
+        this.emit('disconnected', error);
+      }
     });
-    this.stream.on('end', () => {
-      this.failSetupAck(new NacosConnectionError('gRPC stream ended during setup'));
-      this.emit('disconnected');
+    stream.on('end', () => {
+      this.writableStreams.delete(stream);
+      if (this.stream === stream) {
+        this.failSetupAck(new NacosConnectionError('gRPC stream ended during setup'));
+        this.emit('disconnected');
+      }
     });
 
-    this.stream.write(
+    stream.write(
       this.encode(
         {
           requestId: createRequestId(),
@@ -289,6 +298,7 @@ export class GrpcClient extends EventEmitter {
     this.closed = true;
     this.failSetupAck(new NacosConnectionError('gRPC client closed during setup'));
     if (this.stream) {
+      this.writableStreams.delete(this.stream);
       try {
         this.stream.end();
       } catch (_error) {
@@ -312,7 +322,7 @@ export class GrpcClient extends EventEmitter {
     return this.codec.encode(message, type, headers);
   }
 
-  private handleIncoming(payload: Payload): void {
+  private handleIncoming(payload: Payload, origin: GrpcStream): void {
     let decoded: { type: string; body: any };
     try {
       decoded = this.codec.decode(payload);
@@ -323,19 +333,19 @@ export class GrpcClient extends EventEmitter {
 
     const { type, body } = decoded;
     if (type === 'SetupAckRequest') {
-      this.writeResponse(body.requestId, 'SetupAckResponse');
+      this.writeResponse(body.requestId, 'SetupAckResponse', origin);
       const waiter = this.setupAckWaiter;
       this.setupAckWaiter = null;
       waiter?.resolve(body.abilityTable || {});
       return;
     }
     if (type === 'ConnectResetRequest') {
-      this.writeResponse(body.requestId, 'ConnectResetResponse');
+      this.writeResponse(body.requestId, 'ConnectResetResponse', origin);
       this.emit('connectReset', body);
       return;
     }
     if (type === 'ClientDetectionRequest') {
-      this.writeResponse(body.requestId, 'ClientDetectionResponse');
+      this.writeResponse(body.requestId, 'ClientDetectionResponse', origin);
       return;
     }
 
@@ -344,8 +354,11 @@ export class GrpcClient extends EventEmitter {
       Promise.resolve()
         .then(() => handler(body))
         .then((response) => {
-          if (response && body.requestId && this.stream) {
-            this.stream.write(this.codec.encode(response, response.__type || `${type}Response`));
+          if (response && body.requestId) {
+            this.writeToStream(
+              origin,
+              this.codec.encode(response, response.__type || `${type}Response`),
+            );
           }
         })
         .catch((error) => this.emit('error', error));
@@ -354,9 +367,15 @@ export class GrpcClient extends EventEmitter {
     this.emit('payload', decoded);
   }
 
-  private writeResponse(requestId: string, type: string): void {
+  private writeResponse(requestId: string, type: string, origin: GrpcStream): void {
+    this.writeToStream(origin, this.codec.encode({ requestId }, type));
+  }
+
+  /** Replies travel only on the originating stream while it is still writable. */
+  private writeToStream(stream: GrpcStream, payload: Payload): void {
+    if (this.closed || !this.writableStreams.has(stream)) return;
     try {
-      this.stream?.write(this.codec.encode({ requestId }, type));
+      stream.write(payload);
     } catch (error) {
       this.emit('error', error);
     }

@@ -20,12 +20,23 @@ const Base = require('sdk-base');
 const assert = require('assert');
 
 import { NamingTransportClient } from '../remote/rpc_transport_client';
-import { NacosAuthError, NacosServerError } from '../common/errors';
+import { NacosAuthError, NacosServerError, NacosValidationError } from '../common/errors';
 import { BeatInfo, ServiceListResult, NamingTransport } from './interface';
 import { SERVICE_INFO_SPLITER, DEFAULT_GROUP } from './const';
-import { getGroupedName } from './utils';
+import { getGroupedName, splitGroupedName } from './utils';
+import {
+  buildBatchRequest,
+  buildInstanceRequest,
+  buildPersistentRequest,
+  buildSubscribeRequest,
+} from './request_builder';
+import { Instance } from './instance';
 
-function toNamingError(operation: string, serviceName: string, response: any): NacosServerError {
+export function toNamingError(
+  operation: string,
+  serviceName: string,
+  response: any,
+): NacosServerError {
   const resultCode = response ? response.resultCode : undefined;
   const errorCode = response ? response.errorCode : undefined;
   const message = response && response.message ? response.message : 'unknown error';
@@ -39,19 +50,11 @@ function toNamingError(operation: string, serviceName: string, response: any): N
   return new NacosServerError(text, options);
 }
 
-function assertSuccess(operation: string, serviceName: string, response: any): void {
+export function assertSuccess(operation: string, serviceName: string, response: any): void {
   if (response && response.resultCode === 200) {
     return;
   }
   throw toNamingError(operation, serviceName, response);
-}
-
-function splitGroupedName(nameWithGroup: string): { serviceName: string; groupName: string } {
-  if (nameWithGroup.includes(SERVICE_INFO_SPLITER)) {
-    const parts = nameWithGroup.split(SERVICE_INFO_SPLITER);
-    return { groupName: parts[0], serviceName: parts[1] };
-  }
-  return { groupName: DEFAULT_GROUP, serviceName: nameWithGroup };
 }
 
 // gRPC responses carry the plain service name and the group separately, while
@@ -64,18 +67,32 @@ function groupedViewName(si: any, fallbackServiceName: string, fallbackGroupName
   return getGroupedName(serviceName, si.groupName || fallbackGroupName || DEFAULT_GROUP);
 }
 
+function toServiceInfoJson(
+  si: any,
+  fallbackServiceName: string,
+  fallbackGroupName: string,
+): string {
+  const name = groupedViewName(si, fallbackServiceName, fallbackGroupName);
+  return JSON.stringify({
+    name,
+    dom: name,
+    groupName: si.groupName || fallbackGroupName,
+    clusters: si.clusters || '',
+    cacheMillis: si.cacheMillis || 10000,
+    hosts: si.hosts || [],
+    lastRefTime: si.lastRefTime || Date.now(),
+    checksum: si.checksum || '',
+  });
+}
+
+/**
+ * Sends Naming gRPC requests and owns the push protocol handling. Desired sets,
+ * queuing, subscriptions and redo live in their own classes (Naming 2, 5, 6).
+ */
 export class GrpcNamingProxy extends Base implements NamingTransport {
   private _transportClient: NamingTransportClient;
   private _namespace: string;
   private _logger: any;
-  private _registeredInstances: Map<
-    string,
-    { serviceName: string; groupName: string; instance: any }
-  >;
-  private _activeSubscriptions: Map<
-    string,
-    { serviceName: string; groupName: string; clusters: string }
-  >;
 
   constructor(options: {
     transportClient: NamingTransportClient;
@@ -88,94 +105,6 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     this._transportClient = options.transportClient;
     this._namespace = options.namespace || 'public';
     this._logger = options.logger;
-    this._registeredInstances = new Map();
-    this._activeSubscriptions = new Map();
-
-    this._transportClient.onReconnect(() => this._onReconnect());
-  }
-
-  private async _onReconnect(): Promise<void> {
-    this._logger.info(
-      '[GrpcNamingProxy] reconnected, recovering %d instances and %d subscriptions',
-      this._registeredInstances.size,
-      this._activeSubscriptions.size,
-    );
-
-    for (const { serviceName, instance } of this._registeredInstances.values()) {
-      try {
-        const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-        const response = await this._transportClient.request(
-          {
-            namespace: this._namespace,
-            serviceName: svc,
-            groupName: grp,
-            type: 'registerInstance',
-            instance: {
-              instanceId: instance.instanceId || '',
-              ip: instance.ip,
-              port: instance.port,
-              weight: instance.weight != null ? instance.weight : 1.0,
-              healthy: instance.healthy !== false,
-              enabled: instance.enabled !== false,
-              ephemeral: instance.ephemeral !== false,
-              clusterName: instance.clusterName || 'DEFAULT',
-              serviceName: svc,
-              metadata: instance.metadata || {},
-            },
-          },
-          'InstanceRequest',
-          5000,
-        );
-        assertSuccess('re-registerService', serviceName, response);
-        this._logger.info(
-          '[GrpcNamingProxy] re-registered instance %s:%d for %s',
-          instance.ip,
-          instance.port,
-          serviceName,
-        );
-      } catch (err) {
-        this.logReplayFailure('re-register', serviceName, err);
-      }
-    }
-
-    for (const { serviceName, clusters } of this._activeSubscriptions.values()) {
-      try {
-        const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-        const response = await this._transportClient.request(
-          {
-            namespace: this._namespace,
-            serviceName: svc,
-            groupName: grp,
-            clusters,
-            subscribe: true,
-          },
-          'SubscribeServiceRequest',
-          5000,
-        );
-        assertSuccess('re-subscribe', serviceName, response);
-        this._logger.info('[GrpcNamingProxy] re-subscribed %s', serviceName);
-      } catch (err) {
-        this.logReplayFailure('re-subscribe', serviceName, err);
-      }
-    }
-  }
-
-  /**
-   * A failed replay keeps the intent so the next reconnect tries again. Auth
-   * rejections are louder than other server failures.
-   */
-  private logReplayFailure(operation: string, serviceName: string, err: unknown): void {
-    const message = err instanceof Error ? err.message : String(err);
-    if (err instanceof NacosAuthError) {
-      this._logger.error(
-        '[GrpcNamingProxy] %s rejected for %s: %s',
-        operation,
-        serviceName,
-        message,
-      );
-    } else {
-      this._logger.warn('[GrpcNamingProxy] %s failed for %s: %s', operation, serviceName, message);
-    }
   }
 
   get logger(): any {
@@ -186,75 +115,163 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     // Nothing to initialize for proxy itself; connection is managed externally.
   }
 
-  async registerService(serviceName: string, groupName: string, instance: any): Promise<string> {
-    this._logger.info(
-      '[GrpcNamingProxy][REGISTER-SERVICE] %s registering service: %s with instance:%j',
-      this._namespace,
-      serviceName,
-      instance,
+  /** Sends one write and returns the connection epoch that served it. */
+  private async requestWithEpoch<Res = any>(
+    message: any,
+    requestType: string,
+  ): Promise<{ body: Res; epoch: number }> {
+    if (this._transportClient.requestWithEpoch) {
+      return this._transportClient.requestWithEpoch<Res>(message, requestType);
+    }
+    const epoch = this._transportClient.epoch;
+    const body = await this._transportClient.request<Res>(message, requestType);
+    return { body, epoch };
+  }
+
+  async registerInstance(
+    serviceName: string,
+    groupName: string,
+    instance: Instance,
+  ): Promise<number> {
+    const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
+    const { body: response, epoch } = await this.requestWithEpoch(
+      buildInstanceRequest(
+        'registerInstance',
+        this._namespace,
+        plainName,
+        group || groupName,
+        instance,
+      ),
+      'InstanceRequest',
     );
+    assertSuccess('registerInstance', serviceName, response);
+    return epoch;
+  }
 
-    const key = `${serviceName}@@${instance.ip}:${instance.port}`;
-    this._registeredInstances.set(key, { serviceName, groupName, instance });
+  async deregisterInstance(
+    serviceName: string,
+    groupName: string,
+    instance: Instance,
+  ): Promise<number> {
+    const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
+    const { body: response, epoch } = await this.requestWithEpoch(
+      buildInstanceRequest(
+        'deregisterInstance',
+        this._namespace,
+        plainName,
+        group || groupName,
+        instance,
+      ),
+      'InstanceRequest',
+    );
+    assertSuccess('deregisterInstance', serviceName, response);
+    return epoch;
+  }
 
+  /** Registration and deregistration share this complete-set request (Naming 2.2). */
+  async batchRegisterInstances(
+    serviceName: string,
+    groupName: string,
+    instances: Instance[],
+  ): Promise<number> {
+    const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
+    const { body: response, epoch } = await this.requestWithEpoch(
+      buildBatchRequest(this._namespace, plainName, group || groupName, instances),
+      'BatchInstanceRequest',
+    );
+    assertSuccess('batchRegisterInstance', serviceName, response);
+    return epoch;
+  }
+
+  async persistentRegister(
+    serviceName: string,
+    groupName: string,
+    instance: Instance,
+  ): Promise<number> {
+    const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
+    const { body: response, epoch } = await this.requestWithEpoch(
+      buildPersistentRequest(
+        'registerInstance',
+        this._namespace,
+        plainName,
+        group || groupName,
+        instance,
+      ),
+      'PersistentInstanceRequest',
+    );
+    assertSuccess('persistentRegisterInstance', serviceName, response);
+    return epoch;
+  }
+
+  async persistentDeregister(
+    serviceName: string,
+    groupName: string,
+    instance: Instance,
+  ): Promise<number> {
+    const { serviceName: plainName, groupName: group } = splitGroupedName(serviceName);
+    const { body: response, epoch } = await this.requestWithEpoch(
+      buildPersistentRequest(
+        'deregisterInstance',
+        this._namespace,
+        plainName,
+        group || groupName,
+        instance,
+      ),
+      'PersistentInstanceRequest',
+    );
+    assertSuccess('persistentDeregisterInstance', serviceName, response);
+    return epoch;
+  }
+
+  /** One server query without touching the cache or a subscription. */
+  async queryView(serviceName: string): Promise<any | null> {
     const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-    const request = {
-      namespace: this._namespace,
-      serviceName: svc,
-      groupName: grp,
-      type: 'registerInstance',
-      instance: {
-        instanceId: instance.instanceId || '',
-        ip: instance.ip,
-        port: instance.port,
-        weight: instance.weight != null ? instance.weight : 1.0,
-        healthy: instance.healthy !== false,
-        enabled: instance.enabled !== false,
-        ephemeral: instance.ephemeral !== false,
-        clusterName: instance.clusterName || 'DEFAULT',
-        serviceName,
-        metadata: instance.metadata || {},
+    const response: any = await this._transportClient.request(
+      {
+        namespace: this._namespace,
+        serviceName: svc,
+        groupName: grp,
+        cluster: '',
+        healthyOnly: false,
+        udpPort: 0,
       },
-    };
+      'ServiceQueryRequest',
+    );
+    assertSuccess('queryView', serviceName, response);
+    return response.serviceInfo || null;
+  }
 
-    const response = await this._transportClient.request(request, 'InstanceRequest');
-    assertSuccess('registerService', serviceName, response);
+  /** The one server subscription per grouped service, over all clusters. */
+  async subscribeView(serviceName: string): Promise<any | null> {
+    const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
+    const response: any = await this._transportClient.request(
+      buildSubscribeRequest('subscribe', this._namespace, svc, grp),
+      'SubscribeServiceRequest',
+    );
+    assertSuccess('subscribe', serviceName, response);
+    return response.serviceInfo || null;
+  }
+
+  async unsubscribe(serviceName: string): Promise<void> {
+    const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
+    const response = await this._transportClient.request(
+      buildSubscribeRequest('unsubscribe', this._namespace, svc, grp),
+      'SubscribeServiceRequest',
+    );
+    assertSuccess('unsubscribe', serviceName, response);
+  }
+
+  // The wrappers below keep the internal transport interface used by HostReactor
+  // and the existing integration regressions.
+
+  async registerService(serviceName: string, groupName: string, instance: any): Promise<string> {
+    await this.registerInstance(serviceName, groupName, instance);
     return 'ok';
   }
 
   async deregisterService(serviceName: string, instance: any): Promise<string> {
-    this._logger.info(
-      '[GrpcNamingProxy][DEREGISTER-SERVICE] %s deregistering service: %s with instance:%j',
-      this._namespace,
-      serviceName,
-      instance,
-    );
-
-    const key = `${serviceName}@@${instance.ip}:${instance.port}`;
-    this._registeredInstances.delete(key);
-
-    const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-    const request = {
-      namespace: this._namespace,
-      serviceName: svc,
-      groupName: grp,
-      type: 'deregisterInstance',
-      instance: {
-        instanceId: instance.instanceId || '',
-        ip: instance.ip,
-        port: instance.port,
-        weight: instance.weight != null ? instance.weight : 1.0,
-        healthy: instance.healthy !== false,
-        enabled: instance.enabled !== false,
-        ephemeral: instance.ephemeral !== false,
-        clusterName: instance.clusterName || 'DEFAULT',
-        serviceName,
-        metadata: instance.metadata || {},
-      },
-    };
-
-    const response = await this._transportClient.request(request, 'InstanceRequest');
-    assertSuccess('deregisterService', serviceName, response);
+    const { groupName } = splitGroupedName(serviceName);
+    await this.deregisterInstance(serviceName, groupName, instance);
     return 'ok';
   }
 
@@ -276,20 +293,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
 
     const response: any = await this._transportClient.request(request, 'ServiceQueryRequest');
     assertSuccess('queryList', serviceName, response);
-    // Extract serviceInfo from QueryServiceResponse and return as JSON string
-    // HostReactor.processServiceJSON expects flat structure with hosts at top level
-    const si = response.serviceInfo || {};
-    const name = groupedViewName(si, svc, grp);
-    return JSON.stringify({
-      name,
-      dom: name,
-      groupName: si.groupName || grp,
-      clusters: si.clusters || clusters,
-      cacheMillis: si.cacheMillis || 10000,
-      hosts: si.hosts || [],
-      lastRefTime: si.lastRefTime || Date.now(),
-      checksum: si.checksum || '',
-    });
+    return toServiceInfoJson(response.serviceInfo || {}, svc, grp);
   }
 
   /**
@@ -328,87 +332,98 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
     };
   }
 
-  async subscribe(serviceName: string, groupName: string, clusters: string): Promise<string> {
+  async subscribe(serviceName: string, _groupName: string, _clusters: string): Promise<string> {
     const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-    const request = {
-      namespace: this._namespace,
-      serviceName: svc,
-      groupName: grp,
-      clusters,
-      subscribe: true,
-    };
-
-    const response: any = await this._transportClient.request(request, 'SubscribeServiceRequest');
-    assertSuccess('subscribe', serviceName, response);
-    const key = `${serviceName}@@${clusters}`;
-    this._activeSubscriptions.set(key, { serviceName, groupName: grp, clusters });
-
-    const si = response.serviceInfo || {};
-    const name = groupedViewName(si, svc, grp);
-    return JSON.stringify({
-      name,
-      dom: name,
-      groupName: si.groupName || grp,
-      clusters: si.clusters || clusters,
-      cacheMillis: si.cacheMillis || 10000,
-      hosts: si.hosts || [],
-      lastRefTime: si.lastRefTime || Date.now(),
-      checksum: si.checksum || '',
-    });
+    const info = await this.subscribeView(serviceName);
+    return toServiceInfoJson(info || {}, svc, grp);
   }
 
-  async unSubscribe(serviceName: string, groupName: string, clusters: string): Promise<void> {
-    const { serviceName: svc, groupName: grp } = splitGroupedName(serviceName);
-    const request = {
-      namespace: this._namespace,
-      serviceName: svc,
-      groupName: grp,
-      clusters,
-      subscribe: false,
-    };
-
+  async unSubscribe(serviceName: string, _groupName: string, _clusters: string): Promise<void> {
     try {
-      await this._transportClient.request(request, 'SubscribeServiceRequest');
+      await this.unsubscribe(serviceName);
     } catch (err) {
       this._logger.warn('[GrpcNamingProxy] unSubscribe failed: %s', (err as Error).message);
     }
-    const key = `${serviceName}@@${clusters}`;
-    this._activeSubscriptions.delete(key);
   }
 
-  registerPushHandler(handler: (serviceInfoJson: string) => void): void {
-    this._transportClient.registerServerPushHandler('NotifySubscriberRequest', (request: any) => {
-      const si = request.serviceInfo || {};
-      const name = groupedViewName(si, '', '');
-      const json = JSON.stringify({
-        name,
-        dom: name,
-        groupName: si.groupName || DEFAULT_GROUP,
-        clusters: si.clusters || '',
-        cacheMillis: si.cacheMillis || 10000,
-        hosts: si.hosts || [],
-        lastRefTime: si.lastRefTime || Date.now(),
-        checksum: si.checksum || '',
-      });
-      handler(json);
-      return { __type: 'NotifySubscriberResponse', resultCode: 200, message: 'success' };
-    });
+  /**
+   * Registers the push handler. The proxy generates the matching response with
+   * the request ID; the callback only decides acceptance and cache updates.
+   */
+  registerPushHandler(handler: (view: any, epoch: number) => void): void {
+    this._transportClient.registerServerPushHandler(
+      'NotifySubscriberRequest',
+      (request: any, epoch?: number) => {
+        const pushEpoch = typeof epoch === 'number' ? epoch : this._transportClient.epoch;
+        const decoded = this.decodePush(request);
+        if (!decoded) {
+          return this.errorResponse(request, 'NotifySubscriberRequest could not be decoded');
+        }
+        try {
+          handler(decoded, pushEpoch);
+        } catch (error) {
+          this.emitBackgroundError(error);
+        }
+        return {
+          __type: 'NotifySubscriberResponse',
+          requestId: request && request.requestId,
+          resultCode: 200,
+          message: 'success',
+        };
+      },
+    );
+  }
+
+  private decodePush(request: any): any | null {
+    const si = request && request.serviceInfo;
+    if (!si || typeof si !== 'object' || Array.isArray(si)) {
+      this.emitBackgroundError(
+        new NacosValidationError('NotifySubscriberRequest has no serviceInfo'),
+      );
+      return null;
+    }
+    const serviceName =
+      typeof si.name === 'string' && si.name
+        ? si.name
+        : typeof request.serviceName === 'string'
+          ? request.serviceName
+          : '';
+    if (!serviceName) {
+      this.emitBackgroundError(
+        new NacosValidationError('NotifySubscriberRequest has no service name'),
+      );
+      return null;
+    }
+    const groupName = si.groupName || request.groupName || DEFAULT_GROUP;
+    return {
+      ...si,
+      name: serviceName.includes(SERVICE_INFO_SPLITER)
+        ? serviceName
+        : getGroupedName(serviceName, groupName),
+      groupName,
+      clusters: si.clusters || '',
+    };
+  }
+
+  private errorResponse(request: any, message: string): any {
+    return {
+      __type: 'ErrorResponse',
+      requestId: request && request.requestId,
+      resultCode: 500,
+      errorCode: 500,
+      message,
+    };
+  }
+
+  private emitBackgroundError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this._logger.warn('[GrpcNamingProxy] background error: %s', message);
+    if (this.listenerCount('error') > 0) {
+      this.emit('error', error);
+    }
   }
 
   async close(): Promise<void> {
     this._transportClient.removeServerPushHandler('NotifySubscriberRequest');
-    this._registeredInstances.clear();
-    this._activeSubscriptions.clear();
-  }
-
-  getRegisteredInstances(): Map<string, { serviceName: string; groupName: string; instance: any }> {
-    return this._registeredInstances;
-  }
-
-  getActiveSubscriptions(): Map<
-    string,
-    { serviceName: string; groupName: string; clusters: string }
-  > {
-    return this._activeSubscriptions;
   }
 }

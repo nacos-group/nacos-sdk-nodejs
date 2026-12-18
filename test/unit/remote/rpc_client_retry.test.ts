@@ -32,6 +32,7 @@ class ScriptedTransport extends EventEmitter implements RpcTransport {
   requests = 0;
   closed = false;
   connectGate: Promise<void> | null = null;
+  requestGate: Promise<void> | null = null;
   private codec = new PayloadCodec();
 
   constructor(outcomes: Outcome[]) {
@@ -46,6 +47,7 @@ class ScriptedTransport extends EventEmitter implements RpcTransport {
   async request(): Promise<Payload> {
     const outcome = this.outcomes[Math.min(this.requests, this.outcomes.length - 1)];
     this.requests += 1;
+    if (this.requestGate) await this.requestGate;
     if (outcome.kind === 'throw') throw outcome.error;
     if (outcome.kind === 'error') {
       return this.codec.encode({ requestId: 'error', ...outcome.body }, 'ErrorResponse');
@@ -307,6 +309,191 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     await assert.rejects(() => rpc.request(payload, 50), NacosConnectionError);
     assert(Date.now() - start < 200, 'a closed runtime must not wait for the budget');
     assert.strictEqual(transport.requests, 0);
+  });
+
+  for (const method of ['request', 'requestWithEpoch', 'requestOnce'] as const) {
+    it(`LC-06: close promptly rejects a pending unary ${method} without another attempt`, async () => {
+      const transport = new ScriptedTransport([{ kind: 'ok' }]);
+      let release!: () => void;
+      transport.requestGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 5000);
+      await rpc.connect();
+      const pending = rpc[method](payload, 5000).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      try {
+        assert.strictEqual(transport.requests, 1);
+        rpc.close();
+        const outcome = await Promise.race([
+          pending,
+          new Promise<string>((resolve) => setTimeout(() => resolve('still pending'), 100)),
+        ]);
+        assert(outcome instanceof NacosConnectionError, `expected closed error, got ${outcome}`);
+        assert(!(outcome instanceof NacosTimeoutError));
+        release();
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.strictEqual(transport.requests, 1, 'shutdown must prevent subsequent attempts');
+        assert.strictEqual(await pending, outcome, 'a late success must not replace rejection');
+      } finally {
+        rpc.close();
+        release();
+      }
+    });
+
+    it(`LC-06: ${method} rejects a success queued just before close`, async () => {
+      const transport = new ScriptedTransport([{ kind: 'ok' }]);
+      let release!: () => void;
+      transport.requestGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { rpc } = createRpc(['a:8848'], { 'a:8848': transport });
+      await rpc.connect();
+      const pending = rpc[method](payload, 20);
+      release();
+      rpc.close();
+      await assert.rejects(pending, NacosConnectionError);
+      assert.strictEqual(transport.requests, 1);
+    });
+  }
+
+  for (const method of ['requestWithEpoch', 'requestOnce'] as const) {
+    for (const protocolError of [false, true]) {
+      it(`isolates late ${protocolError ? 'protocol' : 'typed'} auth responses in ${method}`, async () => {
+        let staleMarks = 0;
+        const auth = {
+          async login(servers: string[]) {
+            return { server: servers[0], headers: {} };
+          },
+          markTokenStale() {
+            staleMarks += 1;
+          },
+        };
+        const body = { resultCode: 403, errorCode: 403 };
+        const first = new ScriptedTransport([
+          protocolError ? { kind: 'error', body } : { kind: 'ok', body },
+        ]);
+        const second = new ScriptedTransport([
+          { kind: 'error', body: { resultCode: 500, errorCode: 500 } },
+        ]);
+        let release!: () => void;
+        first.requestGate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const { rpc } = createRpc(
+          ['a:8848', 'b:8848'],
+          { 'a:8848': first, 'b:8848': second },
+          1000,
+          auth,
+        );
+        await rpc.connect();
+        const pending = rpc[method](payload, 20);
+        try {
+          const connected = new Promise<void>((resolve) => rpc.once('connected', resolve));
+          (rpc as any).backoff = 1;
+          first.emit('disconnected', new Error('old stream ended'));
+          await connected;
+          assert.strictEqual(rpc.epoch, 3);
+          (rpc as any).lastActivity = 123;
+          release();
+          if (protocolError) {
+            await assert.rejects(pending, NacosServerError);
+          } else {
+            const result = await pending;
+            if (method === 'requestWithEpoch') {
+              assert.strictEqual((result as { epoch: number }).epoch, 1);
+            }
+          }
+          assert.strictEqual(staleMarks, 0, 'old auth responses must not mark the current token');
+          assert.strictEqual((rpc as any).lastActivity, 123);
+          assert.strictEqual(second.closed, false);
+          assert.strictEqual(rpc.epoch, 3);
+        } finally {
+          release();
+          rpc.close();
+        }
+      });
+    }
+  }
+
+  it('isolates a late response when the same transport object has entered a new epoch', async () => {
+    let staleMarks = 0;
+    const auth = {
+      async login(servers: string[]) {
+        return { server: servers[0], headers: {} };
+      },
+      markTokenStale() {
+        staleMarks += 1;
+      },
+    };
+    const transport = new ScriptedTransport([
+      { kind: 'ok', body: { resultCode: 403, errorCode: 403 } },
+    ]);
+    let release!: () => void;
+    transport.requestGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { rpc } = createRpc(
+      ['a:8848', 'b:8848'],
+      { 'a:8848': transport, 'b:8848': transport },
+      1000,
+      auth,
+    );
+    await rpc.connect();
+    const pending = rpc.requestWithEpoch(payload);
+    try {
+      const connected = new Promise<void>((resolve) => rpc.once('connected', resolve));
+      (rpc as any).backoff = 1;
+      transport.emit('disconnected');
+      await connected;
+      (rpc as any).lastActivity = 123;
+      release();
+      assert.strictEqual((await pending).epoch, 1);
+      assert.strictEqual(rpc.epoch, 3);
+      assert.strictEqual(staleMarks, 0, 'transport identity alone must not authorize side effects');
+      assert.strictEqual((rpc as any).lastActivity, 123);
+    } finally {
+      release();
+      rpc.close();
+    }
+  });
+
+  it('does not mark authentication while classifying an exhausted late 403', async () => {
+    let staleMarks = 0;
+    const auth = {
+      async login(servers: string[]) {
+        return { server: servers[0], headers: {} };
+      },
+      markTokenStale() {
+        staleMarks += 1;
+      },
+    };
+    const first = new ScriptedTransport([
+      { kind: 'error', body: { resultCode: 403, errorCode: 403 } },
+    ]);
+    const second = new ScriptedTransport([{ kind: 'ok' }]);
+    let release!: () => void;
+    first.requestGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { rpc } = createRpc(['a:8848', 'b:8848'], { 'a:8848': first, 'b:8848': second }, 1, auth);
+    await rpc.connect();
+    const pending = rpc.requestWithEpoch(payload);
+    try {
+      const connected = new Promise<void>((resolve) => rpc.once('connected', resolve));
+      (rpc as any).backoff = 5;
+      first.emit('disconnected');
+      await connected;
+      release();
+      await assert.rejects(pending, NacosAuthError);
+      assert.strictEqual(second.requests, 0, 'the retry budget is exhausted');
+      assert.strictEqual(staleMarks, 0, 'final-error construction must have no side effects');
+    } finally {
+      release();
+      rpc.close();
+    }
   });
 
   it('CON-11: a 301 recovery does not block the foreground call beyond its budget', async () => {

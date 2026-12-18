@@ -200,7 +200,9 @@ These follow `NacosNamingService#getServiceInfo` and `tryToSubscribe`.
 
 A cached view is served while the connection is down. If there is no cached view and the
 query or subscription fails, the call rejects. It does not resolve to an empty list. An
-empty list means that the server reported no instances.
+empty list means that the server explicitly reported `hosts: []`. A direct query with no
+`serviceInfo`, or with missing, null, or non-array `hosts`, rejects without changing the
+cache or an existing subscription.
 
 Java checks a Naming failover directory before the cache. 3.0 does not implement Naming
 failover, so this step is absent; see section 4.
@@ -265,6 +267,14 @@ a cached view exists and subscribes again when needed. If that resubscription fa
 discovery may return the cached view; with no cached view it propagates the failure. Both
 cases keep the recovery intent.
 
+Renewing subscription intent during an unsubscribe queues a fresh subscribe on the same
+service queue. Neither a cached view nor the previous subscription confirmation satisfies
+that renewed intent. The previous remote confirmation remains until a successful
+unsubscribe or a connection change, even if the fresh subscribe fails. Confirmation of the
+current listener generation is separate: only that confirmation enables push acceptance.
+Local redo cleanup cannot release the subscription record while its queue still has
+unfinished calls.
+
 `subscribe` stays synchronous and returns nothing. If the server request fails, the
 failure goes to the `error` event, and redo keeps trying.
 
@@ -307,7 +317,7 @@ Each grouped service has two independent redo records.
 | Record | Holds |
 | --- | --- |
 | Instances | The desired set, `registered`, and `dirty`. |
-| Subscription | Whether it is wanted, and `registered`. |
+| Subscription | Whether it is wanted, remote `registered`, current listener generation confirmation, and usable cache view. |
 
 `registered` means that a success response confirmed this publication or subscription on the
 current connection. `registered=false` can also mean that no response was ever confirmed.
@@ -321,13 +331,23 @@ is what keeps redo on `UNREGISTER` instead of `REMOVE` after a failed removal.
 | --- | --- |
 | `disconnected` signal | Marks every record `registered: false`, increments the `epoch`, and emits `redoPending`. |
 | Desired set or subscription intent changes | Sets `dirty: true`. |
-| Registration succeeds | Sets `registered: true` and `dirty: false`, only if the `epoch` is the one captured before sending. |
+| Registration succeeds | Sets `registered: true` and clears `dirty` for the current revision, only if the successful attempt's serving `epoch` is current. |
 | Deregistration succeeds | Clears the removal record when the desired set is empty, only if the `epoch` matches. |
 | Subscribe succeeds | Sets the subscription `registered: true`, only if the `epoch` matches. |
 | Unsubscribe succeeds | Clears the subscription record when it is no longer wanted, only if the `epoch` matches. |
 
 The `epoch` check stops a late response from an earlier connection from marking a record as
 restored. Java added this for the same race.
+
+A successful response on the current connection confirms the publication that was sent,
+even if the desired set changed while the request was in flight. An empty publication clears
+that confirmation. The response clears `dirty` and commits the removal intent only when the
+sent revision is still current; otherwise the latest intent remains pending.
+
+The per-service queue belongs to the record until its foreground calls finish. Local
+`REMOVE` must not discard the record or replace its queue ahead of a queued explicit
+cancellation. A confirmed empty publication may release the record only when no later call
+still owns the queue.
 
 A failed foreground call does not clear or roll back the record. The record keeps the latest
 intent, and the redo task owns the next attempt.
@@ -369,12 +389,13 @@ A removal that failed on a live connection keeps `registered=true` (section 2.4)
 is `Empty / Yes` and redo sends the removal (`UNREGISTER`). `Empty / No` applies only after a
 connection change has reset the confirmation.
 
-| Subscription wanted | `registered` | Action |
-| --- | --- | --- |
-| Yes | No | Subscribe. |
-| Yes | Yes | Nothing. |
-| No | Yes | Unsubscribe. |
-| No | No | Remove the record. |
+| Subscription wanted | `registered` | Current generation confirmed and usable view | Action |
+| --- | --- | --- | --- |
+| Yes | No | Any | Subscribe. |
+| Yes | Yes | No | Subscribe. |
+| Yes | Yes | Yes | Nothing. |
+| No | Yes | Any | Unsubscribe. |
+| No | No | Any | Remove the record. |
 
 A failed redo logs, goes to the `error` event, and is retried on the next run. There is no
 attempt limit; a record is removed only by `REMOVE` or `close()`. It never stops the timer.
@@ -402,7 +423,9 @@ client.on('redoRestored', () => {});
 
 `close()` stops the redo timer, removes all listeners, and closes the connection. It sends
 no deregister requests: the server removes ephemeral instances when the connection closes.
-This also ends any pending removal.
+This also ends any pending removal. The HTTP fallback checks shutdown after credential
+resolution and before every send or retry, and cancels its endpoint refresh timer. Work that
+has not been sent must reject rather than send after close.
 
 ## 8. Required Behavior
 

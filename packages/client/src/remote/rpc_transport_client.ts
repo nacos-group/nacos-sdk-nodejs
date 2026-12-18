@@ -31,15 +31,30 @@ interface PendingRequest {
   timer: NodeJS.Timeout;
 }
 
+/** A connection change observed by naming lifecycle state. */
+export type NamingConnectionEvent =
+  { type: 'connected'; epoch: number } | { type: 'disconnected'; epoch: number };
+
 /** The domain-facing transport contract used by the naming and config proxies. */
+export type NamingPushHandler = (request: any, epoch?: number) => any;
+
 export interface NamingTransportClient {
   request<Res = any>(message: any, requestType: string, timeoutMs?: number): Promise<Res>;
+  /** Returns the response together with the connection epoch that served it. */
+  requestWithEpoch?<Res = any>(
+    message: any,
+    requestType: string,
+    timeoutMs?: number,
+  ): Promise<{ body: Res; epoch: number }>;
   streamRequest<Res = any>(message: any, requestType: string, timeoutMs?: number): Promise<Res>;
-  registerServerPushHandler(type: string, handler: (request: any) => any): void;
+  registerServerPushHandler(type: string, handler: NamingPushHandler): void;
   removeServerPushHandler(type: string): void;
-  getServerPushHandler?(type: string): ((request: any) => any) | undefined;
+  getServerPushHandler?(type: string): NamingPushHandler | undefined;
+  readonly epoch: number;
+  supports(ability: string): boolean;
   isConnected(): boolean;
   onReconnect(callback: () => void): void;
+  onConnectionChange(callback: (event: NamingConnectionEvent) => void): () => void;
 }
 
 /**
@@ -48,7 +63,7 @@ export interface NamingTransportClient {
 export class RpcTransportClient implements NamingTransportClient {
   private readonly rpc: RpcClient;
   private readonly codec = new PayloadCodec();
-  private readonly handlers = new Map<string, (request: any) => any>();
+  private readonly handlers = new Map<string, NamingPushHandler>();
   private readonly pending = new Map<string, PendingRequest>();
   private readonly authHeaders:
     ((requestType: string, body: any) => Record<string, string>) | undefined;
@@ -89,18 +104,30 @@ export class RpcTransportClient implements NamingTransportClient {
     requestType: string,
     timeoutMs: number = this.rpc.requestTimeout,
   ): Promise<Res> {
+    const { body } = await this.requestWithEpoch<Res>(message, requestType, timeoutMs);
+    return body;
+  }
+
+  async requestWithEpoch<Res = any>(
+    message: any,
+    requestType: string,
+    timeoutMs: number = this.rpc.requestTimeout,
+  ): Promise<{ body: Res; epoch: number }> {
     const requestId = createRequestId();
     const payload = this.codec.encode(
       { ...message, requestId },
       requestType,
       this.headersFor(requestType, message),
     );
-    const responsePayload = await this.rpc.request(payload, timeoutMs);
+    const { response: responsePayload, epoch } = await this.rpc.requestWithEpoch(
+      payload,
+      timeoutMs,
+    );
     const decoded = this.codec.decode(responsePayload);
     if (decoded.type === 'ErrorResponse') {
       throw toErrorResponse(decoded.body);
     }
-    return decoded.body as Res;
+    return { body: decoded.body as Res, epoch };
   }
 
   async streamRequest<Res = any>(
@@ -133,7 +160,7 @@ export class RpcTransportClient implements NamingTransportClient {
     });
   }
 
-  registerServerPushHandler(type: string, handler: (request: any) => any): void {
+  registerServerPushHandler(type: string, handler: NamingPushHandler): void {
     this.handlers.set(type, handler);
     this.rpc.onServerPush(type, handler);
   }
@@ -143,7 +170,7 @@ export class RpcTransportClient implements NamingTransportClient {
     this.rpc.removeServerPushHandler(type);
   }
 
-  getServerPushHandler(type: string): ((request: any) => any) | undefined {
+  getServerPushHandler(type: string): NamingPushHandler | undefined {
     return this.handlers.get(type);
   }
 
@@ -151,8 +178,27 @@ export class RpcTransportClient implements NamingTransportClient {
     return this.rpc.state === 'RUNNING';
   }
 
+  get epoch(): number {
+    return this.rpc.epoch;
+  }
+
+  supports(ability: string): boolean {
+    return this.rpc.supports(ability);
+  }
+
   onReconnect(callback: () => void): void {
     this.rpc.on('connected', callback);
+  }
+
+  onConnectionChange(callback: (event: NamingConnectionEvent) => void): () => void {
+    const onConnected = () => callback({ type: 'connected', epoch: this.rpc.epoch });
+    const onDisconnected = () => callback({ type: 'disconnected', epoch: this.rpc.epoch });
+    this.rpc.on('connected', onConnected);
+    this.rpc.on('disconnected', onDisconnected);
+    return () => {
+      this.rpc.removeListener('connected', onConnected);
+      this.rpc.removeListener('disconnected', onDisconnected);
+    };
   }
 
   private handlePayload(decoded: { type: string; body: any }): void {

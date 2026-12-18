@@ -22,12 +22,37 @@ const equals = require('equals');
 
 import { ServiceInfo } from './service_info';
 import { PushReceiver } from './push_receiver';
+import { NacosConnectionError, NacosServerError } from '../common/errors';
 import { Host } from './interface';
-import { NAMING_DEFAULT_CLUSTER_NAME, DEFAULT_DELAY } from './const';
+import {
+  NAMING_DEFAULT_CLUSTER_NAME,
+  DEFAULT_DELAY,
+  DEFAULT_GROUP,
+  SERVICE_INFO_SPLITER,
+} from './const';
+import { getGroupedName } from './utils';
 
 interface FutureTask {
   timer: any;
   lastRefTime: number;
+}
+
+interface GrpcListenerEntry {
+  listener: (hosts: Host[]) => void;
+  clusters: string;
+  /** Last hosts delivered to this listener, after its cluster filter. */
+  last?: Host[];
+}
+
+/** A view accepted from a subscribe response or a push. */
+export interface NamingView {
+  name?: string;
+  groupName?: string;
+  clusters?: string;
+  cacheMillis?: number;
+  hosts?: Host[] | null;
+  lastRefTime?: number;
+  checksum?: string;
 }
 
 // Helper function to wait for an event
@@ -47,6 +72,16 @@ function waitForEvent(emitter: any, eventName: string, timeout = 30000): Promise
   });
 }
 
+/** Local cluster filter; subscriptions always carry the full view (Naming 4). */
+export function filterHostsByClusters(hosts: Host[], clusters: string): Host[] {
+  const wanted = (clusters || '')
+    .split(',')
+    .map((cluster) => cluster.trim())
+    .filter(Boolean);
+  if (wanted.length === 0) return hosts;
+  return hosts.filter((host) => wanted.includes(host.clusterName || NAMING_DEFAULT_CLUSTER_NAME));
+}
+
 export class HostReactor extends Base {
   private _serviceInfoMap: Map<string, ServiceInfo>;
   private _updatingSet: Set<string>;
@@ -54,6 +89,7 @@ export class HostReactor extends Base {
   private _futureMap: Map<string, FutureTask>;
   private _pushReceiver: PushReceiver | null;
   private _subscriptionKeys: Set<string>;
+  private _grpcListeners: Map<string, GrpcListenerEntry[]>;
   private _closed: boolean;
 
   constructor(options: any = {}) {
@@ -66,6 +102,7 @@ export class HostReactor extends Base {
     this._updateErrors = new Map();
     this._futureMap = new Map();
     this._subscriptionKeys = new Set();
+    this._grpcListeners = new Map();
     this._closed = false;
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
@@ -196,9 +233,8 @@ export class HostReactor extends Base {
   }
 
   /**
-   * HTTP keeps its 2.6.x default cluster. gRPC subscriptions carry no cluster
-   * filter, so the empty value is used for both discovery and subscribe, which
-   * keeps one cache key for the default parameters.
+   * One cache entry per grouped service for gRPC, holding all clusters
+   * (Naming 4). HTTP keeps its 2.6.x cluster key.
    */
   private _defaultClusters(): string {
     return this.options.transport === 'grpc' ? '' : NAMING_DEFAULT_CLUSTER_NAME;
@@ -206,14 +242,97 @@ export class HostReactor extends Base {
 
   _getKey(param: { serviceName: string; clusters?: string }): string {
     const serviceName = param.serviceName;
+    if (this.options.transport === 'grpc') {
+      return ServiceInfo.getKey(serviceName);
+    }
     const clusters = param.clusters || this._defaultClusters();
     return ServiceInfo.getKey(serviceName, clusters);
+  }
+
+  get subscriptionManager(): any {
+    return this.options.subscriptionManager || null;
+  }
+
+  /** Reports whether the cache holds a usable view, separate from subscription state. */
+  hasUsableView(serviceName: string): boolean {
+    return !this._closed && this._serviceInfoMap.has(ServiceInfo.getKey(serviceName));
+  }
+
+  /**
+   * The single cache path for a gRPC subscribe response or push (Naming 4).
+   * A missing `hosts` is ignored; an empty array is a valid view. Listeners are
+   * notified only when their own cluster-filtered view changed, and notification
+   * runs outside the caller's stack so an ACK never waits for a listener.
+   */
+  acceptView(
+    view: NamingView | null | undefined,
+    _meta: { source: 'push' | 'subscribe'; epoch?: number } = { source: 'subscribe' },
+  ): ServiceInfo | undefined {
+    if (this._closed || !view) return undefined;
+    const hosts = view.hosts;
+    if (hosts === undefined || hosts === null || !Array.isArray(hosts)) {
+      return undefined;
+    }
+    const name = this._groupedViewName(view);
+    if (!name) return undefined;
+
+    const serviceInfo = new ServiceInfo({
+      name,
+      groupName: view.groupName,
+      clusters: '',
+      cacheMillis: view.cacheMillis,
+      hosts,
+      lastRefTime: view.lastRefTime,
+      checksum: view.checksum,
+    });
+    this._serviceInfoMap.set(ServiceInfo.getKey(name), serviceInfo);
+
+    const entries = this._grpcListeners.get(name);
+    if (!entries || entries.length === 0) {
+      return serviceInfo;
+    }
+    for (const entry of entries) {
+      const filtered = filterHostsByClusters(hosts, entry.clusters);
+      if (entry.last !== undefined && equals(entry.last, filtered)) {
+        continue;
+      }
+      entry.last = filtered;
+      this._deliver(entry, name, filtered);
+    }
+    return serviceInfo;
+  }
+
+  private _groupedViewName(view: NamingView): string {
+    const name = view.name || '';
+    if (!name) return '';
+    if (name.includes(SERVICE_INFO_SPLITER)) return name;
+    return getGroupedName(name, view.groupName || DEFAULT_GROUP);
+  }
+
+  private _deliver(entry: GrpcListenerEntry, serviceName: string, hosts: Host[]): void {
+    setImmediate(() => {
+      if (this._closed) return;
+      const entries = this._grpcListeners.get(serviceName);
+      if (!entries || entries.indexOf(entry) < 0) return;
+      try {
+        const result = entry.listener(hosts) as unknown;
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          (result as Promise<unknown>).catch((error) => this.emit('error', error));
+        }
+      } catch (error) {
+        this.emit('error', error);
+      }
+    });
   }
 
   subscribe(
     param: { serviceName: string; clusters?: string },
     listener: (hosts: Host[]) => void,
   ): void {
+    if (this.options.transport === 'grpc') {
+      this._subscribeGrpc(param.serviceName, param.clusters || '', listener);
+      return;
+    }
     const key = this._getKey(param);
     const serviceInfo = this._serviceInfoMap.get(key);
     if (serviceInfo) {
@@ -233,10 +352,40 @@ export class HostReactor extends Base {
     this.on(key + '_changed', listener);
   }
 
+  private _subscribeGrpc(
+    serviceName: string,
+    clusters: string,
+    listener: (hosts: Host[]) => void,
+  ): void {
+    if (this._closed) return;
+    const key = ServiceInfo.getKey(serviceName);
+    let entries = this._grpcListeners.get(serviceName);
+    if (!entries) {
+      entries = [];
+      this._grpcListeners.set(serviceName, entries);
+    }
+    const entry: GrpcListenerEntry = { listener, clusters };
+    entries.push(entry);
+    this._subscriptionKeys.add(key);
+
+    // The first delivery uses the current view even when it is empty (Naming 5).
+    const cached = this._serviceInfoMap.get(key);
+    if (cached) {
+      const filtered = filterHostsByClusters(cached.hosts, clusters);
+      entry.last = filtered;
+      this._deliver(entry, serviceName, filtered);
+    }
+    this.subscriptionManager.addListener(serviceName, clusters);
+  }
+
   unSubscribe(
     param: { serviceName: string; clusters?: string },
     listener?: (hosts: Host[]) => void,
   ): void {
+    if (this.options.transport === 'grpc') {
+      this._unSubscribeGrpc(param.serviceName, param.clusters || '', listener);
+      return;
+    }
     const key = this._getKey(param);
     if (listener) {
       this.removeListener(key + '_changed', listener);
@@ -248,10 +397,77 @@ export class HostReactor extends Base {
     }
   }
 
+  private _unSubscribeGrpc(
+    serviceName: string,
+    clusters: string,
+    listener?: (hosts: Host[]) => void,
+  ): void {
+    const key = ServiceInfo.getKey(serviceName);
+    const entries = this._grpcListeners.get(serviceName);
+    let removed = 0;
+    if (entries) {
+      if (listener) {
+        const index = entries.findIndex(
+          (entry) => entry.listener === listener && entry.clusters === clusters,
+        );
+        if (index >= 0) {
+          entries.splice(index, 1);
+          removed = 1;
+        }
+      } else {
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          if (entries[i].clusters === clusters) {
+            entries.splice(i, 1);
+            removed += 1;
+          }
+        }
+      }
+      if (entries.length === 0) {
+        this._grpcListeners.delete(serviceName);
+      }
+    }
+    for (let i = 0; i < removed; i += 1) {
+      this.subscriptionManager.removeListener(serviceName, clusters);
+    }
+    if (!this._grpcListeners.has(serviceName)) {
+      this._subscriptionKeys.delete(key);
+    }
+  }
+
   async getServiceInfoDirectlyFromServer(
     serviceName: string,
     clusters: string = this._defaultClusters(),
   ): Promise<ServiceInfo | null> {
+    if (this.options.transport === 'grpc') {
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
+      // subscribe=false never writes the cache or touches the subscription (Naming 3).
+      const info = await this.serverProxy.queryView(serviceName);
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
+      if (!info || !Array.isArray(info.hosts)) {
+        throw new NacosServerError(
+          `[HostReactor] query response has no usable view for ${serviceName}`,
+        );
+      }
+      const data = info;
+      const name = this._groupedViewName({
+        name: data.name || serviceName,
+        groupName: data.groupName,
+      });
+      if (!name) return null;
+      return new ServiceInfo({
+        name,
+        groupName: data.groupName,
+        clusters: '',
+        cacheMillis: data.cacheMillis,
+        hosts: data.hosts,
+        lastRefTime: data.lastRefTime,
+        checksum: data.checksum,
+      });
+    }
     const result = await this.serverProxy.queryList(serviceName, clusters, 0, false);
     if (result) {
       return this.processServiceJSON(result) || null;
@@ -263,6 +479,9 @@ export class HostReactor extends Base {
     serviceName: string,
     clusters: string = this._defaultClusters(),
   ): Promise<ServiceInfo | undefined> {
+    if (this.options.transport === 'grpc') {
+      return this._getGrpcServiceInfo(serviceName);
+    }
     const key = ServiceInfo.getKey(serviceName, clusters);
     // TODO: failover
 
@@ -303,6 +522,36 @@ export class HostReactor extends Base {
     }
     this._scheduleUpdateIfAbsent(serviceName, clusters);
     return this._serviceInfoMap.get(key);
+  }
+
+  private async _getGrpcServiceInfo(serviceName: string): Promise<ServiceInfo | undefined> {
+    const key = ServiceInfo.getKey(serviceName);
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
+    try {
+      // Discovery with subscribe=true also ensures the server subscription,
+      // even when a cached view already exists (Naming 3).
+      await this.subscriptionManager.ensureSubscribed(serviceName);
+    } catch (err) {
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
+      const cached = this._serviceInfoMap.get(key);
+      if (cached) return cached;
+      throw err;
+    }
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
+    const cached = this._serviceInfoMap.get(key);
+    if (!cached) {
+      // A subscription response without a usable view is not an empty service.
+      throw new NacosServerError(
+        `[HostReactor] subscription response has no usable view for serviceName=${serviceName}`,
+      );
+    }
+    return cached;
   }
 
   private async _getColdHttpServiceInfo(
@@ -378,7 +627,8 @@ export class HostReactor extends Base {
   }
 
   _scheduleUpdateIfAbsent(serviceName: string, clusters: string): void {
-    if (this._closed) {
+    if (this._closed || this.options.transport === 'grpc') {
+      // gRPC has no polling; subscribe, push and redo keep the view current.
       return;
     }
     const key = ServiceInfo.getKey(serviceName, clusters);
@@ -459,6 +709,7 @@ export class HostReactor extends Base {
       this.removeAllListeners(key + '_changed');
     }
     this._subscriptionKeys.clear();
+    this._grpcListeners.clear();
     this._serviceInfoMap.clear();
     this._futureMap.clear();
   }
