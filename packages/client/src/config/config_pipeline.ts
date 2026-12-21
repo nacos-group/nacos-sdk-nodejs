@@ -15,12 +15,12 @@
  * limitations under the License.
  */
 
-import { NacosAuthError } from '../common/errors';
+import { NacosAuthError, NacosError, NacosErrorCode } from '../common/errors';
 import { NamingTransportClient } from '../remote/rpc_transport_client';
-import { ConfigFilter, ConfigFilterChain } from './config_filter';
-import { withSnapshotLock } from './disaster_recovery';
-import { GrpcConfigProxy, ServerConfigRecord } from './grpc_config_proxy';
-import { ISnapshot } from './interface';
+import { ConfigFilter, ConfigFilterChain, isNonRetryableFilterError } from './config_filter';
+import { ConfigContentSource, withSnapshotLock } from './disaster_recovery';
+import { ChangedConfig, GrpcConfigProxy, ServerConfigRecord } from './grpc_config_proxy';
+import { ConfigListener, ISnapshot } from './interface';
 import { KeyedAsyncQueue } from './keyed_queue';
 import { decodeSnapshotRecord, encodeSnapshotRecord } from './snapshot_record';
 import { getMD5String } from './utils';
@@ -68,9 +68,51 @@ export interface ConfigPipelineOptions {
   timers?: ConfigPipelineTimers;
 }
 
-/** Placeholder entry state; subscription tasks extend this with listener and sync fields. */
+/** Per-listener delivery progress and lifecycle state. */
+interface ListenerState {
+  readonly fn: ConfigListener;
+  deliveredMd5: string | null;
+  inProgress: boolean;
+  blockedTimer: NodeJS.Timeout | null;
+  removed: boolean;
+}
+
+/** One in-flight filter transform for a committed entry version. */
+interface DeliveryAttempt {
+  readonly version: number;
+  readonly token: number;
+  readonly controller: AbortController;
+}
+
+/** Raw effective record before filter transformation. */
+interface RawConfigRecord {
+  content: string | null;
+  encryptedDataKey?: string;
+  md5: string;
+  type?: string;
+  source: ConfigContentSource;
+}
+
+/** Subscription state for one dataId/group/tenant key. */
 interface ConfigEntry {
   readonly key: string;
+  readonly dataId: string;
+  readonly group: string;
+  readonly tenant: string;
+  readonly snapshotKey: string;
+  record: RawConfigRecord | null;
+  version: number;
+  consistentWithServer: boolean;
+  usingFailover: boolean;
+  failoverMtime: number | null;
+  listenMd5: string | null;
+  listeners: ListenerState[];
+  querySeq: number;
+  retryTimer: NodeJS.Timeout | null;
+  retryDelayMs: number;
+  nonRetryableVersion: number | null;
+  attempt: DeliveryAttempt | null;
+  attemptToken: number;
 }
 
 /** MD5 of a raw content value; a missing config maps to an empty string. */
@@ -123,6 +165,122 @@ export class ConfigPipeline {
   addConfigFilter(filter: ConfigFilter): void {
     if (this._closed) return;
     this._filters.add(filter);
+  }
+
+  /**
+   * Subscribes a listener to a config. The first listener seeds the entry through
+   * the read path; later listeners receive the current effective record.
+   */
+  subscribe(dataId: string, group: string, listener: ConfigListener): void {
+    if (this._closed) return;
+    const key = this._entryKey(dataId, group);
+    const existing = this._entries.get(key);
+    const listenerState: ListenerState = {
+      fn: listener,
+      deliveredMd5: null,
+      inProgress: false,
+      blockedTimer: null,
+      removed: false,
+    };
+    if (existing) {
+      existing.listeners.push(listenerState);
+      this._scheduleDelivery(existing);
+      return;
+    }
+    const entry: ConfigEntry = {
+      key,
+      dataId,
+      group,
+      tenant: this._namespace,
+      snapshotKey: this._snapshotKey(dataId, group),
+      record: null,
+      version: 0,
+      consistentWithServer: false,
+      usingFailover: false,
+      failoverMtime: null,
+      listenMd5: null,
+      listeners: [listenerState],
+      querySeq: 0,
+      retryTimer: null,
+      retryDelayMs: CONFIG_RETRY_INITIAL_DELAY_MS,
+      nonRetryableVersion: null,
+      attempt: null,
+      attemptToken: 0,
+    };
+    this._entries.set(key, entry);
+    this._ensureTimersOnEntryAdded();
+    void this._seedEntry(entry);
+  }
+
+  /**
+   * Removes one listener, or all listeners when omitted. Removing the last listener
+   * discards the entry and queues the remote un-listen request.
+   */
+  unSubscribe(dataId: string, group: string, listener?: ConfigListener): void {
+    const key = this._entryKey(dataId, group);
+    const entry = this._entries.get(key);
+    if (!entry) return;
+
+    if (listener) {
+      const state = entry.listeners.find((candidate) => candidate.fn === listener);
+      if (!state) return;
+      state.removed = true;
+      if (state.blockedTimer) {
+        this._timers.clearTimeout(state.blockedTimer);
+        state.blockedTimer = null;
+      }
+      entry.listeners = entry.listeners.filter((candidate) => candidate !== state);
+    } else {
+      for (const state of entry.listeners) {
+        state.removed = true;
+        if (state.blockedTimer) {
+          this._timers.clearTimeout(state.blockedTimer);
+          state.blockedTimer = null;
+        }
+      }
+      entry.listeners = [];
+    }
+
+    if (entry.listeners.length === 0) {
+      this._entries.delete(key);
+      this._resetRetry(entry);
+      if (entry.attempt) {
+        entry.attempt.controller.abort();
+        entry.attempt = null;
+      }
+      void this._queue
+        .run(key, async () => {
+          try {
+            await this._proxy.batchListen(
+              [
+                {
+                  dataId,
+                  group,
+                  tenant: entry.tenant,
+                  md5: entry.record?.md5 ?? '',
+                },
+              ],
+              false,
+            );
+          } catch (err) {
+            this._logger.warn('[ConfigPipeline] un-listen failed: %s', (err as Error).message);
+          }
+        })
+        // The queue task already logs un-listen failures; drop any unexpected rejection.
+        .catch(() => {});
+      if (this._entries.size === 0) {
+        this._stopSyncTimers();
+      }
+      return;
+    }
+
+    const record = entry.record;
+    if (record !== null && !entry.listeners.some((state) => state.deliveredMd5 !== record.md5)) {
+      if (entry.retryTimer) {
+        this._timers.clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+      }
+    }
   }
 
   /** Fetches a config, falling back to failover and then the local snapshot. */
@@ -219,17 +377,427 @@ export class ConfigPipeline {
     return await this._publish(dataId, group, content, type, casMd5);
   }
 
-  /** Stops the pipeline and releases filters and in-flight transforms. */
+  /** Stops the pipeline, cancels pending work and releases filters. */
   close(): void {
     if (this._closed) return;
     this._closed = true;
+    this._unsubscribeConnection?.();
+    this._unsubscribeConnection = null;
+    this._stopSyncTimers();
+    for (const entry of this._entries.values()) {
+      if (entry.retryTimer) {
+        this._timers.clearTimeout(entry.retryTimer);
+        entry.retryTimer = null;
+      }
+      if (entry.attempt) {
+        entry.attempt.controller.abort();
+        entry.attempt = null;
+      }
+      for (const listener of entry.listeners) {
+        listener.removed = true;
+        if (listener.blockedTimer) {
+          this._timers.clearTimeout(listener.blockedTimer);
+          listener.blockedTimer = null;
+        }
+      }
+    }
+    this._entries.clear();
     for (const controller of this._activeControllers) {
       controller.abort();
     }
     this._activeControllers.clear();
     this._filters.close(this._onError);
-    this._entries.clear();
   }
+
+  private _entryKey(dataId: string, group: string): string {
+    return `${dataId}@@${group}`;
+  }
+
+  private _isActive(entry: ConfigEntry): boolean {
+    return !this._closed && this._entries.get(entry.key) === entry && entry.listeners.length > 0;
+  }
+
+  private _asRaw(server: ServerConfigRecord, source: 'server'): RawConfigRecord {
+    return {
+      content: server.content,
+      encryptedDataKey: server.encryptedDataKey,
+      md5: server.md5,
+      type: server.type,
+      source,
+    };
+  }
+
+  private _snapshotRecord(content: string, encryptedDataKey?: string): RawConfigRecord {
+    return {
+      content,
+      encryptedDataKey,
+      md5: rawContentMd5(content),
+      source: 'snapshot',
+    };
+  }
+
+  private _commitRecord(
+    entry: ConfigEntry,
+    record: RawConfigRecord,
+    consistentWithServer: boolean,
+  ): void {
+    entry.record = record;
+    entry.version += 1;
+    entry.listenMd5 = null;
+    entry.consistentWithServer = consistentWithServer;
+    this._resetRetry(entry);
+    if (entry.attempt) {
+      entry.attempt.controller.abort();
+      entry.attempt = null;
+    }
+  }
+
+  private _resetRetry(entry: ConfigEntry): void {
+    if (entry.retryTimer) {
+      this._timers.clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+    entry.retryDelayMs = CONFIG_RETRY_INITIAL_DELAY_MS;
+    entry.nonRetryableVersion = null;
+  }
+
+  private async _seedEntry(entry: ConfigEntry): Promise<void> {
+    const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
+    if (!this._isActive(entry)) return;
+    if (mtime !== null) {
+      await this._seedFromFailover(entry, mtime);
+      return;
+    }
+
+    const seq = ++entry.querySeq;
+    let raw: ServerConfigRecord | null;
+    try {
+      raw = await this._proxy.query(entry.dataId, entry.group, entry.tenant);
+    } catch (err) {
+      if (err instanceof NacosAuthError) {
+        await this._queue.run(entry.key, async () => {
+          if (!this._isActive(entry) || entry.querySeq !== seq) return;
+          entry.consistentWithServer = false;
+          this._onError(err);
+        });
+        return;
+      }
+      const cached = await this._snapshot.get(entry.snapshotKey);
+      if (!this._isActive(entry) || entry.querySeq !== seq) return;
+      if (cached !== null) {
+        await this._queue.run(entry.key, async () => {
+          if (!this._isActive(entry) || entry.querySeq !== seq || entry.usingFailover) return;
+          const decoded = decodeSnapshotRecord(cached);
+          this._commitRecord(
+            entry,
+            { ...this._snapshotRecord(decoded.content, decoded.encryptedDataKey) },
+            false,
+          );
+          this._onError(err);
+          this._emitLocalRead(entry.dataId, entry.group, 'snapshot');
+        });
+        this._scheduleDelivery(entry);
+      } else {
+        await this._queue.run(entry.key, async () => {
+          if (!this._isActive(entry) || entry.querySeq !== seq) return;
+          entry.consistentWithServer = false;
+          this._onError(err);
+        });
+      }
+      return;
+    }
+    let committed = false;
+    await this._queue.run(entry.key, async () => {
+      if (!this._isActive(entry) || entry.querySeq !== seq || entry.usingFailover) return;
+      committed = true;
+      await this._applyServerRecord(entry, raw, true);
+    });
+    if (committed) {
+      this._scheduleDelivery(entry);
+      this._ensureListen(entry);
+    }
+  }
+
+  private async _applyServerRecord(
+    entry: ConfigEntry,
+    raw: ServerConfigRecord | null,
+    consistent: boolean,
+  ): Promise<void> {
+    if (raw === null) {
+      await this._deleteSnapshot(entry.snapshotKey);
+      this._commitRecord(entry, { content: null, md5: '', source: 'server' }, consistent);
+      return;
+    }
+    await this._saveSnapshot(entry.snapshotKey, raw.content, raw.encryptedDataKey);
+    this._commitRecord(entry, this._asRaw(raw, 'server'), consistent);
+  }
+
+  private async _seedFromFailover(entry: ConfigEntry, mtime: number): Promise<void> {
+    await this._queue.run(entry.key, async () => {
+      if (!this._isActive(entry)) return;
+      const content = await this._snapshot.getFailover(entry.snapshotKey);
+      if (!this._isActive(entry) || content === null) return;
+      entry.usingFailover = true;
+      entry.failoverMtime = mtime;
+      this._commitRecord(
+        entry,
+        { content, md5: rawContentMd5(content), source: 'failover' },
+        false,
+      );
+      this._emitLocalRead(entry.dataId, entry.group, 'failover');
+    });
+    this._scheduleDelivery(entry);
+  }
+
+  private _hasCallableDueListener(entry: ConfigEntry): boolean {
+    const record = entry.record;
+    if (record === null) return false;
+    return entry.listeners.some(
+      (listener) =>
+        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
+    );
+  }
+
+  private _scheduleDelivery(entry: ConfigEntry): void {
+    if (this._closed || !this._isActive(entry)) return;
+    const record = entry.record;
+    if (record === null) return;
+    if (entry.retryTimer !== null) return; // retry timer owns pending work
+    if (entry.nonRetryableVersion === entry.version) return;
+    if (entry.attempt && entry.attempt.version === entry.version) return;
+    if (!this._hasCallableDueListener(entry)) return;
+    if (record.content === null) {
+      this._deliverDeletion(entry);
+      return;
+    }
+    this._startAttempt(entry);
+  }
+
+  private _deliverDeletion(entry: ConfigEntry): void {
+    const record = entry.record!;
+    const token = ++entry.attemptToken;
+    const due = entry.listeners.filter(
+      (listener) =>
+        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
+    );
+    for (const listener of due) {
+      this._invokeListener(entry, listener, null, record.md5, token);
+    }
+  }
+
+  private _startAttempt(entry: ConfigEntry): void {
+    const record = entry.record!;
+    const version = entry.version;
+    const controller = new AbortController();
+    const token = ++entry.attemptToken;
+    entry.attempt = { version, token, controller };
+    this._activeControllers.add(controller);
+    void this._runAttempt(entry, record, version, token, controller);
+  }
+
+  private async _runAttempt(
+    entry: ConfigEntry,
+    record: RawConfigRecord,
+    version: number,
+    token: number,
+    controller: AbortController,
+  ): Promise<void> {
+    let transformed: string;
+    try {
+      transformed = (
+        await this._filters.runOnResponse(
+          {
+            dataId: entry.dataId,
+            group: entry.group,
+            namespace: entry.tenant,
+            source: record.source,
+            content: record.content as string,
+            encryptedDataKey: record.encryptedDataKey,
+          },
+          controller.signal,
+        )
+      ).content;
+    } catch (err) {
+      this._activeControllers.delete(controller);
+      if (!this._isActive(entry) || entry.version !== version || entry.attempt?.token !== token) {
+        return;
+      }
+      entry.attempt = null;
+      if (isNonRetryableFilterError(err)) {
+        entry.nonRetryableVersion = version;
+        this._onError(err);
+        return;
+      }
+      this._onError(err);
+      this._armRetry(entry);
+      return;
+    }
+    this._activeControllers.delete(controller);
+    if (!this._isActive(entry) || entry.version !== version || entry.attempt?.token !== token) {
+      return;
+    }
+    entry.attempt = null;
+    const durableMd5 = record.md5;
+    const due = entry.listeners.filter(
+      (listener) =>
+        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== durableMd5,
+    );
+    for (const listener of due) {
+      this._invokeListener(entry, listener, transformed, durableMd5, token);
+    }
+  }
+
+  private _invokeListener(
+    entry: ConfigEntry,
+    listener: ListenerState,
+    content: string | null,
+    deliveredMd5: string,
+    _token: number,
+  ): void {
+    listener.inProgress = true;
+    listener.blockedTimer = this._timers.setTimeout(() => {
+      listener.blockedTimer = null;
+      if (this._closed || !this._isActive(entry) || listener.removed || !listener.inProgress) {
+        return;
+      }
+      this._onError(
+        new NacosError(
+          `[ConfigPipeline] listener blocked for dataId=${entry.dataId}, group=${entry.group}`,
+          { code: NacosErrorCode.LISTENER_BLOCKED },
+        ),
+      );
+    }, CONFIG_LISTENER_BLOCKED_MS);
+    const clearBlocked = () => {
+      if (listener.blockedTimer) {
+        this._timers.clearTimeout(listener.blockedTimer);
+        listener.blockedTimer = null;
+      }
+    };
+    const isStale = () =>
+      this._closed ||
+      !this._isActive(entry) ||
+      listener.removed ||
+      !entry.listeners.includes(listener);
+    const onFulfilled = () => {
+      clearBlocked();
+      if (isStale()) return;
+      listener.inProgress = false;
+      listener.deliveredMd5 = deliveredMd5;
+      queueMicrotask(() => {
+        if (!this._closed) this._scheduleDelivery(entry);
+      });
+    };
+    const onRejected = (err: unknown) => {
+      clearBlocked();
+      if (isStale()) return;
+      listener.inProgress = false;
+      this._onError(err);
+      this._armRetry(entry);
+    };
+    try {
+      const result = listener.fn(content);
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        (result as PromiseLike<unknown>).then(onFulfilled, onRejected);
+      } else {
+        onFulfilled();
+      }
+    } catch (err) {
+      onRejected(err);
+    }
+  }
+
+  private _armRetry(entry: ConfigEntry): void {
+    if (this._closed || !this._isActive(entry)) return;
+    if (entry.retryTimer !== null || entry.nonRetryableVersion === entry.version) return;
+    if (!this._hasCallableDueListener(entry)) return;
+    const delay = entry.retryDelayMs;
+    entry.retryTimer = this._timers.setTimeout(() => {
+      entry.retryTimer = null;
+      if (this._closed || !this._isActive(entry) || !this._hasCallableDueListener(entry)) return;
+      this._scheduleDelivery(entry);
+    }, delay);
+    entry.retryDelayMs = Math.min(delay * 2, CONFIG_RETRY_MAX_DELAY_MS);
+  }
+
+  private _ensureListen(entry: ConfigEntry): void {
+    if (this._closed) return;
+    void this._queue
+      .run(entry.key, async () => {
+        if (!this._isActive(entry) || entry.usingFailover || entry.record === null) return;
+        const desired = entry.record.md5;
+        if (entry.listenMd5 === desired) return;
+        try {
+          const changed = await this._proxy.batchListen(
+            [{ dataId: entry.dataId, group: entry.group, tenant: entry.tenant, md5: desired }],
+            true,
+          );
+          if (!this._isActive(entry) || entry.usingFailover || entry.record.md5 !== desired) {
+            return;
+          }
+          entry.listenMd5 = desired;
+          const isChanged = changed.some(
+            (item) => item.dataId === entry.dataId && item.group === entry.group,
+          );
+          if (isChanged) {
+            entry.consistentWithServer = false;
+            void this._queryEntry(entry);
+          } else {
+            entry.consistentWithServer = true;
+          }
+        } catch (err) {
+          this._logger.warn(
+            '[ConfigPipeline] batch listen failed for dataId=%s group=%s: %s',
+            entry.dataId,
+            entry.group,
+            (err as Error).message,
+          );
+        }
+      })
+      .catch((err) =>
+        this._logger.error('[ConfigPipeline] listen task failed: %s', (err as Error).message),
+      );
+  }
+
+  private async _queryEntry(entry: ConfigEntry): Promise<void> {
+    if (this._closed || !this._isActive(entry) || entry.usingFailover) return;
+    const seq = ++entry.querySeq;
+    entry.consistentWithServer = false;
+    let raw: ServerConfigRecord | null;
+    try {
+      raw = await this._proxy.query(entry.dataId, entry.group, entry.tenant);
+    } catch (err) {
+      await this._queue.run(entry.key, async () => {
+        if (!this._isActive(entry) || entry.usingFailover || entry.querySeq !== seq) return;
+        entry.consistentWithServer = false;
+        this._onError(err);
+      });
+      return;
+    }
+    let committed = false;
+    await this._queue.run(entry.key, async () => {
+      if (!this._isActive(entry) || entry.usingFailover || entry.querySeq !== seq) return;
+      committed = true;
+      await this._applyServerRecord(entry, raw, true);
+    });
+    if (committed) {
+      this._scheduleDelivery(entry);
+      this._ensureListen(entry);
+    }
+  }
+
+  private _handleChangedConfigs(changed: ChangedConfig[]): void {
+    for (const item of changed) {
+      const entry = this._entries.get(this._entryKey(item.dataId, item.group));
+      if (!entry || !this._isActive(entry) || entry.usingFailover) continue;
+      void this._queryEntry(entry);
+    }
+  }
+
+  // Sync and failover timers are implemented in Task 8; these stubs keep the
+  // lifecycle hooks in place for subscription setup and teardown.
+  private _ensureTimersOnEntryAdded(): void {}
+
+  private _stopSyncTimers(): void {}
 
   private _emitLocalRead(dataId: string, group: string, source: 'failover' | 'snapshot'): void {
     this._onLocalRead({ dataId, group, namespace: this._namespace, source });
