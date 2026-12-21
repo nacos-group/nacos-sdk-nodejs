@@ -1,0 +1,67 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { ISnapshot } from '../../packages/client/src/config/interface';
+
+let memorySnapshotSeq = 0;
+
+/**
+ * In-memory snapshot store. Each instance gets a unique cacheDir so the shared
+ * snapshot lock keys never collide across test instances.
+ */
+export class MemorySnapshot implements ISnapshot {
+  cacheDir = `/tmp/nacos-memory-snapshot-${process.pid}-${++memorySnapshotSeq}`;
+  snapshots = new Map<string, string>();
+  failovers = new Map<string, { content: string; mtime: number }>();
+  failSave: ((key: string, value: string) => unknown) | null = null;
+  errors: unknown[] = [];
+  on(): this {
+    return this;
+  }
+  async get(key: string): Promise<string | null> {
+    return this.snapshots.has(key) ? this.snapshots.get(key)! : null;
+  }
+  async save(key: string, value: string | null | undefined): Promise<void> {
+    if (value === null || value === undefined) {
+      this.snapshots.delete(key);
+      return;
+    }
+    const err = this.failSave ? this.failSave(key, value) : null;
+    if (err) throw err;
+    this.snapshots.set(key, value);
+  }
+  async delete(key: string): Promise<void> {
+    this.snapshots.delete(key);
+  }
+  async batchSave(arr: Array<{ key: string; value?: string }>): Promise<void> {
+    for (const { key, value } of arr) await this.save(key, value);
+  }
+  async getFailover(key: string): Promise<string | null> {
+    const f = this.failovers.get(key);
+    return f ? f.content : null;
+  }
+  async getFailoverMtime(key: string): Promise<number | null> {
+    const f = this.failovers.get(key);
+    return f ? f.mtime : null;
+  }
+  setFailover(key: string, content: string, mtime = 1): void {
+    this.failovers.set(key, { content, mtime });
+  }
+  removeFailover(key: string): void {
+    this.failovers.delete(key);
+  }
+}
