@@ -240,14 +240,14 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-49 | Listener busy, versions change | It receives only the latest when it finishes. | U | rc | Config 9.1 | Covered |
 | CFG-50 | New listener, existing entry | Receives the current value without a new read. Others are undisturbed. | U | rc | Config 9.5 | Covered |
 | CFG-51 | New listener, server confirms the config is missing | Receives `null` once, and no filter runs. A network failure with no snapshot is covered by CFG-64. | U | rc | Config 9.5 | Covered |
-| CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Partial |
+| CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Covered |
 | CFG-53 | Remote add and remove for one key | Reach the server in order. | U | rc | Config 10 | Covered |
 | CFG-54 | Failed listener removed before the retry | It is not called again, and the other listener is unaffected. | U | rc | Config 9.3 | Covered |
 | CFG-55 | `close()` before a listener retry | No callback. Timers are cleared. | U | rc | Config 10 | Covered |
 | CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Covered |
 | CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Covered |
 | CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Covered |
-| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Partial |
+| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Covered |
 | CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair. | U | rc | Config 11 | Covered |
 | CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Covered |
 | CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Covered |
@@ -261,12 +261,13 @@ domain proxies, and the existing generic sequences cover exhaustion.
 Config rows marked `Partial` have specific limits. `CFG-33`, `CFG-63`, and `CFG-64` cover
 their unit layer in CI (`config_pipeline_sync.test.ts` and
 `config_pipeline_subscribe.test.ts`), but the reliability job that restarts a real server is
-not part of default CI. `CFG-52` and `CFG-59` have no test carrying those scenario IDs:
-deletion delivery is asserted inside the `CFG-38`, `CFG-24`, and `CFG-11` tests, and filter
-pass-through of records with and without `encryptedDataKey` from each source is only
-exercised indirectly by the `CFG-43`, `CFG-60`, `CFG-61`, and `CFG-27` tests. `CFG-11` and
-`CFG-68` are `Covered` because their unit tests and the real-server cases in
-`test/integration/grpc/config_pipeline.test.ts` run in CI.
+not part of default CI. `CFG-52` has a dedicated test in
+`config_pipeline_delivery.test.ts` verifying that a confirmed deletion delivers `null` to
+listeners without running filters. `CFG-59` has a dedicated test in the same file verifying
+that server and snapshot records, with and without `encryptedDataKey`, and failover records
+reach the stub filter unchanged; failover files carry content only, so they reach the filter
+with no data key. `CFG-11` and `CFG-68` are `Covered` because their unit tests and the
+real-server cases in `test/integration/grpc/config_pipeline.test.ts` run in CI.
 
 ## Encryption
 

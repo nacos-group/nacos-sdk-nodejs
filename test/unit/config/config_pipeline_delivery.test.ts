@@ -28,6 +28,7 @@ import {
 } from '../../../packages/client/src/config/config_pipeline';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 import { ConfigListener } from '../../../packages/client/src/config/interface';
+import { encodeSnapshotRecord } from '../../../packages/client/src/config/snapshot_record';
 import {
   NacosConnectionError,
   NacosError,
@@ -1371,6 +1372,232 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
         [3000],
         `${testCase.source}: next retry follows backoff`,
       );
+    }
+  });
+
+  it('CFG-52: a confirmed deletion delivers null without running filters', async () => {
+    const { pipeline, transport, snapshot, clock, errors } = makePipeline();
+    const server: ServerState = { content: 'v1' };
+    transport.autoRespond = autoServer(() => server);
+    const filterCalls: Array<{ content: string; source?: string }> = [];
+    let publishCalls = 0;
+    pipeline.addConfigFilter({
+      name: 'stub',
+      order: 1,
+      onPublish: () => {
+        publishCalls += 1;
+      },
+      onResponse: (ctx) => {
+        filterCalls.push({ content: ctx.content, source: ctx.source });
+      },
+    });
+    const received: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(received, ['v1']);
+    assert.deepStrictEqual(filterCalls, [{ content: 'v1', source: 'server' }]);
+    assert.strictEqual(publishCalls, 0);
+    const entry = entryOf(pipeline);
+    assert.strictEqual(entry.record?.content, 'v1');
+    assert.strictEqual(snapshot.snapshots.has('g/d'), true);
+
+    server.present = false;
+    await commitViaQuery(pipeline, entry);
+
+    assert.deepStrictEqual(received, ['v1', null]);
+    assert.deepStrictEqual(filterCalls, [{ content: 'v1', source: 'server' }]);
+    assert.strictEqual(publishCalls, 0);
+    assert.deepStrictEqual(entry.record, { content: null, md5: '', source: 'server' });
+    assert.strictEqual(snapshot.snapshots.has('g/d'), false);
+    assert.strictEqual(entry.listeners[0].deliveredMd5, rawContentMd5(null));
+    assert.deepStrictEqual(errors, []);
+    assert.deepStrictEqual(activeDueTimes(clock), []);
+
+    // Empty content is an ordinary value: filters run, and it is distinct from null.
+    server.present = true;
+    server.content = '';
+    await commitViaQuery(pipeline, entry);
+
+    assert.deepStrictEqual(received, ['v1', null, '']);
+    assert.deepStrictEqual(filterCalls, [
+      { content: 'v1', source: 'server' },
+      { content: '', source: 'server' },
+    ]);
+    assert.strictEqual(publishCalls, 0);
+    assert.strictEqual(entry.record?.content, '');
+    assert.strictEqual(entry.record?.md5, rawContentMd5(''));
+    assert.notStrictEqual(entry.record?.md5, rawContentMd5(null));
+
+    server.present = false;
+    await commitViaQuery(pipeline, entry);
+
+    assert.deepStrictEqual(received, ['v1', null, '', null]);
+    assert.deepStrictEqual(filterCalls, [
+      { content: 'v1', source: 'server' },
+      { content: '', source: 'server' },
+    ]);
+    assert.strictEqual(publishCalls, 0);
+    assert.deepStrictEqual(entry.record, { content: null, md5: '', source: 'server' });
+    assert.strictEqual(snapshot.snapshots.has('g/d'), false);
+    assert.strictEqual(entry.listeners[0].deliveredMd5, rawContentMd5(null));
+    assert.deepStrictEqual(errors, []);
+    assert.deepStrictEqual(activeDueTimes(clock), []);
+  });
+
+  it('CFG-59: records with and without encryptedDataKey from each source reach filters unchanged', async () => {
+    // Failover files hold content only (Config Pipeline Spec §5, §7), so the failover
+    // leg has no data-key channel; its record still reaches filters with no key.
+    const cases: Array<{
+      label: string;
+      source: 'server' | 'snapshot' | 'failover';
+      content: string;
+      encryptedDataKey?: string;
+      setup: (env: ReturnType<typeof makePipeline>) => void;
+    }> = [
+      {
+        label: 'server with encryptedDataKey',
+        source: 'server',
+        content: 'S-cipher',
+        encryptedDataKey: 'EDK-S',
+        setup: ({ transport }) => {
+          transport.autoRespond = autoServer(() => ({
+            content: 'S-cipher',
+            encryptedDataKey: 'EDK-S',
+          }));
+        },
+      },
+      {
+        label: 'server without encryptedDataKey',
+        source: 'server',
+        content: 'S-plain',
+        setup: ({ transport }) => {
+          transport.autoRespond = autoServer(() => ({ content: 'S-plain' }));
+        },
+      },
+      {
+        label: 'snapshot with encryptedDataKey',
+        source: 'snapshot',
+        content: 'C-cipher',
+        encryptedDataKey: 'EDK-C',
+        setup: ({ transport, snapshot }) => {
+          snapshot.snapshots.set(
+            'g/d',
+            encodeSnapshotRecord({ content: 'C-cipher', encryptedDataKey: 'EDK-C' }),
+          );
+          transport.autoRespond = () => {
+            throw new NacosConnectionError('down');
+          };
+        },
+      },
+      {
+        label: 'snapshot without encryptedDataKey',
+        source: 'snapshot',
+        content: 'C-plain',
+        setup: ({ transport, snapshot }) => {
+          snapshot.snapshots.set('g/d', 'C-plain');
+          transport.autoRespond = () => {
+            throw new NacosConnectionError('down');
+          };
+        },
+      },
+      {
+        label: 'failover without encryptedDataKey',
+        source: 'failover',
+        content: 'F-plain',
+        setup: ({ snapshot }) => {
+          snapshot.setFailover('g/d', 'F-plain');
+        },
+      },
+      {
+        label: 'failover with ciphertext content and no encryptedDataKey',
+        source: 'failover',
+        content: 'cipher-kms-aes-256-ct',
+        setup: ({ snapshot }) => {
+          snapshot.setFailover('g/d', 'cipher-kms-aes-256-ct');
+        },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const env = makePipeline();
+      testCase.setup(env);
+      const seen: Array<{
+        dataId: string;
+        group: string;
+        namespace: string;
+        source?: string;
+        content: string;
+        encryptedDataKey?: string;
+      }> = [];
+      env.pipeline.addConfigFilter({
+        name: `stub-${testCase.label}`,
+        order: 1,
+        onResponse: (ctx) => {
+          seen.push({
+            dataId: ctx.dataId,
+            group: ctx.group,
+            namespace: ctx.namespace,
+            source: ctx.source,
+            content: ctx.content,
+            encryptedDataKey: ctx.encryptedDataKey,
+          });
+        },
+      });
+      const received: Array<string | null> = [];
+      env.pipeline.subscribe('d', 'g', (content) => {
+        received.push(content);
+      });
+      await flush();
+
+      assert.strictEqual(seen.length, 1, `${testCase.label}: filter runs once`);
+      assert.deepStrictEqual(
+        seen[0],
+        {
+          dataId: 'd',
+          group: 'g',
+          namespace: 'public',
+          source: testCase.source,
+          content: testCase.content,
+          encryptedDataKey: testCase.encryptedDataKey,
+        },
+        `${testCase.label}: filter context unchanged`,
+      );
+      assert.deepStrictEqual(
+        received,
+        [testCase.content],
+        `${testCase.label}: listener receives the raw record`,
+      );
+      const entry = entryOf(env.pipeline);
+      assert.strictEqual(entry.record?.source, testCase.source, `${testCase.label}: record source`);
+      assert.strictEqual(
+        entry.record?.content,
+        testCase.content,
+        `${testCase.label}: record content`,
+      );
+      assert.strictEqual(
+        entry.record?.encryptedDataKey,
+        testCase.encryptedDataKey,
+        `${testCase.label}: record encryptedDataKey`,
+      );
+      assert.strictEqual(entry.version, 1, `${testCase.label}: single commit`);
+      assert.strictEqual(
+        entry.listeners[0].deliveredMd5,
+        rawContentMd5(testCase.content),
+        `${testCase.label}: delivered md5 uses raw content`,
+      );
+      if (testCase.source === 'snapshot') {
+        assert.strictEqual(env.errors.length, 1, `${testCase.label}: query failure only`);
+        assert(
+          env.errors[0] instanceof NacosConnectionError,
+          `${testCase.label}: connection error`,
+        );
+      } else {
+        assert.deepStrictEqual(env.errors, [], `${testCase.label}: no errors`);
+      }
+      assert.deepStrictEqual(activeDueTimes(env.clock), [], `${testCase.label}: no retry timer`);
     }
   });
 });
