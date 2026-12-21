@@ -76,6 +76,7 @@ describe('ConfigPipeline read path', () => {
 
     assert.strictEqual(result, 'F');
     assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
     assert.deepStrictEqual(localReads, [
       { dataId: 'd', group: 'g', namespace: 'public', source: 'failover' },
     ]);
@@ -191,6 +192,7 @@ describe('ConfigPipeline read path', () => {
     failoverFixture.pipeline.addConfigFilter(failingFilter);
     await assert.rejects(failoverFixture.pipeline.getConfig('d', 'g'), /filter boom/);
     assert.strictEqual(failoverFixture.transport.requests.length, 0);
+    assert.strictEqual(failoverFixture.transport.autoRequests.length, 0);
     assert.deepStrictEqual(failoverFixture.localReads, [
       { dataId: 'd', group: 'g', namespace: 'public', source: 'failover' },
     ]);
@@ -213,6 +215,7 @@ describe('ConfigPipeline read path', () => {
 
     assert.strictEqual(result, 'FO');
     assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
     assert.deepStrictEqual(localReads, [
       { dataId: 'd', group: 'g', namespace: 'public', source: 'failover' },
     ]);
@@ -350,7 +353,7 @@ describe('ConfigPipeline read path', () => {
   it('rawContentMd5: hashes content and maps null to an empty string', () => {
     assert.strictEqual(rawContentMd5(null), '');
     assert.notStrictEqual(rawContentMd5(''), '');
-    assert.strictEqual(rawContentMd5('abc'), rawContentMd5('abc'));
+    assert.strictEqual(rawContentMd5('abc'), '900150983cd24fb0d6963f7d28e17f72');
   });
 
   describe('remove', () => {

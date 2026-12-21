@@ -43,8 +43,10 @@ export class ControlledConfigTransport implements NamingTransportClient {
   connected = true;
   abilities: Record<string, boolean> = {};
   requests: PendingRequest[] = [];
+  /** Calls answered immediately by `autoRespond`, recorded so tests can count them. */
+  autoRequests: ControlledRequest[] = [];
   pushHandlers = new Map<string, NamingPushHandler>();
-  /** When set, requests resolve immediately and are not recorded. */
+  /** When set, requests resolve immediately and are recorded only in `autoRequests`. */
   autoRespond: ((message: any, type: string) => any) | null = null;
   private readonly events = new EventEmitter();
 
@@ -62,6 +64,7 @@ export class ControlledConfigTransport implements NamingTransportClient {
 
   private enqueue<Res = any>(message: any, type: string): Promise<Res> {
     if (this.autoRespond) {
+      this.autoRequests.push({ type, message });
       return Promise.resolve(this.autoRespond(message, type) as Res);
     }
     return new Promise<Res>((resolve, reject) => {
