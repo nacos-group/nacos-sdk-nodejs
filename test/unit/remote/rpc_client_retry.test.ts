@@ -128,7 +128,8 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
       logger,
     });
     await configRpc.rpc.connect();
-    assert.strictEqual(await configProxy.getConfig('unit.data', 'DEFAULT_GROUP'), 'hello');
+    const configRecord = await configProxy.query('unit.data', 'DEFAULT_GROUP');
+    assert.strictEqual(configRecord?.content, 'hello');
     assert.strictEqual(configTransport.requests, 2);
     configRpc.rpc.close();
 

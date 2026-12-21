@@ -261,24 +261,6 @@ export class GrpcConfigProxy extends Base {
     );
   }
 
-  // TEMP compatibility until DataClient migrates (Task 9)
-  async getConfig(dataId: string, group: string, tenant?: string): Promise<string | null> {
-    return (await this.query(dataId, group, tenant))?.content ?? null;
-  }
-
-  // TEMP compatibility until DataClient migrates (Task 9)
-  async addListener(dataId: string, group: string, md5: string, tenant?: string): Promise<void> {
-    const resolvedTenant = tenant != null ? tenant : this._namespace;
-    await this.batchListen([{ dataId, group, tenant: resolvedTenant, md5 }], true);
-  }
-
-  // TEMP compatibility until DataClient migrates (Task 9)
-  async removeListener(dataId: string, group: string, tenant?: string): Promise<void> {
-    const resolvedTenant = tenant != null ? tenant : this._namespace;
-    // The server ignores md5 for un-listen requests.
-    await this.batchListen([{ dataId, group, tenant: resolvedTenant, md5: '' }], false);
-  }
-
   close(): void {
     this._transportClient.removeServerPushHandler('ConfigChangeNotifyRequest');
   }

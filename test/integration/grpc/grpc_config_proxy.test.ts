@@ -71,10 +71,10 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
     await sleep(500);
 
-    const content = await proxy.getConfig(dataId, group);
+    const record = await proxy.query(dataId, group);
     assert(
-      content === 'grpc_test=hello',
-      `getConfig should return published content, got: ${content}`,
+      record !== null && record.content === 'grpc_test=hello',
+      `query should return published content, got: ${record ? record.content : record}`,
     );
   });
 
@@ -88,10 +88,10 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
     await sleep(500);
 
-    const content = await proxy.getConfig(dataId, group);
+    const record = await proxy.query(dataId, group);
     assert(
-      content === 'grpc_test=updated',
-      `getConfig should return updated content, got: ${content}`,
+      record !== null && record.content === 'grpc_test=updated',
+      `query should return updated content, got: ${record ? record.content : record}`,
     );
   });
 
@@ -103,12 +103,13 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
     await sleep(500);
 
-    const content = await proxy.getConfig(dataId, group);
-    // 配置删除后服务端返回 CONFIG_NOT_FOUND(errorCode=300)，getConfig 契约为 string|null，
+    const record = await proxy.query(dataId, group);
+    // 配置删除后服务端返回 CONFIG_NOT_FOUND(errorCode=300)，query 契约为 ServerConfigRecord|null，
     // not-found 归一为 null；兼容个别服务端 200+空串，二者都表示“无内容”。
+    const content = record ? record.content : null;
     assert(
       content === '' || content === null,
-      `getConfig after remove should return empty or null (config-not-found), got: ${content}`,
+      `query after remove should return empty or null (config-not-found), got: ${content}`,
     );
   });
 
@@ -121,8 +122,8 @@ describe('test/grpc_config_proxy.test.ts', () => {
     await sleep(500);
 
     // Get initial MD5
-    const initial = await proxy.getConfig(listenDataId, group);
-    assert(initial === 'initial=value');
+    const initial = await proxy.query(listenDataId, group);
+    assert(initial !== null && initial.content === 'initial=value');
 
     // Listen for changes
     const changes: any[] = [];
@@ -134,7 +135,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
     const crypto = require('crypto');
     const md5 = crypto.createHash('md5').update('initial=value').digest('hex');
-    await proxy.addListener(listenDataId, group, md5);
+    await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5 }], true);
     console.log('[TEST] listener added with md5:', md5);
 
     await sleep(1000);
@@ -153,7 +154,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
     assert(changes[0].dataId === listenDataId);
 
     // Cleanup
-    await proxy.removeListener(listenDataId, group);
+    await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5: '' }], false);
     await proxy.remove(listenDataId, group);
   });
 });

@@ -16,6 +16,7 @@
  */
 
 import type { CommonClientOptions } from '../common/options';
+import type { ConfigFilter } from './config_filter';
 
 /** Receives configuration content, or null when the configuration is absent. */
 export type ConfigListener = (content: string | null) => unknown;
@@ -72,6 +73,13 @@ export interface BaseClient extends IClientWorker {
    * @returns {Promise<boolean>} true | false
    */
   removeToAllUnit(dataId: string, group: string): Promise<boolean>;
+
+  /**
+   * Registers a configuration filter on the gRPC transport.
+   * Throws NacosUnsupportedError on the HTTP transport.
+   * @param {ConfigFilter} filter - filter to register
+   */
+  addConfigFilter(filter: ConfigFilter): void;
 }
 
 /**
