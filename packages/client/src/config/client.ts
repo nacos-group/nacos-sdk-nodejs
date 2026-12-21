@@ -417,8 +417,7 @@ export class DataClient extends Base implements BaseClient {
         dataId,
         group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
-        content,
-        options && options.type,
+        { content, type: options && options.type },
       );
     }
     const client = this.getClient(options);
@@ -454,8 +453,7 @@ export class DataClient extends Base implements BaseClient {
         dataId,
         group,
         this.configuration.get(ClientOptionKeys.NAMESPACE),
-        content,
-        options && options.type,
+        { content, type: options && options.type },
         casMd5,
       );
     }

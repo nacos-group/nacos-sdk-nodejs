@@ -126,8 +126,7 @@ describe('test/publish_config_cas.test.ts', () => {
         'cas-data-id',
         'cas-group',
         'public',
-        'content-v2',
-        undefined,
+        { content: 'content-v2' },
         'md5-of-v1',
       );
       assert(success === true);
@@ -137,7 +136,7 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should not set casMd5 when absent', async () => {
-      await proxy.publishSingle('cas-data-id', 'cas-group', 'public', 'content-v1');
+      await proxy.publishSingle('cas-data-id', 'cas-group', 'public', { content: 'content-v1' });
       assert(!('casMd5' in capturedRequests[0].request));
     });
 
@@ -148,8 +147,7 @@ describe('test/publish_config_cas.test.ts', () => {
         'cas-data-id',
         'cas-group',
         'public',
-        'content-v2',
-        undefined,
+        { content: 'content-v2' },
         'stale-md5',
       );
       assert(success === false);
@@ -199,7 +197,8 @@ describe('test/publish_config_cas.test.ts', () => {
       assert(success === true);
       assert(capturedArgs);
       assert(capturedArgs[0] === 'cas-data-id');
-      assert(capturedArgs[5] === 'md5-of-v1');
+      assert(capturedArgs[3].content === 'content-v2');
+      assert(capturedArgs[4] === 'md5-of-v1');
     });
 
     it('should delegate to worker with casMd5 in options', async () => {
@@ -310,7 +309,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('ERR-01: publishSingle rejects and preserves server fields on failure', async () => {
       response = { resultCode: 500, errorCode: 500, message: 'server rejected' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }),
         (error: unknown) =>
           error instanceof NacosServerError &&
           !(error instanceof NacosAuthError) &&
@@ -323,7 +322,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('ERR-08: publishConfigCas rejects non-conflict failures instead of resolving false', async () => {
       response = { resultCode: 500, errorCode: 500, message: 'internal error' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5'),
         NacosServerError,
       );
     });
@@ -335,7 +334,7 @@ describe('test/publish_config_cas.test.ts', () => {
         message: 'caused: Cas publish fail, server md5 may have changed.;',
       };
       assert.strictEqual(
-        await proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5'),
+        await proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5'),
         false,
       );
     });
@@ -348,7 +347,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('AUTH-05: authentication failures surface as NacosAuthError', async () => {
       response = { resultCode: 403, errorCode: 403, message: 'forbidden' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }),
         NacosAuthError,
       );
       await assert.rejects(() => proxy.remove('d', 'g', 'public'), NacosAuthError);
@@ -433,7 +432,7 @@ describe('test/publish_config_cas.test.ts', () => {
         logger: console,
       });
 
-      const success = await proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5');
+      const success = await proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5');
 
       assert.strictEqual(success, false);
       assert.strictEqual(transport.attempts, 2);

@@ -64,7 +64,9 @@ describe('test/grpc_config_proxy.test.ts', () => {
   it('should publish and get config via gRPC', async function () {
     this.timeout(10000);
 
-    const published = await proxy.publishSingle(dataId, group, 'public', 'grpc_test=hello');
+    const published = await proxy.publishSingle(dataId, group, 'public', {
+      content: 'grpc_test=hello',
+    });
     assert(published === true, 'publish should return true');
 
     await sleep(500);
@@ -79,7 +81,9 @@ describe('test/grpc_config_proxy.test.ts', () => {
   it('should update config via gRPC', async function () {
     this.timeout(10000);
 
-    const updated = await proxy.publishSingle(dataId, group, 'public', 'grpc_test=updated');
+    const updated = await proxy.publishSingle(dataId, group, 'public', {
+      content: 'grpc_test=updated',
+    });
     assert(updated === true);
 
     await sleep(500);
@@ -113,7 +117,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
     const listenDataId = 'nodejs.grpc.listen.test';
 
     // Publish initial config
-    await proxy.publishSingle(listenDataId, group, 'public', 'initial=value');
+    await proxy.publishSingle(listenDataId, group, 'public', { content: 'initial=value' });
     await sleep(500);
 
     // Get initial MD5
@@ -136,7 +140,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
     await sleep(1000);
 
     // Update config to trigger change notification
-    await proxy.publishSingle(listenDataId, group, 'public', 'updated=value');
+    await proxy.publishSingle(listenDataId, group, 'public', { content: 'updated=value' });
     console.log('[TEST] config updated, waiting for push...');
 
     await sleep(5000);

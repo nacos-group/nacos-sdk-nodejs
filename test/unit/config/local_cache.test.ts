@@ -461,7 +461,7 @@ describe('test/local_cache.test.ts', () => {
       const client = createGrpcClient();
       const published: string[] = [];
       mm((client as any)._grpcConfigProxy, 'publishSingle', async (...args: any[]) => {
-        published.push(args[3]);
+        published.push(args[3].content);
         return true;
       });
       mm((client as any)._grpcConfigProxy, 'getConfig', async () => '');
@@ -1321,11 +1321,15 @@ describe('test/local_cache.test.ts', () => {
       });
     }
 
-    it('P2-2: returns content on resultCode 200 (empty string allowed)', async () => {
+    it('P2-2: returns content record on resultCode 200 (empty string allowed)', async () => {
       const empty = makeProxy(() => ({ resultCode: 200, content: '' }));
-      assert((await empty.getConfig('d', 'g')) === '');
+      const emptyRecord = await empty.query('d', 'g');
+      assert(emptyRecord);
+      assert(emptyRecord.content === '');
       const some = makeProxy(() => ({ resultCode: 200, content: 'hello' }));
-      assert((await some.getConfig('d', 'g')) === 'hello');
+      const someRecord = await some.query('d', 'g');
+      assert(someRecord);
+      assert(someRecord.content === 'hello');
     });
 
     it('P2-2: returns null on errorCode 300 (config not found)', async () => {
@@ -1334,7 +1338,7 @@ describe('test/local_cache.test.ts', () => {
         errorCode: 300,
         message: 'config data not exist',
       }));
-      const ret = await proxy.getConfig('d', 'g');
+      const ret = await proxy.query('d', 'g');
       assert(ret === null);
     });
 
@@ -1346,7 +1350,7 @@ describe('test/local_cache.test.ts', () => {
       }));
       let err: any;
       try {
-        await proxy.getConfig('d', 'g');
+        await proxy.query('d', 'g');
       } catch (e) {
         err = e;
       }
@@ -1364,7 +1368,7 @@ describe('test/local_cache.test.ts', () => {
       }));
       let err: any;
       try {
-        await proxy.getConfig('d', 'g');
+        await proxy.query('d', 'g');
       } catch (e) {
         err = e;
       }
