@@ -192,6 +192,33 @@ export class ConfigPipeline {
     });
   }
 
+  /**
+   * Publishes a config after running the `onPublish` filter hooks. Resolves
+   * true on success and propagates server or filter failures.
+   */
+  async publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    type?: string,
+  ): Promise<boolean> {
+    return await this._publish(dataId, group, content, type, undefined);
+  }
+
+  /**
+   * Publishes a config with an expected MD5 after running the `onPublish`
+   * filter hooks. Resolves false when the server reports a CAS conflict.
+   */
+  async publishConfigCas(
+    dataId: string,
+    group: string,
+    content: string,
+    casMd5: string,
+    type?: string,
+  ): Promise<boolean> {
+    return await this._publish(dataId, group, content, type, casMd5);
+  }
+
   /** Stops the pipeline and releases filters and in-flight transforms. */
   close(): void {
     if (this._closed) return;
@@ -226,6 +253,37 @@ export class ConfigPipeline {
     } finally {
       this._activeControllers.delete(controller);
     }
+  }
+
+  private async _publish(
+    dataId: string,
+    group: string,
+    content: string,
+    type: string | undefined,
+    casMd5: string | undefined,
+  ): Promise<boolean> {
+    const controller = new AbortController();
+    this._activeControllers.add(controller);
+    let transformed: { content: string; encryptedDataKey?: string };
+    try {
+      transformed = await this._filters.runOnPublish(
+        { dataId, group, namespace: this._namespace, content },
+        controller.signal,
+      );
+    } finally {
+      this._activeControllers.delete(controller);
+    }
+    return await this._proxy.publishSingle(
+      dataId,
+      group,
+      this._namespace,
+      {
+        content: transformed.content,
+        encryptedDataKey: transformed.encryptedDataKey,
+        type,
+      },
+      casMd5,
+    );
   }
 
   private async _saveSnapshot(
