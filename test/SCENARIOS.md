@@ -40,7 +40,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-01 | Invalid options | The constructor throws. | U | beta | Impl 3 | Pending |
 | LC-02 | Server available | `ready()` resolves for both clients. | I | beta | Impl 3 | Partial |
 | LC-03 | Naming, server unreachable | `ready()` rejects. | U | beta | Impl 3.1 | Pending |
-| LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Pending |
+| LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Covered |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
 | LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
@@ -192,71 +192,81 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-01 | Publish, then read | The content is returned. | I | beta | Impl 5.1 | Covered |
 | CFG-02 | Remove, then read | Resolves `null`. | I | beta | Impl 5.1 | Covered |
 | CFG-03 | Remove a missing config | Resolves `true`. | I | beta | Impl 5.1 | Covered |
-| CFG-04 | Failover file exists | Wins over the server, and `localRead` is emitted. | U | rc | Config 4 | Partial |
-| CFG-05 | Server query succeeds | The snapshot is updated. | U | rc | Config 4 | Partial |
-| CFG-06 | Server confirms missing | Resolves `null`, and the snapshot is removed. | U | rc | Config 4 | Partial |
-| CFG-07 | Query fails, snapshot present | The snapshot is served, and `localRead` is emitted. | U | rc | Config 4 | Partial |
-| CFG-08 | Query fails, no snapshot | Rejects. | U | rc | Config 4 | Partial |
-| CFG-09 | 401 or 403 with a snapshot present | Rejects, and the snapshot is not used. | U | rc | Config 4 | Pending |
-| CFG-10 | Filter fails on read | Rejects, and no other source is tried. | U | rc | Config 4 | Pending |
-| CFG-11 | Change push | Query, then deliver. | U, I | rc | Config 6 | Partial |
-| CFG-12 | `changedConfigs` in a listen response | Each changed key is queried. | U | rc | Config 6 | Pending |
-| CFG-13 | Overlapping queries, either order | Only the newest commits. | U | rc | Config 6 | Partial |
-| CFG-14 | Periodic check and full sync | Run at 5 seconds and 3 minutes. | U | rc | Config 6 | Pending |
-| CFG-15 | Entry using failover | Is not probed, and pushes are ignored. | U | rc | Config 6 | Partial |
-| CFG-16 | Query fails during sync | The record is unchanged and the entry stays not consistent. | U | rc | Config 6 | Partial |
-| CFG-17 | Server returns empty content, then is down after a restart | The empty string is served from the snapshot. | U | rc | Config 5 | Pending |
-| CFG-18 | Config changes between `''` and missing | Each change is delivered, as `''` and `null`. | U | rc | Config 9.6 | Pending |
-| CFG-19 | Authorization rejected, failover file present | The failover content is served. | U | rc | Config 4 | Pending |
-| CFG-20 | `S -> F -> S`, server unchanged | Listener receives S, F, S. | U | rc | Config 12 | Pending |
-| CFG-21 | `S -> F1 -> F2 -> S` | Listener receives S, F1, F2, S. | U | rc | Config 12 | Pending |
-| CFG-22 | `F` has the same md5 as `S` | No extra callback, and no stale marker. | U | rc | Config 12 | Pending |
-| CFG-23 | Failover removed, server down | `F` stays effective. Recovery follows when the server returns. | U | rc | Config 12 | Partial |
-| CFG-24 | Server config deleted during failover | After failover ends, the listener receives `null`. | U | rc | Config 12 | Pending |
-| CFG-25 | Filter fails, second listener joins, filter recovers | Both receive the value with no new publish. | U | rc | Config 12 | Pending |
-| CFG-26 | Slow filter for A, newer B commits, either order | The listener receives B. | U | rc | Config 12 | Pending |
-| CFG-27 | Failed A, newer B with another data key | A's retry is cancelled, and the listener ends on B. | U | rc | Config 12 | Pending |
-| CFG-28 | Filter pending, failover appears | `F` is delivered at once. The late result does not replace it. | U | rc | Config 12 | Pending |
-| CFG-29 | Remove one listener during a retry | The others still recover. | U | rc | Config 12 | Pending |
-| CFG-30 | Remove the last listener, or `close()`, during a retry | Timers are cleared, and late results are silent. | U | rc | Config 12 | Partial |
-| CFG-31 | Unsubscribe and subscribe during a filter call | The new subscription gets the value exactly once. | U | rc | Config 12 | Pending |
-| CFG-32 | One listener throws | Others receive the value. The failed one stays due. | U | rc | Config 9.2 | Partial |
-| CFG-35 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | U | rc | Config 9.3 | Pending |
-| CFG-36 | Same, with the filter failing first | Two cases. (a) The filter fails once and recovers; both callbacks succeed and each is invoked once. (b) The filter fails, then L1 rejects once and succeeds on retry; L1 is invoked twice and succeeds once, L2 is invoked once and succeeds once. Invocations and successful deliveries are counted separately. | U | rc | Config 9.3 | Pending |
-| CFG-37 | Same, newer value before the retry | The failed listener receives only the newer value. | U | rc | Config 9.3 | Pending |
-| CFG-38 | Same, config deleted before the retry | The failed listener receives `null`. | U | rc | Config 9.3 | Pending |
-| CFG-39 | Same, failover appears before the retry | The failed listener receives `F`. | U | rc | Config 9.3 | Pending |
-| CFG-33 | Disconnect, config changes, reconnect | The listener receives the change. | U, R | rc | Config 12 | Pending |
-| CFG-34 | Snapshot write fails, then the server is down | The previous complete record is used. | U | rc | Config 12 | Pending |
-| CFG-40 | Filter order | Ascending `order`, then order of addition. | U | rc | Config 8 | Pending |
-| CFG-41 | Filter with a duplicate name | Ignored. | U | rc | Config 8 | Pending |
-| CFG-42 | `onPublish` fails | The call rejects and nothing is sent. | U | rc | Config 8 | Pending |
-| CFG-43 | `onResponse` for each source | Runs with the right `source`. | U | rc | Config 8 | Pending |
-| CFG-44 | Transformed content | Never reaches a snapshot or the cache entry. | U | rc | Config 2 | Pending |
-| CFG-45 | Several listeners, one version | The filter runs once per attempt. | U | rc | Config 9 | Pending |
-| CFG-46 | `close()` with filters | Aborts running filters and calls `close` on each. | U | rc | Config 10 | Pending |
-| CFG-47 | Non-retryable filter failure | No retry until `version` changes. | U | rc | Config 9.2 | Pending |
-| CFG-48 | Retry delay | Starts at 1 second, caps at 60 seconds, and resets on a new `version`. | U | rc | Config 9.3 | Pending |
-| CFG-49 | Listener busy, versions change | It receives only the latest when it finishes. | U | rc | Config 9.1 | Pending |
-| CFG-50 | New listener, existing entry | Receives the current value without a new read. Others are undisturbed. | U | rc | Config 9.5 | Partial |
-| CFG-51 | New listener, server confirms the config is missing | Receives `null` once, and no filter runs. A network failure with no snapshot is covered by CFG-64. | U | rc | Config 9.5 | Pending |
-| CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Pending |
-| CFG-53 | Remote add and remove for one key | Reach the server in order. | U | rc | Config 10 | Partial |
-| CFG-54 | Failed listener removed before the retry | It is not called again, and the other listener is unaffected. | U | rc | Config 9.3 | Pending |
-| CFG-55 | `close()` before a listener retry | No callback. Timers are cleared. | U | rc | Config 10 | Pending |
-| CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Pending |
-| CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Pending |
-| CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Pending |
-| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Pending |
-| CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair. | U | rc | Config 11 | Pending |
-| CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Pending |
-| CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Pending |
-| CFG-63 | New listener, network fails, snapshot present | The snapshot is effective, filters run, the listener receives it once, and `localRead` is emitted. After recovery the server value is committed and delivered when it differs. | U, R | rc | Config 9.5 | Pending |
-| CFG-64 | New listener, network fails, no snapshot | The listener is not called and the failure goes to `error`. On connect or periodic sync the entry is queried directly; the first successful query delivers the first callback. | U, R | rc | Config 6, 9.5 | Pending |
-| CFG-65 | New listener, 401 or 403, snapshot present | The snapshot is not used, the listener is not called, and the failure goes to `error`. | U | rc | Config 9.5 | Pending |
-| CFG-66 | New listener, 401 or 403, failover present | The failover content is effective, filters run, and the listener receives it once. | U | rc | Config 9.5 | Pending |
-| CFG-67 | New listener, server returns empty content | The listener receives `''` once, filters run, and it is distinct from `null`. | U | rc | Config 9.5 | Pending |
-| CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Pending |
+| CFG-04 | Failover file exists | Wins over the server, and `localRead` is emitted. | U | rc | Config 4 | Covered |
+| CFG-05 | Server query succeeds | The snapshot is updated. | U | rc | Config 4 | Covered |
+| CFG-06 | Server confirms missing | Resolves `null`, and the snapshot is removed. | U | rc | Config 4 | Covered |
+| CFG-07 | Query fails, snapshot present | The snapshot is served, and `localRead` is emitted. | U | rc | Config 4 | Covered |
+| CFG-08 | Query fails, no snapshot | Rejects. | U | rc | Config 4 | Covered |
+| CFG-09 | 401 or 403 with a snapshot present | Rejects, and the snapshot is not used. | U | rc | Config 4 | Covered |
+| CFG-10 | Filter fails on read | Rejects, and no other source is tried. | U | rc | Config 4 | Covered |
+| CFG-11 | Change push | Query, then deliver. | U, I | rc | Config 6 | Covered |
+| CFG-12 | `changedConfigs` in a listen response | Each changed key is queried. | U | rc | Config 6 | Covered |
+| CFG-13 | Overlapping queries, either order | Only the newest commits. | U | rc | Config 6 | Covered |
+| CFG-14 | Periodic check and full sync | Run at 5 seconds and 3 minutes. | U | rc | Config 6 | Covered |
+| CFG-15 | Entry using failover | Is not probed, and pushes are ignored. | U | rc | Config 6 | Covered |
+| CFG-16 | Query fails during sync | The record is unchanged and the entry stays not consistent. | U | rc | Config 6 | Covered |
+| CFG-17 | Server returns empty content, then is down after a restart | The empty string is served from the snapshot. | U | rc | Config 5 | Covered |
+| CFG-18 | Config changes between `''` and missing | Each change is delivered, as `''` and `null`. | U | rc | Config 9.6 | Covered |
+| CFG-19 | Authorization rejected, failover file present | The failover content is served. | U | rc | Config 4 | Covered |
+| CFG-20 | `S -> F -> S`, server unchanged | Listener receives S, F, S. | U | rc | Config 12 | Covered |
+| CFG-21 | `S -> F1 -> F2 -> S` | Listener receives S, F1, F2, S. | U | rc | Config 12 | Covered |
+| CFG-22 | `F` has the same md5 as `S` | No extra callback, and no stale marker. | U | rc | Config 12 | Covered |
+| CFG-23 | Failover removed, server down | `F` stays effective. Recovery follows when the server returns. | U | rc | Config 12 | Covered |
+| CFG-24 | Server config deleted during failover | After failover ends, the listener receives `null`. | U | rc | Config 12 | Covered |
+| CFG-25 | Filter fails, second listener joins, filter recovers | Both receive the value with no new publish. | U | rc | Config 12 | Covered |
+| CFG-26 | Slow filter for A, newer B commits, either order | The listener receives B. | U | rc | Config 12 | Covered |
+| CFG-27 | Failed A, newer B with another data key | A's retry is cancelled, and the listener ends on B. | U | rc | Config 12 | Covered |
+| CFG-28 | Filter pending, failover appears | `F` is delivered at once. The late result does not replace it. | U | rc | Config 12 | Covered |
+| CFG-29 | Remove one listener during a retry | The others still recover. | U | rc | Config 12 | Covered |
+| CFG-30 | Remove the last listener, or `close()`, during a retry | Timers are cleared, and late results are silent. | U | rc | Config 12 | Covered |
+| CFG-31 | Unsubscribe and subscribe during a filter call | The new subscription gets the value exactly once. | U | rc | Config 12 | Covered |
+| CFG-32 | One listener throws | Others receive the value. The failed one stays due. | U | rc | Config 9.2 | Covered |
+| CFG-35 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | U | rc | Config 9.3 | Covered |
+| CFG-36 | Same, with the filter failing first | Two cases. (a) The filter fails once and recovers; both callbacks succeed and each is invoked once. (b) The filter fails, then L1 rejects once and succeeds on retry; L1 is invoked twice and succeeds once, L2 is invoked once and succeeds once. Invocations and successful deliveries are counted separately. | U | rc | Config 9.3 | Covered |
+| CFG-37 | Same, newer value before the retry | The failed listener receives only the newer value. | U | rc | Config 9.3 | Covered |
+| CFG-38 | Same, config deleted before the retry | The failed listener receives `null`. | U | rc | Config 9.3 | Covered |
+| CFG-39 | Same, failover appears before the retry | The failed listener receives `F`. | U | rc | Config 9.3 | Covered |
+| CFG-33 | Disconnect, config changes, reconnect | The listener receives the change. | U, R | rc | Config 12 | Partial |
+| CFG-34 | Snapshot write fails, then the server is down | The previous complete record is used. | U | rc | Config 12 | Covered |
+| CFG-40 | Filter order | Ascending `order`, then order of addition. | U | rc | Config 8 | Covered |
+| CFG-41 | Filter with a duplicate name | Ignored. | U | rc | Config 8 | Covered |
+| CFG-42 | `onPublish` fails | The call rejects and nothing is sent. | U | rc | Config 8 | Covered |
+| CFG-43 | `onResponse` for each source | Runs with the right `source`. | U | rc | Config 8 | Covered |
+| CFG-44 | Transformed content | Never reaches a snapshot or the cache entry. | U | rc | Config 2 | Covered |
+| CFG-45 | Several listeners, one version | The filter runs once per attempt. | U | rc | Config 9 | Covered |
+| CFG-46 | `close()` with filters | Aborts running filters and calls `close` on each. | U | rc | Config 10 | Covered |
+| CFG-47 | Non-retryable filter failure | No retry until `version` changes. | U | rc | Config 9.2 | Covered |
+| CFG-48 | Retry delay | Starts at 1 second, caps at 60 seconds, and resets on a new `version`. | U | rc | Config 9.3 | Covered |
+| CFG-49 | Listener busy, versions change | It receives only the latest when it finishes. | U | rc | Config 9.1 | Covered |
+| CFG-50 | New listener, existing entry | Receives the current value without a new read. Others are undisturbed. | U | rc | Config 9.5 | Covered |
+| CFG-51 | New listener, server confirms the config is missing | Receives `null` once, and no filter runs. A network failure with no snapshot is covered by CFG-64. | U | rc | Config 9.5 | Covered |
+| CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Partial |
+| CFG-53 | Remote add and remove for one key | Reach the server in order. | U | rc | Config 10 | Covered |
+| CFG-54 | Failed listener removed before the retry | It is not called again, and the other listener is unaffected. | U | rc | Config 9.3 | Covered |
+| CFG-55 | `close()` before a listener retry | No callback. Timers are cleared. | U | rc | Config 10 | Covered |
+| CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Covered |
+| CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Covered |
+| CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Covered |
+| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Partial |
+| CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair. | U | rc | Config 11 | Covered |
+| CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Covered |
+| CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Covered |
+| CFG-63 | New listener, network fails, snapshot present | The snapshot is effective, filters run, the listener receives it once, and `localRead` is emitted. After recovery the server value is committed and delivered when it differs. | U, R | rc | Config 9.5 | Partial |
+| CFG-64 | New listener, network fails, no snapshot | The listener is not called and the failure goes to `error`. On connect or periodic sync the entry is queried directly; the first successful query delivers the first callback. | U, R | rc | Config 6, 9.5 | Partial |
+| CFG-65 | New listener, 401 or 403, snapshot present | The snapshot is not used, the listener is not called, and the failure goes to `error`. | U | rc | Config 9.5 | Covered |
+| CFG-66 | New listener, 401 or 403, failover present | The failover content is effective, filters run, and the listener receives it once. | U | rc | Config 9.5 | Covered |
+| CFG-67 | New listener, server returns empty content | The listener receives `''` once, filters run, and it is distinct from `null`. | U | rc | Config 9.5 | Covered |
+| CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Covered |
+
+Config rows marked `Partial` have specific limits. `CFG-33`, `CFG-63`, and `CFG-64` cover
+their unit layer in CI (`config_pipeline_sync.test.ts` and
+`config_pipeline_subscribe.test.ts`), but the reliability job that restarts a real server is
+not part of default CI. `CFG-52` and `CFG-59` have no test carrying those scenario IDs:
+deletion delivery is asserted inside the `CFG-38`, `CFG-24`, and `CFG-11` tests, and filter
+pass-through of records with and without `encryptedDataKey` from each source is only
+exercised indirectly by the `CFG-43`, `CFG-60`, `CFG-61`, and `CFG-27` tests. `CFG-11` and
+`CFG-68` are `Covered` because their unit tests and the real-server cases in
+`test/integration/grpc/config_pipeline.test.ts` run in CI.
 
 ## Encryption
 
@@ -392,10 +402,15 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 | MIG-01 | 2.6.x usage with only the package changed | Config and naming work on the default transport. | I | rc | Impl 9.1 | Pending |
 | MIG-02 | gRPC port not reachable | `ready()` fails as defined for each client. | I | rc | Impl 9.1 | Pending |
 | MIG-03 | `transport: 'http'` | Writes, legacy APIs, and listeners behave as in 2.6.3. | I | rc | Impl 9.1 | Partial |
-| MIG-04 | Snapshot written by 2.6.3 | 3.0 reads it, including an empty file. | U | rc | Config 5 | Pending |
+| MIG-04 | Snapshot written by 2.6.3 | 3.0 reads it, including an empty file. | U | rc | Config 5 | Covered |
 | MIG-05 | `publishSingle`, `remove` on gRPC | `true` on success and rejection on failure, as in 2.6.3. | U | rc | Impl 9.1 | Pending |
-| MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Pending |
+| MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Covered |
 | MIG-07 | Several instances of one service on gRPC | Both stay, as in 2.6.3 over HTTP. | I | rc | Impl 9.1 | Covered |
+
+`MIG-04` and `MIG-06` are `Covered`: `test/unit/config/snapshot_record.test.ts` checks the
+2.6.x-compatible snapshot layout and reads an empty snapshot file as empty content, while
+first delivery and deletion on gRPC are verified by the `CFG-50`, `CFG-51`, `CFG-62`,
+`CFG-63`, `CFG-38`, and `CFG-11` tests.
 
 ## Packaging
 
