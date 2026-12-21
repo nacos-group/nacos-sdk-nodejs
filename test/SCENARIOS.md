@@ -258,8 +258,8 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-67 | New listener, server returns empty content | The listener receives `''` once, filters run, and it is distinct from `null`. | U | rc | Config 9.5 | Covered |
 | CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Covered |
 
-Config rows marked `Partial` have specific limits. `CFG-33`, `CFG-63`, and `CFG-64` cover
-their unit layer in CI (`config_pipeline_sync.test.ts` and
+Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
+layer is covered in CI (`config_pipeline_sync.test.ts` and
 `config_pipeline_subscribe.test.ts`), but the reliability job that restarts a real server is
 not part of default CI. `CFG-52` has a dedicated test in
 `config_pipeline_delivery.test.ts` verifying that a confirmed deletion delivers `null` to
