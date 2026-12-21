@@ -296,6 +296,48 @@ describe('public config client pipeline wiring', () => {
     }
   });
 
+  it('ignores subscribe after close for the public client and DataClient', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const dataClient = dataClientOf(client);
+      const transport = transportOf(client);
+      const pipeline = dataClient._pipeline;
+      client.close();
+
+      const requests: string[] = [];
+      mm(transport, 'request', async (_message: unknown, type: string) => {
+        requests.push(type);
+        return { resultCode: 200, content: 'unexpected' };
+      });
+      mm(transport, 'isConnected', () => true);
+      const deliveries: Array<string | null> = [];
+      const listener = (content: string | null): void => {
+        deliveries.push(content);
+      };
+
+      assert.strictEqual(
+        client.subscribe({ dataId: 'closed-data-id', group: 'DEFAULT_GROUP' }, listener),
+        client,
+      );
+      assert.strictEqual(
+        dataClient.subscribe({ dataId: 'closed-direct-id', group: 'DEFAULT_GROUP' }, listener),
+        dataClient,
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.deepStrictEqual(deliveries, [], 'a post-close subscribe delivers nothing');
+      assert.deepStrictEqual(requests, [], 'no transport request after close');
+      assert.strictEqual(pipeline._entries.size, 0, 'no subscription record after close');
+      assert.strictEqual(pipeline._periodicTimer, null, 'no periodic timer after close');
+      assert.strictEqual(pipeline._fullSyncTimer, null, 'no full sync timer after close');
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
   it('exports ConfigFilter types and the LISTENER_BLOCKED error code', () => {
     assert.strictEqual(NacosErrorCode.LISTENER_BLOCKED, 'NACOS_LISTENER_BLOCKED');
     const readContent = (context: ConfigFilterContext): string => context.content;

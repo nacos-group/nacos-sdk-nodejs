@@ -38,7 +38,7 @@ import { HttpAgent } from './http_agent';
 import { Configuration } from './configuration';
 import { GrpcConfigProxy } from './grpc_config_proxy';
 import { ConfigPipeline } from './config_pipeline';
-import { ConfigFilter } from './config_filter';
+import type { ConfigFilter } from './config_filter';
 import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
@@ -152,7 +152,7 @@ export class DataClient extends Base implements BaseClient {
       this._grpcConfigProxy.on(
         'configChanged',
         ({ dataId, group, tenant }: { dataId: string; group: string; tenant?: string }) => {
-          // Emit so subscribers can be notified
+          // Forward the event for public listeners; the pipeline delivers subscriptions.
           this.emit('configChanged', { dataId, group, tenant });
         },
       );
@@ -249,7 +249,7 @@ export class DataClient extends Base implements BaseClient {
   subscribe(info: CommonInputOptions, listener: ConfigListener): this {
     const { dataId, group } = info;
     checkParameters(dataId, group);
-    // 已关闭：subscribe 直接 no-op —— 不新增 listener / 不启动 watcher / 不发起 get / addListener
+    // 已关闭：subscribe 直接 no-op，不新增订阅、不发起查询或 listen 请求、不注册定时器
     if (this._closed) {
       return this;
     }

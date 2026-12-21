@@ -410,6 +410,25 @@ describe('ConfigPipeline subscription seeding and first delivery', () => {
     assert.deepStrictEqual([...received], ['v', 'v']);
   });
 
+  it('ignores subscribe after close without requests, listeners, callbacks or timers', async () => {
+    const { pipeline, transport, clock, errors } = makePipeline();
+    pipeline.close();
+    const timersBefore = clock.timers.length;
+    const received: Array<string | null> = [];
+
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(received, []);
+    assert.deepStrictEqual(errors, []);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.strictEqual(clock.timers.length, timersBefore);
+    assert.strictEqual(entriesOf(pipeline).size, 0);
+  });
+
   it('CFG-50 lifecycle: unsubscribe before seeding drops the query result', async () => {
     const { pipeline, transport, errors } = makePipeline();
     const received: Array<string | null> = [];
