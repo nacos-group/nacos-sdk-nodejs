@@ -24,6 +24,8 @@ export type {
   ConfigHttpAgentOptions,
   ConfigHttpAgent,
   ConfigResponseDecoder,
+  ConfigFilter,
+  ConfigFilterContext,
 } from './config';
 export { NacosNamingClient, Instance, ServiceInfo } from './naming';
 export type {

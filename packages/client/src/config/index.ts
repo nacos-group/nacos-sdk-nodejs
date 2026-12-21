@@ -41,6 +41,7 @@ export type {
   ConfigHttpAgent,
   ConfigResponseDecoder,
 } from './interface';
+export type { ConfigFilter, ConfigFilterContext } from './config_filter';
 
 interface ConfigClientRuntime extends EventEmitter {
   options: ClientOptions;
