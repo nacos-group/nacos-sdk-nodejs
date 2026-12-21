@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as crypto from 'crypto';
 import { GrpcClient } from '../../../packages/client/src/remote/grpc_client';
 import { RpcClient } from '../../../packages/client/src/remote/rpc_client';
 import { RpcTransportClient } from '../../../packages/client/src/remote/rpc_transport_client';
@@ -6,8 +7,23 @@ import { ServerListProvider } from '../../../packages/client/src/remote/server_l
 import { normalizeCommonOptions } from '../../../packages/client/src/common/options';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 
-const { sleep } = require('mz-modules');
 const logger = console;
+
+async function waitUntil(
+  check: () => Promise<boolean> | boolean,
+  description: string,
+  timeout = 15000,
+  interval = 100,
+): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await check()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+  throw new Error(`timed out after ${timeout}ms waiting for ${description}`);
+}
 
 describe('test/grpc_config_proxy.test.ts', () => {
   let connection: RpcClient;
@@ -42,7 +58,6 @@ describe('test/grpc_config_proxy.test.ts', () => {
       },
     });
     await connection.connect();
-    await sleep(500);
     transportClient = new RpcTransportClient(connection);
     proxy = new GrpcConfigProxy({
       transportClient,
@@ -62,15 +77,17 @@ describe('test/grpc_config_proxy.test.ts', () => {
   });
 
   it('should publish and get config via gRPC', async function () {
-    this.timeout(10000);
+    this.timeout(20000);
 
     const published = await proxy.publishSingle(dataId, group, 'public', {
       content: 'grpc_test=hello',
     });
     assert(published === true, 'publish should return true');
 
-    await sleep(500);
-
+    await waitUntil(
+      async () => (await proxy.query(dataId, group))?.content === 'grpc_test=hello',
+      'published content to be readable',
+    );
     const record = await proxy.query(dataId, group);
     assert(
       record !== null && record.content === 'grpc_test=hello',
@@ -79,15 +96,17 @@ describe('test/grpc_config_proxy.test.ts', () => {
   });
 
   it('should update config via gRPC', async function () {
-    this.timeout(10000);
+    this.timeout(20000);
 
     const updated = await proxy.publishSingle(dataId, group, 'public', {
       content: 'grpc_test=updated',
     });
     assert(updated === true);
 
-    await sleep(500);
-
+    await waitUntil(
+      async () => (await proxy.query(dataId, group))?.content === 'grpc_test=updated',
+      'updated content to be readable',
+    );
     const record = await proxy.query(dataId, group);
     assert(
       record !== null && record.content === 'grpc_test=updated',
@@ -96,32 +115,31 @@ describe('test/grpc_config_proxy.test.ts', () => {
   });
 
   it('should remove config via gRPC', async function () {
-    this.timeout(10000);
+    this.timeout(20000);
 
     const removed = await proxy.remove(dataId, group);
     assert(removed === true, 'remove should return true');
 
-    await sleep(500);
-
-    const record = await proxy.query(dataId, group);
-    // 配置删除后服务端返回 CONFIG_NOT_FOUND(errorCode=300)，query 契约为 ServerConfigRecord|null，
-    // not-found 归一为 null；兼容个别服务端 200+空串，二者都表示“无内容”。
-    const content = record ? record.content : null;
-    assert(
-      content === '' || content === null,
-      `query after remove should return empty or null (config-not-found), got: ${content}`,
-    );
+    await waitUntil(async () => {
+      const record = await proxy.query(dataId, group);
+      // 配置删除后服务端返回 CONFIG_NOT_FOUND(errorCode=300)，query 契约为 ServerConfigRecord|null，
+      // not-found 归一为 null；兼容个别服务端 200+空串，二者都表示“无内容”。
+      const content = record ? record.content : null;
+      return content === '' || content === null;
+    }, 'removed config to read back as empty or null');
   });
 
   it('should listen for config changes via gRPC', async function () {
-    this.timeout(30000);
+    this.timeout(40000);
     const listenDataId = 'nodejs.grpc.listen.test';
 
     // Publish initial config
     await proxy.publishSingle(listenDataId, group, 'public', { content: 'initial=value' });
-    await sleep(500);
+    await waitUntil(
+      async () => (await proxy.query(listenDataId, group))?.content === 'initial=value',
+      'initial listen content to be readable',
+    );
 
-    // Get initial MD5
     const initial = await proxy.query(listenDataId, group);
     assert(initial !== null && initial.content === 'initial=value');
 
@@ -133,28 +151,21 @@ describe('test/grpc_config_proxy.test.ts', () => {
       }
     });
 
-    const crypto = require('crypto');
-    const md5 = crypto.createHash('md5').update('initial=value').digest('hex');
-    await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5 }], true);
-    console.log('[TEST] listener added with md5:', md5);
+    try {
+      const listenMd5 = crypto.createHash('md5').update('initial=value').digest('hex');
+      await proxy.batchListen(
+        [{ dataId: listenDataId, group, tenant: 'public', md5: listenMd5 }],
+        true,
+      );
 
-    await sleep(1000);
+      // Update config to trigger change notification
+      await proxy.publishSingle(listenDataId, group, 'public', { content: 'updated=value' });
+      await waitUntil(() => changes.length > 0, 'config change notification');
 
-    // Update config to trigger change notification
-    await proxy.publishSingle(listenDataId, group, 'public', { content: 'updated=value' });
-    console.log('[TEST] config updated, waiting for push...');
-
-    await sleep(5000);
-
-    console.log('[TEST] config changes received:', changes.length);
-    assert(
-      changes.length > 0,
-      `Should receive at least 1 config change event, got: ${changes.length}`,
-    );
-    assert(changes[0].dataId === listenDataId);
-
-    // Cleanup
-    await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5: '' }], false);
-    await proxy.remove(listenDataId, group);
+      assert(changes[0].dataId === listenDataId);
+    } finally {
+      await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5: '' }], false);
+      await proxy.remove(listenDataId, group);
+    }
   });
 });
