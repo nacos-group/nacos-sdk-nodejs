@@ -102,6 +102,23 @@ export class PayloadCodec {
         },
       });
     }
+
+    // The server treats a missing `instances` field as null and NPEs; an explicit
+    // empty list is the documented "clear the published set" request. ts-proto
+    // omits arrays when empty, so keep the field on the wire.
+    const batch = types.BatchInstanceRequest;
+    if (batch) {
+      this.registerType('BatchInstanceRequest', {
+        ...batch,
+        toJSON(message: any) {
+          const json = batch.toJSON(message) as Record<string, unknown>;
+          if (json.instances === undefined) {
+            json.instances = [];
+          }
+          return json;
+        },
+      });
+    }
   }
 
   registerType(name: string, fns: MessageFns<any>): void {
@@ -135,6 +152,21 @@ export class PayloadCodec {
     if (!fns) {
       throw new NacosValidationError(`Unknown payload type "${type}"`);
     }
-    return { type, body: fns.fromJSON(raw) };
+    const body = fns.fromJSON(raw);
+    if (
+      (type === 'NotifySubscriberRequest' ||
+        type === 'SubscribeServiceResponse' ||
+        type === 'QueryServiceResponse') &&
+      raw.serviceInfo &&
+      body.serviceInfo &&
+      !Array.isArray(raw.serviceInfo.hosts)
+    ) {
+      if (Object.prototype.hasOwnProperty.call(raw.serviceInfo, 'hosts')) {
+        body.serviceInfo.hosts = raw.serviceInfo.hosts;
+      } else {
+        delete body.serviceInfo.hosts;
+      }
+    }
+    return { type, body };
   }
 }

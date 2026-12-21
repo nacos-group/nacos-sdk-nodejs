@@ -158,9 +158,9 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     const instance = new Instance({ ip: '20.20.20.20', port: 7070 });
 
     // Register push handler
-    const pushes: string[] = [];
-    proxy.registerPushHandler((json: string) => {
-      pushes.push(json);
+    const pushes: Array<{ hosts?: Array<{ ip: string; port: number }> }> = [];
+    proxy.registerPushHandler((view) => {
+      pushes.push(view);
     });
 
     // Subscribe
@@ -172,20 +172,16 @@ describe('test/naming/grpc_proxy.test.ts', () => {
     await proxy.registerService(subServiceName, 'DEFAULT_GROUP', instance);
     console.log('[TEST] instance registered, waiting for push...');
 
-    // Wait for server push
-    await sleep(8000);
-
-    console.log('[TEST] pushes received:', pushes.length);
-    if (pushes.length > 0) {
-      const pushed = JSON.parse(pushes[pushes.length - 1]);
-      const found = (pushed.hosts || []).some(
-        (h: any) => h.ip === '20.20.20.20' && h.port === 7070,
-      );
-      assert(
-        found,
-        `Push should contain 20.20.20.20:7070, got hosts: ${JSON.stringify(pushed.hosts)}`,
-      );
+    const hasInstance = (view: (typeof pushes)[number]): boolean =>
+      (view.hosts || []).some((host) => host.ip === instance.ip && host.port === instance.port);
+    const deadline = Date.now() + 20000;
+    while (!pushes.some(hasInstance) && Date.now() < deadline) {
+      await sleep(100);
     }
+    assert(
+      pushes.some(hasInstance),
+      `Push should contain 20.20.20.20:7070, got: ${JSON.stringify(pushes)}`,
+    );
 
     // Cleanup
     await proxy.deregisterService('DEFAULT_GROUP@@' + subServiceName, instance);

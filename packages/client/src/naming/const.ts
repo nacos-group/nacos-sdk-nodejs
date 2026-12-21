@@ -50,3 +50,15 @@ export const SERVICE_INFO_SPLITER = '@@';
 export const DEFAULT_GROUP = 'DEFAULT_GROUP';
 
 export const DEFAULT_DELAY = 5000;
+
+/** Redo reconcile interval, matching Java `NamingGrpcRedoService`. */
+export const REDO_INTERVAL_MS = 3000;
+
+/** Server ability that selects the persistent gRPC route. */
+export const SERVER_PERSISTENT_INSTANCE_BY_GRPC = 'supportPersistentInstanceByGrpc';
+
+/**
+ * The server `BatchInstanceRequestHandler` accepts only this type, for both batch
+ * registration and batch deregistration.
+ */
+export const BATCH_REGISTER_INSTANCE = 'batchRegisterInstance';

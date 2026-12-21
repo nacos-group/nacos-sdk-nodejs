@@ -24,6 +24,7 @@ export type {
   NamingCredentialsProvider,
   NamingCredentialsProviderOptions,
   NamingListener,
+  NamingRedoPendingInfo,
   InstanceOptions,
   Host,
   Hosts,

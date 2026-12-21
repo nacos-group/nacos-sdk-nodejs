@@ -187,6 +187,18 @@ export interface ServiceListResult {
   data: string[];
 }
 
+/** A connection lifecycle signal with the epoch it introduced. */
+export type { NamingConnectionEvent } from '../remote/rpc_transport_client';
+
+/**
+ * Payload of the `redoPending` event. Counts are grouped services, not single
+ * instances or listeners.
+ */
+export interface NamingRedoPendingInfo {
+  instances: number;
+  subscriptions: number;
+}
+
 /** Constructor input for ServiceInfo */
 export interface ServiceInfoData {
   name?: string;

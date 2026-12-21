@@ -45,6 +45,24 @@ export function getGroupedName(serviceName: string, groupName: string): string {
   return groupName + SERVICE_INFO_SPLITER + serviceName;
 }
 
+/**
+ * Split a grouped name at the first separator. Naming always builds the grouped
+ * name as `<group>@@<service>`, so the group is everything before it.
+ */
+export function splitGroupedName(nameWithGroup: string): {
+  groupName: string;
+  serviceName: string;
+} {
+  const index = nameWithGroup.indexOf(SERVICE_INFO_SPLITER);
+  if (index < 0) {
+    return { groupName: DEFAULT_GROUP, serviceName: nameWithGroup };
+  }
+  return {
+    groupName: nameWithGroup.slice(0, index),
+    serviceName: nameWithGroup.slice(index + SERVICE_INFO_SPLITER.length),
+  };
+}
+
 export function getServiceName(serviceNameWithGroup: string): string {
   if (!serviceNameWithGroup.includes(SERVICE_INFO_SPLITER)) {
     return serviceNameWithGroup;

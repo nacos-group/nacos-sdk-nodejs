@@ -65,13 +65,13 @@ Update a row in the same PR that changes the capability.
 
 | Capability | Java | Node API | Node today | Target |
 | --- | --- | --- | --- | --- |
-| Register | `registerInstance` | `registerInstance` | Partial: a second instance replaces the first; persistent instances register as ephemeral | 3.0 (PR4) |
-| Deregister | `deregisterInstance` | `deregisterInstance` | Partial: no persistent path; non-200 responses resolve; the local record is removed before the server confirms | 3.0 (PR4) |
-| Batch register | `batchRegisterInstance` | - | No | 3.0 (PR4) |
-| Batch deregister | `batchDeregisterInstance` | - | No | 3.0 (PR4) |
-| Query instances | `getAllInstances`, `selectInstances`, `selectOneHealthyInstance` | Same names | Partial: default-parameter discovery can return empty | 3.0 |
-| Subscribe | `subscribe`, `unsubscribe` | `subscribe`, `unSubscribe` | Partial: same discovery gap; no deduplication | 3.0 (PR4) |
-| Redo after reconnect | `NamingGrpcRedoService` | Internal | Partial: no retry | 3.0 (PR4) |
+| Register | `registerInstance` | `registerInstance` | Yes | 3.0 (PR4) |
+| Deregister | `deregisterInstance` | `deregisterInstance` | Yes | 3.0 (PR4) |
+| Batch register | `batchRegisterInstance` | `batchRegisterInstance` | Yes: gRPC only | 3.0 (PR4) |
+| Batch deregister | `batchDeregisterInstance` | `batchDeregisterInstance` | Yes: gRPC only | 3.0 (PR4) |
+| Query instances | `getAllInstances`, `selectInstances`, `selectOneHealthyInstance` | Same names | Yes | 3.0 |
+| Subscribe | `subscribe`, `unsubscribe` | `subscribe`, `unSubscribe` | Yes | 3.0 (PR4) |
+| Redo after reconnect | `NamingGrpcRedoService` | Internal | Yes: unit-only reconnect/redo | 3.0 (PR4) |
 | Fuzzy watch | `fuzzyWatch`, `fuzzyWatchWithServiceKeys`, `cancelFuzzyWatch` | - | No | 3.x (PR6) |
 | List services | `getServicesOfServer` | - | No: proxy only | Not planned |
 | Subscribed services | `getSubscribeServices` | - | No | Not planned |
@@ -83,6 +83,14 @@ Update a row in the same PR that changes the capability.
 
 `getServicesOfServer` is a Java compatibility surface. New broad listing belongs
 to the Maintainer SDK.
+
+The register, deregister, batch, query, and subscribe rows were exercised against
+a local Nacos 3.3 on 2026-12-14. That run asserted an explicit empty batch clears
+the published set without a server error, batch deregistration removes all
+members, two single registrations remain visible, a persistent instance is
+reported by the server as `ephemeral=false` and survives the registering client's
+`close()`, and a real subscription delivers and stops after unsubscribe.
+Reconnect and redo stay unit-only because the integration server is not restarted.
 
 ## 4. Authentication
 

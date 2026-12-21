@@ -95,7 +95,9 @@ no longer knows this connection.
 
 `301` is handled inside the request retry loop in section 3.5, not by the caller. The
 connection moves to `UNHEALTHY`, the next server is selected asynchronously, and the
-request is retried after a short wait within the same budget.
+request is retried after a short wait within the same budget. Only a response from the
+current transport and epoch may trigger recovery or update authentication/activity state.
+A late `301` from an earlier connection must not reset its healthy replacement.
 
 - Each reconnect attempt uses the next server in the list. A request retry inside a call
   keeps the current connection unless `301` selects a new server.
@@ -285,7 +287,8 @@ leaves it out, so that it cannot reach production.
 
 - All timers call `unref()`.
 - `close()` runs in this order: stop timers, reject pending requests, close the stream,
-  and close the channel. It enters `SHUTDOWN`.
+  and close the channel. It enters `SHUTDOWN`. Pending unary calls reject with
+  `NacosConnectionError`; a late response cannot complete these unary calls successfully.
 - An open gRPC stream can keep the process alive. Applications call `close()` on
   shutdown. Java threads are daemons, so this is a difference from Java.
 - The SDK installs no handler on `process`.

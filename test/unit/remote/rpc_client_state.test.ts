@@ -315,18 +315,20 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     rpc.onServerPush('ConfigChangeNotifyRequest', handler);
 
     await rpc.connect();
-    assert.strictEqual(
-      created[0].transport.pushHandlers.get('ConfigChangeNotifyRequest'),
-      handler,
+    const firstHandler = created[0].transport.pushHandlers.get('ConfigChangeNotifyRequest');
+    assert.deepStrictEqual(
+      firstHandler?.({}),
+      handler(),
       'a handler registered before connect must reach the first transport',
     );
 
     const nextConnected = waitForEvent(rpc, 'connected');
     created[0].transport.emit('disconnected', new Error('lost'));
     await nextConnected;
-    assert.strictEqual(
-      created[1].transport.pushHandlers.get('ConfigChangeNotifyRequest'),
-      handler,
+    const nextHandler = created[1].transport.pushHandlers.get('ConfigChangeNotifyRequest');
+    assert.deepStrictEqual(
+      nextHandler?.({}),
+      handler(),
       'a reconnect must reinstall the handler on the new transport',
     );
 
