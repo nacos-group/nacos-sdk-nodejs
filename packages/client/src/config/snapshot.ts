@@ -74,9 +74,8 @@ export class Snapshot extends Base implements ISnapshot {
 
   async save(key: string, value: string | null | undefined): Promise<void> {
     const filepath = this.getSnapshotFile(key);
-    // 对齐 Java SDK LocalConfigInfoProcessor.saveSnapshot：空内容视为删除，
-    // 避免服务端配置缺失或为空时残留过期快照，导致故障回退读到脏数据
-    if (!value) {
+    // An empty string is valid snapshot content (spec §5); only null/undefined deletes
+    if (value === null || value === undefined) {
       await this.delete(key);
       return;
     }

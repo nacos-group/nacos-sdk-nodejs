@@ -53,6 +53,25 @@ describe('test/snapshot.test.ts', () => {
       assert(!content, 'saving empty content removes the snapshot');
     });
 
+    it('CFG-17: keeps an empty string snapshot as an empty file', async () => {
+      const key = 'empty';
+      await snapshot.save(key, '');
+      const exists = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
+      assert(exists, 'empty string snapshot should be persisted as a zero-byte file');
+      let content = await snapshot.get(key);
+      assert.strictEqual(content, '');
+      await snapshot.save(key, null);
+      content = await snapshot.get(key);
+      assert.strictEqual(content, null);
+      assert(
+        !(await fs.exists(
+          (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+        )),
+      );
+    });
+
     it('should delete snapshot ok', async () => {
       const key = 'foo';
       await snapshot.save(key, 'bar');
