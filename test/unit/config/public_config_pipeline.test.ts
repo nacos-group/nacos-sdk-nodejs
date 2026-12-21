@@ -149,6 +149,65 @@ describe('public config client pipeline wiring', () => {
     }
   });
 
+  it('CFG-72: does not forward a stale-epoch push as public configChanged', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const dataClient = dataClientOf(client);
+      const transport = transportOf(client);
+      const events: Array<{ dataId: string; group: string; tenant?: string }> = [];
+      client.on('configChanged', (evt) => events.push(evt));
+      const handler = transport.getServerPushHandler('ConfigChangeNotifyRequest');
+      assert(handler, 'expected the config proxy to register a push handler');
+      const currentEpoch = dataClient._grpcConnection.epoch;
+
+      const staleAck = (await handler(
+        { dataId: 'push-data-id', group: 'DEFAULT_GROUP' },
+        currentEpoch + 1,
+      )) as { resultCode?: number };
+      assert.strictEqual(staleAck.resultCode, 200);
+      assert.deepStrictEqual(events, []);
+
+      const currentAck = (await handler(
+        { dataId: 'push-data-id', group: 'DEFAULT_GROUP' },
+        currentEpoch,
+      )) as { resultCode?: number };
+      assert.strictEqual(currentAck.resultCode, 200);
+      assert.deepStrictEqual(events, [
+        { dataId: 'push-data-id', group: 'DEFAULT_GROUP', tenant: 'public' },
+      ]);
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('LC-06 / CFG-75: does not forward configChanged from a captured push handler after close', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const dataClient = dataClientOf(client);
+      const transport = transportOf(client);
+      const handler = transport.getServerPushHandler('ConfigChangeNotifyRequest');
+      assert(handler, 'expected the config proxy to register a push handler');
+      const currentEpoch = dataClient._grpcConnection.epoch;
+      const events: Array<{ dataId: string; group: string; tenant?: string }> = [];
+      client.on('configChanged', (evt) => events.push(evt));
+
+      client.close();
+      const ack = (await handler(
+        { dataId: 'push-data-id', group: 'DEFAULT_GROUP' },
+        currentEpoch,
+      )) as { resultCode?: number };
+
+      assert.strictEqual(ack.resultCode, 200);
+      assert.deepStrictEqual(events, []);
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
   it('applies addConfigFilter to gRPC publish and get while ignoring duplicate names', async () => {
     const cacheDir = await makeTempCacheDir();
     const client = await createGrpcClient(cacheDir);

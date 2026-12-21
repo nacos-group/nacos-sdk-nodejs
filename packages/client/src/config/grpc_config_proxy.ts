@@ -94,6 +94,7 @@ export class GrpcConfigProxy extends Base {
   private _transportClient: NamingTransportClient;
   private _namespace: string;
   private _logger: any;
+  private _closed = false;
 
   constructor(options: {
     transportClient: NamingTransportClient;
@@ -144,6 +145,13 @@ export class GrpcConfigProxy extends Base {
   }
 
   private async _onConfigChangeNotify(request: any, epoch?: number): Promise<any> {
+    const ack = { __type: 'ConfigChangeNotifyResponse', resultCode: 200, message: 'success' };
+    if (this._closed) {
+      return ack;
+    }
+    if (epoch !== undefined && epoch !== this.currentEpoch()) {
+      return ack;
+    }
     const { dataId, group, tenant, namespace } = request;
     const resolvedTenant = tenant || namespace || this._namespace;
     this._logger.info(
@@ -159,7 +167,7 @@ export class GrpcConfigProxy extends Base {
       ...(epoch !== undefined ? { epoch } : {}),
     });
     // Return an ack response
-    return { __type: 'ConfigChangeNotifyResponse', resultCode: 200, message: 'success' };
+    return ack;
   }
 
   /**
@@ -322,6 +330,8 @@ export class GrpcConfigProxy extends Base {
   }
 
   close(): void {
+    if (this._closed) return;
+    this._closed = true;
     this._transportClient.removeServerPushHandler('ConfigChangeNotifyRequest');
   }
 }

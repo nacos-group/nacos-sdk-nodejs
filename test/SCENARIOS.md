@@ -259,9 +259,10 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Covered |
 | CFG-70 | Stale listen response after a newer query failure | The failed query state stays effective; the stale response cannot restore consistency, clear the listen md5, or start a query. | U | rc | Config 6 | Covered |
 | CFG-71 | Query, seed, or query failure started before disconnect | Its result or failure is dropped and cannot commit, report, save a snapshot, or register a listen after the disconnect. | U | rc | Config 6 | Covered |
-| CFG-72 | Push from an old connection epoch | Ignored; no query, state change, or error. | U | rc | Config 6 | Covered |
+| CFG-72 | Push from an old connection epoch | Ignored; no query, state change, error, or forwarded public `configChanged` event. | U | rc | Config 6 | Covered |
 | CFG-73 | Raw config JSON that looks like snapshot metadata | Preserved unchanged through server storage and snapshot fallback, including legacy 2.6.x raw snapshot files. | U | rc | Config 5 | Covered |
 | CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; the snapshot is served when present and the error is reported. | U | rc | Config 4 | Covered |
+| CFG-75 | Captured push handler runs after `close()` | Acknowledged without emitting the public `configChanged` event; no query, state change, or listener call. | U | rc | Config 6, 10 | Covered |
 
 Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
 layer is covered in CI (`config_pipeline_sync.test.ts` and

@@ -63,6 +63,8 @@ export class DataClient extends Base implements BaseClient {
   private _grpcConnection: RpcClient | null;
   private _grpcTransportClient: RpcTransportClient | null;
   private _grpcConfigProxy: GrpcConfigProxy | null;
+  private _grpcConfigChangedListener:
+    ((evt: { dataId: string; group: string; tenant?: string }) => void) | null;
   private _pipeline: ConfigPipeline | null;
   private _closed: boolean;
   private _commonOptions: NormalizedCommonOptions;
@@ -85,6 +87,7 @@ export class DataClient extends Base implements BaseClient {
     this._grpcConnection = null;
     this._grpcTransportClient = null;
     this._grpcConfigProxy = null;
+    this._grpcConfigChangedListener = null;
     this._pipeline = null;
     this._closed = false;
 
@@ -149,13 +152,12 @@ export class DataClient extends Base implements BaseClient {
         logger,
       });
 
-      this._grpcConfigProxy.on(
-        'configChanged',
-        ({ dataId, group, tenant }: { dataId: string; group: string; tenant?: string }) => {
-          // Forward the event for public listeners; the pipeline delivers subscriptions.
-          this.emit('configChanged', { dataId, group, tenant });
-        },
-      );
+      this._grpcConfigChangedListener = ({ dataId, group, tenant }) => {
+        if (this._closed) return;
+        // Forward the event for public listeners; the pipeline delivers subscriptions.
+        this.emit('configChanged', { dataId, group, tenant });
+      };
+      this._grpcConfigProxy.on('configChanged', this._grpcConfigChangedListener);
     } else {
       // HTTP mode: original initialization
       this.serverMgr = this.getServerListManager();
@@ -494,6 +496,10 @@ export class DataClient extends Base implements BaseClient {
       this._pipeline.close();
     }
     if (this._grpcConfigProxy) {
+      if (this._grpcConfigChangedListener) {
+        this._grpcConfigProxy.off('configChanged', this._grpcConfigChangedListener);
+        this._grpcConfigChangedListener = null;
+      }
       this._grpcConfigProxy.close();
     }
     if (this._grpcConnection) {

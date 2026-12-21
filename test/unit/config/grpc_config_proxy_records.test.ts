@@ -20,7 +20,7 @@ import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config
 import { getMD5String } from '../../../packages/client/src/config/utils';
 import { NacosAuthError, NacosServerError } from '../../../packages/client/src/common/errors';
 
-type PushHandler = (request: any) => any;
+type PushHandler = (request: any, epoch?: number) => any;
 
 const noopLogger = { info() {}, error() {}, warn() {}, debug() {} };
 
@@ -28,6 +28,7 @@ function createProxy(responder: (request: any, type: string) => any) {
   const captured: Array<{ request: any; type: string }> = [];
   const handlers = new Map<string, PushHandler>();
   const transport: any = {
+    epoch: 2,
     request: async (request: any, type: string) => {
       captured.push({ request, type });
       return responder(request, type);
@@ -45,7 +46,7 @@ function createProxy(responder: (request: any, type: string) => any) {
     namespace: 'public',
     logger: noopLogger,
   });
-  return { proxy, captured, handlers };
+  return { proxy, captured, handlers, transport };
 }
 
 describe('GrpcConfigProxy wire records', () => {
@@ -360,6 +361,44 @@ describe('GrpcConfigProxy wire records', () => {
       proxy.close();
 
       assert(!handlers.has('ConfigChangeNotifyRequest'));
+    });
+
+    it('CFG-72: acks a push from an old connection epoch without emitting', async () => {
+      const { proxy, handlers } = createProxy(() => ({ resultCode: 200 }));
+      const events: any[] = [];
+      proxy.on('configChanged', (evt: any) => events.push(evt));
+      const handler = handlers.get('ConfigChangeNotifyRequest');
+      assert(handler);
+
+      const staleAck = await handler!({ dataId: 'd', group: 'g' }, 1);
+
+      assert.deepStrictEqual(staleAck, {
+        __type: 'ConfigChangeNotifyResponse',
+        resultCode: 200,
+        message: 'success',
+      });
+      assert.deepStrictEqual(events, []);
+
+      await handler!({ dataId: 'd', group: 'g' }, 2);
+      assert.deepStrictEqual(events, [{ dataId: 'd', group: 'g', tenant: 'public', epoch: 2 }]);
+    });
+
+    it('LC-06 / CFG-75: acks a captured push handler after close without emitting', async () => {
+      const { proxy, handlers } = createProxy(() => ({ resultCode: 200 }));
+      const events: any[] = [];
+      proxy.on('configChanged', (evt: any) => events.push(evt));
+      const handler = handlers.get('ConfigChangeNotifyRequest');
+      assert(handler);
+
+      proxy.close();
+      const ack = await handler!({ dataId: 'd', group: 'g' }, 2);
+
+      assert.deepStrictEqual(ack, {
+        __type: 'ConfigChangeNotifyResponse',
+        resultCode: 200,
+        message: 'success',
+      });
+      assert.deepStrictEqual(events, []);
     });
   });
 });

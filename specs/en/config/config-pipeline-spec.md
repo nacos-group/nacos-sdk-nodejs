@@ -163,7 +163,7 @@ defines what Config does with those signals.
 | Connect or periodic check, effective record unknown | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare. |
 | Periodic check, every 5 seconds | Check failover files. Send a batch listen for entries that are not consistent. |
 | Full sync, every 3 minutes | Send a batch listen for every entry not using failover. |
-| `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
+| `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch or after `close()`; it has no pipeline effect and is not forwarded as a public `configChanged` event. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
 | `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |
 | Listen request fails | Leave entries not consistent when the failure is still current. The periodic check retries. |
 
@@ -390,7 +390,7 @@ from `null`, so a change between the two is delivered.
 | Remove one of several listeners | That listener gets no more callbacks. Other listeners are unaffected. |
 | Remove the last listener | Discards the entry, cancels its work, and sends one un-listen request. |
 | Unsubscribe, then subscribe again | Creates a new entry. Nothing from the old entry reaches the new one. |
-| `close()` | Cancels all work, stops all timers, aborts filters, and closes them. |
+| `close()` | Cancels all work, stops all timers, aborts filters, closes them, and drops queued push notifications. |
 
 An active callback cannot be stopped, but no further one starts. When it settles, its outcome
 is discarded, so it cannot advance the progress of a later subscription.
@@ -454,8 +454,9 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
 | Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |
 | Query response, failure, or seed started before disconnect | Dropped; it cannot commit, report, save a snapshot, or register a listen after the disconnect. | 6 |
-| Push from an old connection epoch | Ignored, with no query, state change, or error. | 6 |
+| Push from an old connection epoch | Ignored, with no query, state change, public `configChanged` event, or error. | 6 |
 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; snapshot fallback or rejection applies. | 4 |
+| Push captured before `close()` runs afterward | Acknowledged without emitting `configChanged`; no query, state change, or listener call. | 6, 10 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
 | Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. | 9.2, 9.3 |
