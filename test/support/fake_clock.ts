@@ -18,6 +18,8 @@
 export interface ScheduledTimer {
   id: number;
   callback: () => void;
+  scheduledAt: number;
+  delay: number;
   due: number;
   cleared: boolean;
   unref?: () => void;
@@ -35,6 +37,8 @@ export class FakeClock {
     const timer: ScheduledTimer = {
       id: this.nextId++,
       callback,
+      scheduledAt: this.now,
+      delay: ms,
       due: this.now + ms,
       cleared: false,
     };

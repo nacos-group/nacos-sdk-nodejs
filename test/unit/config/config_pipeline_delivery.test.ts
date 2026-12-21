@@ -18,7 +18,9 @@
 import * as assert from 'assert';
 import { ConfigFilterContext } from '../../../packages/client/src/config/config_filter';
 import {
+  CONFIG_FULL_SYNC_INTERVAL_MS,
   CONFIG_LISTENER_BLOCKED_MS,
+  CONFIG_PERIODIC_CHECK_INTERVAL_MS,
   CONFIG_RETRY_INITIAL_DELAY_MS,
   ConfigPipeline,
   LocalReadInfo,
@@ -140,10 +142,11 @@ async function commitViaQuery(pipeline: ConfigPipeline, entry: TestEntry): Promi
   await flush();
 }
 
-/** Active (uncleared) FakeClock timers sorted by due time. */
+/** Active (uncleared) FakeClock timers sorted by due time, excluding sync timers. */
 function activeDueTimes(clock: FakeClock): number[] {
+  const syncDelays = new Set([CONFIG_PERIODIC_CHECK_INTERVAL_MS, CONFIG_FULL_SYNC_INTERVAL_MS]);
   return clock.timers
-    .filter((timer) => !timer.cleared)
+    .filter((timer) => !timer.cleared && !syncDelays.has(timer.delay))
     .sort((a, b) => a.due - b.due || a.id - b.id)
     .map((timer) => timer.due);
 }

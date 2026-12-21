@@ -120,6 +120,11 @@ export function rawContentMd5(content: string | null): string {
   return content === null ? '' : getMD5String(content);
 }
 
+/** Normalizes push tenant values so '' and 'public' identify the same namespace. */
+function normalizeTenant(tenant: string | undefined): string {
+  return !tenant || tenant === 'public' ? 'public' : tenant;
+}
+
 /**
  * Runs the Config pipeline read path: failover > server > snapshot, with an
  * atomic snapshot record written for every successful server fetch and filter
@@ -139,8 +144,11 @@ export class ConfigPipeline {
   private readonly _entries = new Map<string, ConfigEntry>();
   private readonly _queue = new KeyedAsyncQueue();
   private readonly _activeControllers = new Set<AbortController>();
+  private readonly _pushListener: (evt: { dataId: string; group: string; tenant?: string }) => void;
   private _closed = false;
   private _unsubscribeConnection: (() => void) | null = null;
+  private _periodicTimer: NodeJS.Timeout | null = null;
+  private _fullSyncTimer: NodeJS.Timeout | null = null;
 
   constructor(options: ConfigPipelineOptions) {
     this._transport = options.transport;
@@ -159,6 +167,18 @@ export class ConfigPipeline {
       },
       clearTimeout: (handle) => clearTimeout(handle),
     };
+    this._pushListener = (evt) => {
+      this._onConfigPush(evt);
+    };
+    this._unsubscribeConnection = options.transport.onConnectionChange((event) => {
+      if (this._closed) return;
+      if (event.type === 'disconnected') {
+        this._onDisconnected();
+      } else if (event.type === 'connected') {
+        void this._onConnected().catch((err) => this._onError(err));
+      }
+    });
+    this._proxy.on('configChanged', this._pushListener);
   }
 
   /** Registers a response filter; ignored after the pipeline is closed. */
@@ -381,6 +401,7 @@ export class ConfigPipeline {
   close(): void {
     if (this._closed) return;
     this._closed = true;
+    this._proxy.off('configChanged', this._pushListener);
     this._unsubscribeConnection?.();
     this._unsubscribeConnection = null;
     this._stopSyncTimers();
@@ -793,11 +814,208 @@ export class ConfigPipeline {
     }
   }
 
-  // Sync and failover timers are implemented in Task 8; these stubs keep the
-  // lifecycle hooks in place for subscription setup and teardown.
-  private _ensureTimersOnEntryAdded(): void {}
+  private _onDisconnected(): void {
+    for (const entry of this._entries.values()) {
+      entry.consistentWithServer = false;
+      entry.listenMd5 = null;
+    }
+  }
 
-  private _stopSyncTimers(): void {}
+  private async _onConnected(): Promise<void> {
+    if (this._closed) return;
+    const queryEntries: ConfigEntry[] = [];
+    const listenEntries: ConfigEntry[] = [];
+    for (const entry of this._entries.values()) {
+      if (!this._isActive(entry) || entry.usingFailover) continue;
+      if (entry.record === null) {
+        queryEntries.push(entry);
+      } else {
+        listenEntries.push(entry);
+      }
+    }
+    if (listenEntries.length > 0) {
+      await this._sendBatchListen(listenEntries);
+    }
+    if (this._closed) return;
+    for (const entry of queryEntries) {
+      void this._queryEntry(entry);
+    }
+  }
+
+  private _onConfigPush(evt: { dataId: string; group: string; tenant?: string }): void {
+    if (this._closed) return;
+    const entry = this._entries.get(this._entryKey(evt.dataId, evt.group));
+    if (!entry || !this._isActive(entry)) return;
+    if (entry.usingFailover) return; // Pushes are ignored while failover is active (§12).
+    const pushedTenant = normalizeTenant(evt.tenant);
+    if (pushedTenant !== normalizeTenant(entry.tenant)) return;
+    entry.consistentWithServer = false;
+    void this._queryEntry(entry);
+  }
+
+  private async _sendBatchListen(entries: ConfigEntry[]): Promise<void> {
+    const items: Array<{ entry: ConfigEntry; md5: string }> = [];
+    for (const entry of entries) {
+      if (!this._isActive(entry) || entry.usingFailover || entry.record === null) continue;
+      items.push({ entry, md5: entry.record.md5 });
+    }
+    if (items.length === 0) return;
+    let changed: ChangedConfig[];
+    try {
+      changed = await this._proxy.batchListen(
+        items.map(({ entry, md5 }) => ({
+          dataId: entry.dataId,
+          group: entry.group,
+          tenant: entry.tenant,
+          md5,
+        })),
+        true,
+      );
+    } catch (err) {
+      this._logger.warn('[ConfigPipeline] batch listen failed: %s', (err as Error).message);
+      return; // Leave entries inconsistent so the periodic check retries.
+    }
+    if (this._closed) return;
+    const changedKeys = new Set(changed.map((c) => this._entryKey(c.dataId, c.group)));
+    for (const { entry, md5 } of items) {
+      if (!this._isActive(entry) || entry.usingFailover || entry.record?.md5 !== md5) continue;
+      if (changedKeys.has(entry.key)) continue; // Queried through _handleChangedConfigs.
+      entry.listenMd5 = md5;
+      entry.consistentWithServer = true;
+    }
+    this._handleChangedConfigs(changed);
+  }
+
+  private async periodicCheck(): Promise<void> {
+    if (this._closed) return;
+    const queried = await this._checkFailoverFiles();
+    if (this._closed) return;
+    if (!this._transport.isConnected()) return;
+    const listenEntries: ConfigEntry[] = [];
+    const directQueries: ConfigEntry[] = [];
+    for (const entry of this._entries.values()) {
+      if (!this._isActive(entry) || entry.usingFailover || queried.has(entry)) continue;
+      if (entry.record === null) {
+        directQueries.push(entry);
+      } else if (!entry.consistentWithServer || entry.listenMd5 !== entry.record.md5) {
+        listenEntries.push(entry);
+      }
+    }
+    if (listenEntries.length > 0) {
+      await this._sendBatchListen(listenEntries);
+    }
+    if (this._closed) return;
+    for (const entry of directQueries) {
+      void this._queryEntry(entry);
+    }
+  }
+
+  private async fullSync(): Promise<void> {
+    if (this._closed || !this._transport.isConnected()) return;
+    const listenEntries: ConfigEntry[] = [];
+    const directQueries: ConfigEntry[] = [];
+    for (const entry of this._entries.values()) {
+      if (!this._isActive(entry) || entry.usingFailover) continue;
+      if (entry.record === null) {
+        directQueries.push(entry);
+      } else {
+        listenEntries.push(entry);
+      }
+    }
+    if (listenEntries.length > 0) {
+      await this._sendBatchListen(listenEntries);
+    }
+    if (this._closed) return;
+    for (const entry of directQueries) {
+      void this._queryEntry(entry);
+    }
+  }
+
+  private async _checkFailoverFiles(): Promise<Set<ConfigEntry>> {
+    const queried = new Set<ConfigEntry>();
+    for (const entry of Array.from(this._entries.values())) {
+      if (!this._isActive(entry)) continue;
+      const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
+      if (!this._isActive(entry)) continue;
+      if (mtime !== null) {
+        if (!entry.usingFailover || entry.failoverMtime !== mtime) {
+          let committed = false;
+          await this._queue.run(entry.key, async () => {
+            if (!this._isActive(entry)) return;
+            const content = await this._snapshot.getFailover(entry.snapshotKey);
+            if (content === null || !this._isActive(entry)) return;
+            entry.usingFailover = true;
+            entry.failoverMtime = mtime;
+            this._commitRecord(
+              entry,
+              { content, md5: rawContentMd5(content), source: 'failover' },
+              false,
+            );
+            committed = true;
+          });
+          if (committed) this._scheduleDelivery(entry);
+        }
+      } else if (entry.usingFailover) {
+        let cleared = false;
+        await this._queue.run(entry.key, async () => {
+          if (!this._isActive(entry) || !entry.usingFailover) return;
+          entry.usingFailover = false;
+          entry.failoverMtime = null;
+          entry.consistentWithServer = false;
+          entry.listenMd5 = null;
+          cleared = true;
+        });
+        if (cleared) {
+          queried.add(entry);
+          void this._queryEntry(entry);
+        }
+      }
+    }
+    return queried;
+  }
+
+  private _ensureTimersOnEntryAdded(): void {
+    if (this._closed) return;
+    if (!this._periodicTimer) this._schedulePeriodic();
+    if (!this._fullSyncTimer) this._scheduleFullSync();
+  }
+
+  private _schedulePeriodic(): void {
+    this._periodicTimer = this._timers.setTimeout(() => {
+      this._periodicTimer = null;
+      void this.periodicCheck()
+        .catch((err) => this._onError(err))
+        .finally(() => {
+          if (!this._closed && this._entries.size > 0 && !this._periodicTimer) {
+            this._schedulePeriodic();
+          }
+        });
+    }, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+  }
+
+  private _scheduleFullSync(): void {
+    this._fullSyncTimer = this._timers.setTimeout(() => {
+      this._fullSyncTimer = null;
+      void this.fullSync()
+        .catch((err) => this._onError(err))
+        .finally(() => {
+          if (!this._closed && this._entries.size > 0 && !this._fullSyncTimer) {
+            this._scheduleFullSync();
+          }
+        });
+    }, CONFIG_FULL_SYNC_INTERVAL_MS);
+  }
+
+  private _stopSyncTimers(): void {
+    if (this._periodicTimer) {
+      this._timers.clearTimeout(this._periodicTimer);
+      this._periodicTimer = null;
+    }
+    if (this._fullSyncTimer) {
+      this._timers.clearTimeout(this._fullSyncTimer);
+      this._fullSyncTimer = null;
+    }
+  }
 
   private _emitLocalRead(dataId: string, group: string, source: 'failover' | 'snapshot'): void {
     this._onLocalRead({ dataId, group, namespace: this._namespace, source });
