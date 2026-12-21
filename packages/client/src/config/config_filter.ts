@@ -74,11 +74,15 @@ export class ConfigFilterChain {
   private readonly filters: Array<{ filter: ConfigFilter; seq: number }> = [];
   private readonly names = new Set<string>();
   private seq = 0;
+  private closed = false;
 
   /** Registers a filter, or ignores it when a filter with the same name exists. */
   add(filter: ConfigFilter): void {
     if (!filter || typeof filter.name !== 'string' || filter.name.length === 0) {
       throw new NacosValidationError('[ConfigFilter] filter.name must be a non-empty string');
+    }
+    if (this.closed || this.names.has(filter.name)) {
+      return;
     }
     if (typeof filter.order !== 'number' || !Number.isFinite(filter.order)) {
       throw new NacosValidationError(
@@ -92,9 +96,6 @@ export class ConfigFilterChain {
         );
       }
     }
-    if (this.names.has(filter.name)) {
-      return;
-    }
     this.names.add(filter.name);
     this.filters.push({ filter, seq: this.seq++ });
     this.filters.sort((a, b) => a.filter.order - b.filter.order || a.seq - b.seq);
@@ -107,6 +108,7 @@ export class ConfigFilterChain {
   ): Promise<{ content: string; encryptedDataKey?: string }> {
     const ctx: ConfigFilterContext = { ...input, signal };
     for (const { filter } of this.filters.slice()) {
+      if (this.closed) break;
       if (filter.onPublish) {
         await filter.onPublish(ctx);
       }
@@ -123,6 +125,7 @@ export class ConfigFilterChain {
   ): Promise<{ content: string }> {
     const ctx: ConfigFilterContext = { ...input, signal };
     for (const { filter } of this.filters.slice()) {
+      if (this.closed) break;
       if (filter.onResponse) {
         await filter.onResponse(ctx);
       }
@@ -130,9 +133,13 @@ export class ConfigFilterChain {
     return { content: ctx.content };
   }
 
-  /** Calls `close` on every filter once and routes failures to `onError`. */
+  /** Calls `close` on every filter once, clears the chain and routes failures to `onError`. */
   close(onError: (error: unknown) => void): void {
-    for (const { filter } of this.filters.slice()) {
+    if (this.closed) return;
+    this.closed = true;
+    const filters = this.filters.splice(0);
+    this.names.clear();
+    for (const { filter } of filters) {
       if (!filter.close) {
         continue;
       }

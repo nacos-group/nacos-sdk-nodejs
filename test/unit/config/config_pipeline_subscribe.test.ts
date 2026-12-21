@@ -351,7 +351,7 @@ describe('ConfigPipeline subscription seeding and first delivery', () => {
     assert.deepStrictEqual(errors, []);
   });
 
-  it('CFG-53: keeps add-listen and un-listen ordered through the per-key queue', async () => {
+  it('CFG-53: keeps add-listen and un-listen ordered through the serialized listen queue', async () => {
     const { pipeline, transport } = makePipeline();
     const received: Array<string | null> = [];
     pipeline.subscribe('d', 'g', (content) => {

@@ -66,6 +66,7 @@ interface TestEntryState {
 interface InternalPipeline {
   _entries: Map<string, TestEntryState>;
   periodicCheck(): Promise<void>;
+  fullSync(): Promise<void>;
 }
 
 function makePipeline(options: { snapshot?: MemorySnapshot; namespace?: string } = {}) {
@@ -1181,5 +1182,264 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.strictEqual(env.transport.requests.length, 4);
     assert.deepStrictEqual(env.errors.length, 1);
     assert.deepStrictEqual(pendingMessages(env.transport, 'ConfigQueryRequest'), []);
+  });
+
+  it('CFG-13: an older query with a pending snapshot save cannot commit after a newer query fails', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'v1',
+    );
+    const entry = entryOf(env.pipeline);
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const gate = deferred();
+    const originalSave = env.snapshot.save.bind(env.snapshot);
+    let gateArmed = true;
+    env.snapshot.save = async (key, value) => {
+      if (gateArmed) {
+        gateArmed = false;
+        saveStarted();
+        await gate.promise;
+      }
+      await originalSave(key, value);
+    };
+
+    await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+    await flush();
+    const olderIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    env.transport.respond(olderIndex, { resultCode: 200, content: 'older' });
+    await started;
+
+    await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+    await flush();
+    const newerIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    assert.notStrictEqual(newerIndex, olderIndex);
+    const failure = new NacosConnectionError('newer query failed');
+    env.transport.fail(newerIndex, failure);
+    await flush();
+    assert.deepStrictEqual(received, ['v1']);
+    assert.strictEqual(entry.version, 1);
+
+    gate.resolve();
+    await flush();
+
+    assert.deepStrictEqual(received, ['v1']);
+    assert.strictEqual(entry.version, 1);
+    assert.strictEqual(entry.record?.content, 'v1');
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    assert.deepStrictEqual(env.errors, [failure]);
+  });
+
+  it('CFG-16: fullSync listen failure marks consistent entries inconsistent and periodic retry recovers', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'v1',
+    );
+    const entry = entryOf(env.pipeline);
+    const versionBefore = entry.version;
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+
+    const syncPromise = internalOf(env.pipeline).fullSync();
+    await flush();
+    const listenIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
+    assert.strictEqual(env.transport.requests[listenIndex].message.listen, true);
+    env.transport.fail(listenIndex, new NacosConnectionError('listen failed'));
+    await syncPromise;
+    await flush();
+
+    assert.strictEqual(entry.record?.md5, rawContentMd5('v1'));
+    assert.strictEqual(entry.version, versionBefore);
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert(
+      env.warnings.some((message) => message.includes('batch listen failed')),
+      'expected a batch listen warning',
+    );
+    assert.deepStrictEqual(env.errors, []);
+
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    const retryIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
+    assert.deepStrictEqual(env.transport.requests[retryIndex].message.configListenContexts, [
+      { dataId: 'd', group: 'g', tenant: 'public', md5: rawContentMd5('v1') },
+    ]);
+    env.transport.respond(retryIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+    assert.deepStrictEqual(received, ['v1']);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  async function runUnlistenDuringPendingSync(failListen: boolean): Promise<void> {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'v1',
+    );
+
+    const syncPromise = internalOf(env.pipeline).fullSync();
+    await flush();
+    assert.strictEqual(env.transport.requests.length, 3);
+    const syncIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
+    assert.strictEqual(syncIndex, 2);
+    assert.strictEqual(env.transport.requests[syncIndex].message.listen, true);
+
+    env.pipeline.unSubscribe('d', 'g');
+    await flush();
+    // The un-listen request must wait for the pending sync batch listen.
+    assert.strictEqual(env.transport.requests.length, 3);
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 1);
+
+    if (failListen) {
+      env.transport.fail(syncIndex, new NacosConnectionError('listen failed'));
+    } else {
+      env.transport.respond(syncIndex, { resultCode: 200, changedConfigs: [] });
+    }
+    await syncPromise;
+    await flush();
+
+    assert.strictEqual(env.transport.requests.length, 4);
+    const unlisten = env.transport.requests[3];
+    assert.strictEqual(unlisten.type, 'ConfigBatchListenRequest');
+    assert.strictEqual(unlisten.message.listen, false);
+    assert.deepStrictEqual(unlisten.message.configListenContexts, [
+      { dataId: 'd', group: 'g', tenant: 'public', md5: rawContentMd5('v1') },
+    ]);
+    assert.strictEqual(internalOf(env.pipeline)._entries.size, 0);
+
+    env.transport.respond(3, { resultCode: 200, changedConfigs: [] });
+    await flush();
+
+    const listenRequests = env.transport.requests.filter(
+      (request) => request.type === 'ConfigBatchListenRequest',
+    );
+    assert.deepStrictEqual(
+      listenRequests.map((request) => request.message.listen),
+      [true, true, false],
+      'server final state must be unlistened without overlapping listen requests',
+    );
+    assert.deepStrictEqual(received, ['v1']);
+    assert.deepStrictEqual(env.errors, []);
+    assert.strictEqual(
+      env.warnings.some((message) => message.includes('batch listen failed')),
+      failListen,
+    );
+  }
+
+  it('CFG-53: un-listen waits for a pending full-sync batch listen when it succeeds', async () => {
+    await runUnlistenDuringPendingSync(false);
+  });
+
+  it('CFG-53: un-listen waits for a pending full-sync batch listen when it fails', async () => {
+    await runUnlistenDuringPendingSync(true);
+  });
+
+  it('CFG-53: disconnect and reconnect while a batch listen is pending discard the stale response', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'v1',
+    );
+    const entry = entryOf(env.pipeline);
+    const syncPromise = internalOf(env.pipeline).fullSync();
+    await flush();
+    const staleIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
+    assert.strictEqual(staleIndex, 2);
+    assert.strictEqual(env.transport.requests[staleIndex].message.listen, true);
+
+    env.transport.disconnect();
+    await flush();
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    env.transport.connect();
+    await flush();
+    assert.strictEqual(env.transport.requests.length, 3);
+
+    env.transport.respond(staleIndex, { resultCode: 200, changedConfigs: [] });
+    await syncPromise;
+    await flush();
+
+    assert.strictEqual(env.transport.requests.length, 4);
+    const freshIndex = env.transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigBatchListenRequest',
+    );
+    assert(freshIndex >= 0, 'expected reconnect to send a fresh batch listen');
+    assert.strictEqual(env.transport.requests[freshIndex].message.listen, true);
+    assert.deepStrictEqual(env.transport.requests[freshIndex].message.configListenContexts, [
+      { dataId: 'd', group: 'g', tenant: 'public', md5: rawContentMd5('v1') },
+    ]);
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+
+    env.transport.respond(freshIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+    assert.deepStrictEqual(received, ['v1']);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-20: overlapping periodic checks commit one failover transition once', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    let filterCalls = 0;
+    env.pipeline.addConfigFilter({
+      name: 'count',
+      order: 1,
+      onResponse: () => {
+        filterCalls += 1;
+      },
+    });
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'S',
+    );
+    const entry = entryOf(env.pipeline);
+    const versionBefore = entry.version;
+    assert.strictEqual(filterCalls, 1);
+
+    env.snapshot.setFailover('g/d', 'F', 7);
+    await Promise.all([
+      internalOf(env.pipeline).periodicCheck(),
+      internalOf(env.pipeline).periodicCheck(),
+    ]);
+    await flush();
+
+    assert.deepStrictEqual(received, ['S', 'F']);
+    assert.strictEqual(entry.version, versionBefore + 1);
+    assert.strictEqual(filterCalls, 2);
+    assert.strictEqual(entry.usingFailover, true);
+    assert.strictEqual(entry.failoverMtime, 7);
+    assert.deepStrictEqual(env.errors, []);
   });
 });

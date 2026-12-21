@@ -22,6 +22,7 @@ import * as path from 'node:path';
 import * as mm from 'mm';
 import {
   NacosConfigClient,
+  NacosConnectionError,
   NacosErrorCode,
   NacosUnsupportedError,
 } from '../../../packages/client/src';
@@ -287,7 +288,7 @@ describe('public config client pipeline wiring', () => {
       await startedPromise;
       client.close();
       client.close();
-      assert.strictEqual(await pending, 'value');
+      await assert.rejects(pending, NacosConnectionError);
       assert.strictEqual(aborted, true);
       assert.strictEqual(closeCalls, 1);
     } finally {

@@ -16,13 +16,20 @@ async function waitUntil(
   interval = 100,
 ): Promise<void> {
   const deadline = Date.now() + timeout;
+  let lastError: unknown;
   while (Date.now() < deadline) {
-    if (await check()) {
-      return;
+    try {
+      if (await check()) {
+        return;
+      }
+    } catch (error) {
+      // Transient transport/read errors are retried until the deadline.
+      lastError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
-  throw new Error(`timed out after ${timeout}ms waiting for ${description}`);
+  const detail = lastError instanceof Error ? `; last error: ${lastError.message}` : '';
+  throw new Error(`timed out after ${timeout}ms waiting for ${description}${detail}`);
 }
 
 describe('test/grpc_config_proxy.test.ts', () => {
@@ -30,6 +37,7 @@ describe('test/grpc_config_proxy.test.ts', () => {
   let transportClient: RpcTransportClient;
   let proxy: GrpcConfigProxy;
   const dataId = 'nodejs.grpc.config.test';
+  const listenDataId = 'nodejs.grpc.listen.test';
   const group = 'DEFAULT_GROUP';
 
   before(async function () {
@@ -67,10 +75,12 @@ describe('test/grpc_config_proxy.test.ts', () => {
   });
 
   after(async function () {
-    try {
-      await proxy.remove(dataId, group);
-    } catch (_) {
-      // best-effort cleanup
+    for (const id of [dataId, listenDataId]) {
+      try {
+        await proxy.remove(id, group);
+      } catch (_) {
+        // best-effort cleanup
+      }
     }
     proxy.close();
     connection.close();
@@ -131,7 +141,6 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
   it('should listen for config changes via gRPC', async function () {
     this.timeout(40000);
-    const listenDataId = 'nodejs.grpc.listen.test';
 
     // Publish initial config
     await proxy.publishSingle(listenDataId, group, 'public', { content: 'initial=value' });
@@ -164,8 +173,19 @@ describe('test/grpc_config_proxy.test.ts', () => {
 
       assert(changes[0].dataId === listenDataId);
     } finally {
-      await proxy.batchListen([{ dataId: listenDataId, group, tenant: 'public', md5: '' }], false);
-      await proxy.remove(listenDataId, group);
+      try {
+        await proxy.batchListen(
+          [{ dataId: listenDataId, group, tenant: 'public', md5: '' }],
+          false,
+        );
+      } catch (_) {
+        // best-effort cleanup must not mask the test failure
+      }
+      try {
+        await proxy.remove(listenDataId, group);
+      } catch (_) {
+        // best-effort cleanup must not mask the test failure
+      }
     }
   });
 });

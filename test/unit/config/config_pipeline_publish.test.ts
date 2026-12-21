@@ -19,7 +19,11 @@ import * as assert from 'assert';
 import { ConfigFilterContext } from '../../../packages/client/src/config/config_filter';
 import { ConfigPipeline } from '../../../packages/client/src/config/config_pipeline';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
-import { NacosAuthError, NacosServerError } from '../../../packages/client/src/common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosServerError,
+} from '../../../packages/client/src/common/errors';
 import {
   ControlledConfigTransport,
   ControlledRequest,
@@ -244,5 +248,99 @@ describe('ConfigPipeline publish path', () => {
       { content: 'first', namespace: 'public' },
       { content: 'second', namespace: 'public' },
     ]);
+  });
+
+  it('LC-06: rejects publishSingle and publishConfigCas after close without filters or proxy requests', async () => {
+    const { transport, pipeline } = makePipeline();
+    const filterCalls: string[] = [];
+    pipeline.addConfigFilter({
+      name: 'tracking',
+      order: 1,
+      onPublish: () => {
+        filterCalls.push('publish');
+      },
+      onResponse: () => {
+        filterCalls.push('response');
+      },
+    });
+    pipeline.close();
+
+    await assert.rejects(pipeline.publishSingle('d', 'g', 'raw', 'yaml'), NacosConnectionError);
+    await assert.rejects(
+      pipeline.publishConfigCas('d', 'g', 'raw', 'cas-md5', 'yaml'),
+      NacosConnectionError,
+    );
+
+    assert.deepStrictEqual(filterCalls, []);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+  });
+
+  it('LC-06: rejects in-flight publishSingle and publishConfigCas when close is called', async () => {
+    const cases: Array<{
+      label: string;
+      publish: (pipeline: ConfigPipeline) => Promise<boolean>;
+    }> = [
+      {
+        label: 'publishSingle',
+        publish: (pipeline) => pipeline.publishSingle('d', 'g', 'raw', 'yaml'),
+      },
+      {
+        label: 'publishConfigCas',
+        publish: (pipeline) => pipeline.publishConfigCas('d', 'g', 'raw', 'cas-md5', 'yaml'),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const { transport, pipeline, errors } = makePipeline();
+      const pending = testCase.publish(pipeline);
+      await flush();
+      const index = transport.lastPendingIndex();
+      assert(index >= 0, `${testCase.label}: expected a pending ConfigPublishRequest`);
+      assert.strictEqual(transport.requests[index].type, 'ConfigPublishRequest');
+
+      pipeline.close();
+      transport.respond(index, { resultCode: 200 });
+
+      await assert.rejects(pending, NacosConnectionError, testCase.label);
+      assert.deepStrictEqual(errors, [], `${testCase.label}: close must not report an error`);
+    }
+  });
+
+  it('LC-06: close aborts a pending publish filter and rejects without calling the proxy', async () => {
+    const { transport, pipeline, errors } = makePipeline();
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let aborted = false;
+    pipeline.addConfigFilter({
+      name: 'blocking',
+      order: 1,
+      onPublish: (ctx) => {
+        started();
+        return new Promise<void>((resolve) => {
+          if (ctx.signal.aborted) {
+            aborted = true;
+            resolve();
+            return;
+          }
+          ctx.signal.addEventListener('abort', () => {
+            aborted = true;
+            resolve();
+          });
+        });
+      },
+    });
+
+    const pending = pipeline.publishSingle('d', 'g', 'raw');
+    await startedPromise;
+    pipeline.close();
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert.strictEqual(aborted, true);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.deepStrictEqual(errors, []);
   });
 });

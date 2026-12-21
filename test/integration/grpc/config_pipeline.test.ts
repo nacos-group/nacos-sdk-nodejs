@@ -45,13 +45,20 @@ async function waitUntil(
   interval = 100,
 ): Promise<void> {
   const deadline = Date.now() + timeout;
+  let lastError: unknown;
   while (Date.now() < deadline) {
-    if (await check()) {
-      return;
+    try {
+      if (await check()) {
+        return;
+      }
+    } catch (error) {
+      // Transient transport/read errors are retried until the deadline.
+      lastError = error;
     }
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
-  throw new Error(`timed out after ${timeout}ms waiting for ${description}`);
+  const detail = lastError instanceof Error ? `; last error: ${lastError.message}` : '';
+  throw new Error(`timed out after ${timeout}ms waiting for ${description}${detail}`);
 }
 
 async function waitUntilValue(
@@ -102,6 +109,18 @@ describe('test/integration/grpc/config_pipeline.test.ts', () => {
       },
     });
     const reader = createClient();
+    const seenByReader: Array<{ content: string; encryptedDataKey?: string; source?: string }> = [];
+    reader.addConfigFilter({
+      name: 'capture',
+      order: 0,
+      onResponse(ctx) {
+        seenByReader.push({
+          content: ctx.content,
+          encryptedDataKey: ctx.encryptedDataKey,
+          source: ctx.source,
+        });
+      },
+    });
     const failing = createClient();
     failing.addConfigFilter({
       name: 'failing',
@@ -120,6 +139,15 @@ describe('test/integration/grpc/config_pipeline.test.ts', () => {
         'fresh client to read filtered content',
       );
       assert.strictEqual(await reader.getConfig(dataId, GROUP), 'v1|suffix');
+      assert(
+        seenByReader.some(
+          (seen) =>
+            seen.content === 'v1|suffix' &&
+            seen.encryptedDataKey === 'test-edk' &&
+            seen.source === 'server',
+        ),
+        'reader filter should receive the published data key and transformed content',
+      );
 
       assert.strictEqual(
         await filtered.publishConfigCas(dataId, GROUP, 'v2', md5('v1|suffix'), { type: 'text' }),

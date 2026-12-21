@@ -50,7 +50,7 @@ describe('test/snapshot.test.ts', () => {
 
       await snapshot.save(key, null);
       content = await snapshot.get(key);
-      assert(!content, 'saving empty content removes the snapshot');
+      assert(!content, 'saving null removes the snapshot');
     });
 
     it('CFG-17: keeps an empty string snapshot as an empty file', async () => {

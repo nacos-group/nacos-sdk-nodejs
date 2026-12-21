@@ -34,6 +34,22 @@ import { MemorySnapshot } from '../../support/memory_snapshot';
 
 const noop = { info() {}, warn() {}, error() {} };
 
+interface Deferred<T = void> {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function deferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 interface FixtureOptions {
   transport?: ControlledConfigTransport;
   snapshot?: MemorySnapshot;
@@ -64,6 +80,10 @@ function makePipeline(options: FixtureOptions = {}) {
     timers: clock,
   });
   return { transport, snapshot, proxy, clock, errors, localReads, pipeline };
+}
+
+function entriesSize(pipeline: ConfigPipeline): number {
+  return (pipeline as unknown as { _entries: Map<string, unknown> })._entries.size;
 }
 
 describe('ConfigPipeline read path', () => {
@@ -348,6 +368,295 @@ describe('ConfigPipeline read path', () => {
     server = new NacosConnectionError('down');
     assert.strictEqual(await pipeline.getConfig('d', 'g'), 'v1');
     assert.strictEqual(localReads[localReads.length - 1].source, 'snapshot');
+  });
+
+  it('LC-06: getConfig and remove reject after close without snapshot, proxy, filter or local-read work', async () => {
+    const { transport, snapshot, localReads, errors, pipeline } = makePipeline();
+    await snapshot.save('g/d', 'cached');
+    snapshot.setFailover('g/d', 'F');
+    let snapshotCalls = 0;
+    const original = {
+      get: snapshot.get.bind(snapshot),
+      save: snapshot.save.bind(snapshot),
+      delete: snapshot.delete.bind(snapshot),
+      getFailover: snapshot.getFailover.bind(snapshot),
+      getFailoverMtime: snapshot.getFailoverMtime.bind(snapshot),
+    };
+    snapshot.get = async (key) => {
+      snapshotCalls += 1;
+      return original.get(key);
+    };
+    snapshot.save = async (key, value) => {
+      snapshotCalls += 1;
+      return original.save(key, value);
+    };
+    snapshot.delete = async (key) => {
+      snapshotCalls += 1;
+      return original.delete(key);
+    };
+    snapshot.getFailover = async (key) => {
+      snapshotCalls += 1;
+      return original.getFailover(key);
+    };
+    snapshot.getFailoverMtime = async (key) => {
+      snapshotCalls += 1;
+      return original.getFailoverMtime(key);
+    };
+    let filterCalls = 0;
+    pipeline.addConfigFilter({
+      name: 'counter',
+      order: 1,
+      onResponse: () => {
+        filterCalls += 1;
+      },
+    });
+    pipeline.close();
+
+    await assert.rejects(pipeline.getConfig('d', 'g'), NacosConnectionError);
+    await assert.rejects(pipeline.remove('d', 'g'), NacosConnectionError);
+
+    assert.strictEqual(snapshotCalls, 0);
+    assert.strictEqual(filterCalls, 0);
+    assert.deepStrictEqual(localReads, []);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'cached');
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('LC-06: in-flight getConfig and remove reject with NacosConnectionError when close is called', async () => {
+    const readEnv = makePipeline();
+    let filterCalls = 0;
+    readEnv.pipeline.addConfigFilter({
+      name: 'counter',
+      order: 1,
+      onResponse: () => {
+        filterCalls += 1;
+      },
+    });
+    const getPromise = readEnv.pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(readEnv.transport.requests.length, 1);
+    assert.strictEqual(readEnv.transport.requests[0].type, 'ConfigQueryRequest');
+
+    readEnv.pipeline.close();
+    readEnv.transport.respond(0, { resultCode: 200, content: 'late' });
+
+    await assert.rejects(getPromise, NacosConnectionError);
+    assert.strictEqual(filterCalls, 0);
+    assert.strictEqual(readEnv.snapshot.snapshots.has('g/d'), false);
+    assert.deepStrictEqual(readEnv.localReads, []);
+    assert.deepStrictEqual(readEnv.errors, []);
+
+    const removeEnv = makePipeline();
+    await removeEnv.snapshot.save('g/d', 'cached');
+    const removePromise = removeEnv.pipeline.remove('d', 'g');
+    await flush();
+    assert.strictEqual(removeEnv.transport.requests.length, 1);
+    assert.strictEqual(removeEnv.transport.requests[0].type, 'ConfigRemoveRequest');
+
+    removeEnv.pipeline.close();
+    removeEnv.transport.respond(0, { resultCode: 200 });
+
+    await assert.rejects(removePromise, NacosConnectionError);
+    assert.strictEqual(removeEnv.snapshot.snapshots.get('g/d'), 'cached');
+    assert.deepStrictEqual(removeEnv.errors, []);
+  });
+
+  it('CFG-13: snapshot lock serializes a pending subscription save before a newer getConfig save', async () => {
+    const { transport, snapshot, pipeline, errors } = makePipeline();
+    const received: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(transport.requests[0].type, 'ConfigQueryRequest');
+
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const gate = deferred();
+    const originalSave = snapshot.save.bind(snapshot);
+    let gateArmed = true;
+    snapshot.save = async (key, value) => {
+      if (gateArmed) {
+        gateArmed = false;
+        saveStarted();
+        await gate.promise;
+      }
+      await originalSave(key, value);
+    };
+
+    transport.respond(0, { resultCode: 200, content: 'old' });
+    await started;
+    // The subscription snapshot save holds the snapshot lock; getConfig must wait.
+    const getPromise = pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+
+    gate.resolve();
+    await flush();
+    const queryIndex = transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigQueryRequest',
+    );
+    assert(queryIndex >= 0, 'expected getConfig to query the server after the lock is released');
+    transport.respond(queryIndex, { resultCode: 200, content: 'new' });
+    assert.strictEqual(await getPromise, 'new');
+    await flush();
+
+    assert.strictEqual(decodeSnapshotRecord(snapshot.snapshots.get('g/d')!).content, 'new');
+    assert.deepStrictEqual(received, ['old']);
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('CFG-02: snapshot lock serializes a pending subscription save before remove deletes the snapshot', async () => {
+    const { transport, snapshot, pipeline, errors } = makePipeline();
+    const received: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const gate = deferred();
+    const originalSave = snapshot.save.bind(snapshot);
+    let gateArmed = true;
+    snapshot.save = async (key, value) => {
+      if (gateArmed) {
+        gateArmed = false;
+        saveStarted();
+        await gate.promise;
+      }
+      await originalSave(key, value);
+    };
+
+    transport.respond(0, { resultCode: 200, content: 'from-sub' });
+    await started;
+    const removePromise = pipeline.remove('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(
+      transport.requests.some((request) => request.type === 'ConfigRemoveRequest'),
+      false,
+    );
+
+    gate.resolve();
+    await flush();
+    const removeIndex = transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigRemoveRequest',
+    );
+    assert(removeIndex >= 0, 'expected remove to proceed after the pending snapshot save');
+    assert.strictEqual(
+      transport.requests.filter((request) => request.type === 'ConfigBatchListenRequest').length,
+      0,
+      'the superseded subscription query must not schedule a listen',
+    );
+    transport.respond(removeIndex, { resultCode: 200 });
+    assert.strictEqual(await removePromise, true);
+    await flush();
+
+    assert.strictEqual(snapshot.snapshots.has('g/d'), false);
+    assert.deepStrictEqual(received, []);
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('CFG-10: a slow getConfig filter does not block remove or snapshot deletion for the same key', async () => {
+    const { transport, snapshot, pipeline, errors } = makePipeline();
+    const filterStarted = deferred();
+    const filterGate = deferred();
+    pipeline.addConfigFilter({
+      name: 'slow-response',
+      order: 1,
+      onResponse: async (ctx) => {
+        if (ctx.source === 'server') {
+          filterStarted.resolve();
+          await filterGate.promise;
+        }
+      },
+    });
+
+    const getPromise = pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(transport.requests[0].type, 'ConfigQueryRequest');
+    transport.respond(0, { resultCode: 200, content: 'server-value' });
+    await filterStarted.promise;
+
+    const removePromise = pipeline.remove('d', 'g');
+    await flush();
+    const removeIndex = transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigRemoveRequest',
+    );
+    assert(removeIndex >= 0, 'remove must not wait for a slow response filter');
+    transport.respond(removeIndex, { resultCode: 200 });
+    assert.strictEqual(await removePromise, true);
+    assert.strictEqual(snapshot.snapshots.has('g/d'), false);
+
+    filterGate.resolve();
+    assert.strictEqual(await getPromise, 'server-value');
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('CFG-30: unsubscribe or close during a pending snapshot save drops commit and delivery', async () => {
+    for (const action of ['unsubscribe', 'close'] as const) {
+      const { transport, snapshot, pipeline, errors } = makePipeline();
+      let filterCalls = 0;
+      pipeline.addConfigFilter({
+        name: 'counter',
+        order: 1,
+        onResponse: () => {
+          filterCalls += 1;
+        },
+      });
+      const received: Array<string | null> = [];
+      pipeline.subscribe('d', 'g', (content) => {
+        received.push(content);
+      });
+      await flush();
+      assert.strictEqual(transport.requests.length, 1);
+
+      let saveStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        saveStarted = resolve;
+      });
+      const gate = deferred();
+      const originalSave = snapshot.save.bind(snapshot);
+      snapshot.save = async (key, value) => {
+        saveStarted();
+        await gate.promise;
+        await originalSave(key, value);
+      };
+
+      transport.respond(0, { resultCode: 200, content: 'v2' });
+      await started;
+      if (action === 'unsubscribe') {
+        pipeline.unSubscribe('d', 'g');
+      } else {
+        pipeline.close();
+      }
+      await flush();
+      gate.resolve();
+      await flush();
+
+      assert.deepStrictEqual(received, [], `${action}: listener must not be called`);
+      assert.strictEqual(filterCalls, 0, `${action}: filter must not run`);
+      assert.strictEqual(entriesSize(pipeline), 0, `${action}: entry must not survive`);
+      assert.strictEqual(
+        transport.requests.filter(
+          (request) =>
+            request.type === 'ConfigBatchListenRequest' && request.message.listen === true,
+        ).length,
+        0,
+        `${action}: no listen may be registered for a dropped commit`,
+      );
+      assert.deepStrictEqual(errors, [], `${action}: no error reported`);
+    }
   });
 
   it('rawContentMd5: hashes content and maps null to an empty string', () => {

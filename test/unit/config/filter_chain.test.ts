@@ -257,6 +257,54 @@ describe('ConfigFilterChain', () => {
       assert.deepStrictEqual(calls, ['first', 'second', 'third']);
       assert.deepStrictEqual(errors, [failure]);
     });
+
+    it('CFG-46: close is idempotent and clears filters so closed filters cannot run', async () => {
+      const chain = new ConfigFilterChain();
+      let closeCalls = 0;
+      let responseCalls = 0;
+      let publishCalls = 0;
+      chain.add({
+        name: 'closed-filter',
+        order: 1,
+        onResponse: () => {
+          responseCalls += 1;
+        },
+        onPublish: () => {
+          publishCalls += 1;
+        },
+        close: () => {
+          closeCalls += 1;
+        },
+      });
+
+      const errors: unknown[] = [];
+      chain.close((error) => errors.push(error));
+      chain.close((error) => errors.push(error));
+      chain.add({
+        name: 'closed-filter',
+        order: 1,
+        onResponse: () => {
+          responseCalls += 1;
+        },
+      });
+      chain.add({
+        name: 'late-filter',
+        order: 1,
+        onResponse: () => {
+          responseCalls += 1;
+        },
+      });
+
+      const response = await chain.runOnResponse(responseInput(), new AbortController().signal);
+      const publish = await chain.runOnPublish(publishInput(), new AbortController().signal);
+
+      assert.strictEqual(closeCalls, 1);
+      assert.strictEqual(responseCalls, 0);
+      assert.strictEqual(publishCalls, 0);
+      assert.deepStrictEqual(errors, []);
+      assert.deepStrictEqual(response, { content: 'raw' });
+      assert.deepStrictEqual(publish, { content: 'plain' });
+    });
   });
 
   describe('validation', () => {
@@ -299,6 +347,19 @@ describe('ConfigFilterChain', () => {
         () => chain.add({ name: '', order: 1 }),
         (error: unknown) =>
           error instanceof NacosValidationError && error.code === NacosErrorCode.VALIDATION_ERROR,
+      );
+    });
+
+    it('CFG-41: ignores a duplicate name before validating its other fields', () => {
+      const chain = new ConfigFilterChain();
+      chain.add({ name: 'existing', order: 1 });
+
+      assert.doesNotThrow(() =>
+        chain.add({
+          name: 'existing',
+          order: Number.NaN,
+          onResponse: 'not-a-function' as unknown as () => void,
+        }),
       );
     });
   });

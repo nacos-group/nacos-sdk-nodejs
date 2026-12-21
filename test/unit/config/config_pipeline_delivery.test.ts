@@ -1600,4 +1600,76 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
       assert.deepStrictEqual(activeDueTimes(env.clock), [], `${testCase.label}: no retry timer`);
     }
   });
+
+  it('CFG-45: an earlier callback unsubscribing a later due listener prevents its call', async () => {
+    const { pipeline, transport, clock, errors } = makePipeline();
+    transport.autoRespond = autoServer(() => ({ content: 'v1' }));
+    const firstCalls: Array<string | null> = [];
+    const secondCalls: Array<string | null> = [];
+    const second = (content: string | null) => {
+      secondCalls.push(content);
+    };
+    pipeline.subscribe('d', 'g', (content) => {
+      firstCalls.push(content);
+      pipeline.unSubscribe('d', 'g', second);
+    });
+    pipeline.subscribe('d', 'g', second);
+    await flush();
+
+    assert.deepStrictEqual(firstCalls, ['v1']);
+    assert.deepStrictEqual(secondCalls, []);
+    assert.deepStrictEqual(errors, []);
+    assert.strictEqual(entryOf(pipeline).listeners.length, 1);
+    assert.deepStrictEqual(activeDueTimes(clock), []);
+  });
+
+  it('CFG-45: close from the first due callback prevents later due listeners from running', async () => {
+    const { pipeline, transport, clock, errors } = makePipeline();
+    transport.autoRespond = autoServer(() => ({ content: 'v1' }));
+    const firstCalls: Array<string | null> = [];
+    const secondCalls: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      firstCalls.push(content);
+      pipeline.close();
+    });
+    pipeline.subscribe('d', 'g', (content) => {
+      secondCalls.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(firstCalls, ['v1']);
+    assert.deepStrictEqual(secondCalls, []);
+    assert.deepStrictEqual(errors, []);
+    assert.strictEqual(entriesOf(pipeline).size, 0);
+    assert.deepStrictEqual(activeDueTimes(clock), []);
+  });
+
+  it('CFG-52: an earlier deletion callback unsubscribing a later listener prevents its null delivery', async () => {
+    const { pipeline, transport, clock, errors } = makePipeline();
+    const server: ServerState = { content: 'v1' };
+    transport.autoRespond = autoServer(() => server);
+    const firstCalls: Array<string | null> = [];
+    const secondCalls: Array<string | null> = [];
+    const second = (content: string | null) => {
+      secondCalls.push(content);
+    };
+    pipeline.subscribe('d', 'g', (content) => {
+      firstCalls.push(content);
+      if (content === null) {
+        pipeline.unSubscribe('d', 'g', second);
+      }
+    });
+    pipeline.subscribe('d', 'g', second);
+    await flush();
+
+    assert.deepStrictEqual(firstCalls, ['v1']);
+    assert.deepStrictEqual(secondCalls, ['v1']);
+    server.present = false;
+    await commitViaQuery(pipeline, entryOf(pipeline));
+
+    assert.deepStrictEqual(firstCalls, ['v1', null]);
+    assert.deepStrictEqual(secondCalls, ['v1']);
+    assert.deepStrictEqual(errors, []);
+    assert.deepStrictEqual(activeDueTimes(clock), []);
+  });
 });

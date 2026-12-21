@@ -42,7 +42,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-03 | Naming, server unreachable | `ready()` rejects. | U | beta | Impl 3.1 | Pending |
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Covered |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
-| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
+| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. Config Pipeline `getConfig`, `remove`, `publishSingle` and `publishConfigCas` reject with `NacosConnectionError` after close, and pending calls reject on close without proxy, snapshot, filter or listener work. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
@@ -204,11 +204,11 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-13 | Overlapping queries, either order | Only the newest commits. | U | rc | Config 6 | Covered |
 | CFG-14 | Periodic check and full sync | Run at 5 seconds and 3 minutes. | U | rc | Config 6 | Covered |
 | CFG-15 | Entry using failover | Is not probed, and pushes are ignored. | U | rc | Config 6 | Covered |
-| CFG-16 | Query fails during sync | The record is unchanged and the entry stays not consistent. | U | rc | Config 6 | Covered |
+| CFG-16 | Query or batch listen fails during sync | The record is unchanged and the entry stays not consistent; a failed full-sync listen is retried by the periodic check. | U | rc | Config 6 | Covered |
 | CFG-17 | Server returns empty content, then is down after a restart | The empty string is served from the snapshot. | U | rc | Config 5 | Covered |
 | CFG-18 | Config changes between `''` and missing | Each change is delivered, as `''` and `null`. | U | rc | Config 9.6 | Covered |
 | CFG-19 | Authorization rejected, failover file present | The failover content is served. | U | rc | Config 4 | Covered |
-| CFG-20 | `S -> F -> S`, server unchanged | Listener receives S, F, S. | U | rc | Config 12 | Covered |
+| CFG-20 | `S -> F -> S`, server unchanged | Listener receives S, F, S. Overlapping periodic checks commit one failover transition once. | U | rc | Config 12 | Covered |
 | CFG-21 | `S -> F1 -> F2 -> S` | Listener receives S, F1, F2, S. | U | rc | Config 12 | Covered |
 | CFG-22 | `F` has the same md5 as `S` | No extra callback, and no stale marker. | U | rc | Config 12 | Covered |
 | CFG-23 | Failover removed, server down | `F` stays effective. Recovery follows when the server returns. | U | rc | Config 12 | Covered |
@@ -234,14 +234,14 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-43 | `onResponse` for each source | Runs with the right `source`. | U | rc | Config 8 | Covered |
 | CFG-44 | Transformed content | Never reaches a snapshot or the cache entry. | U | rc | Config 2 | Covered |
 | CFG-45 | Several listeners, one version | The filter runs once per attempt. | U | rc | Config 9 | Covered |
-| CFG-46 | `close()` with filters | Aborts running filters and calls `close` on each. | U | rc | Config 10 | Covered |
+| CFG-46 | `close()` with filters | Aborts running filters, calls `close` on each once, and clears filters so closed filters cannot run. | U | rc | Config 10 | Covered |
 | CFG-47 | Non-retryable filter failure | No retry until `version` changes. | U | rc | Config 9.2 | Covered |
 | CFG-48 | Retry delay | Starts at 1 second, caps at 60 seconds, and resets on a new `version`. | U | rc | Config 9.3 | Covered |
 | CFG-49 | Listener busy, versions change | It receives only the latest when it finishes. | U | rc | Config 9.1 | Covered |
 | CFG-50 | New listener, existing entry | Receives the current value without a new read. Others are undisturbed. | U | rc | Config 9.5 | Covered |
 | CFG-51 | New listener, server confirms the config is missing | Receives `null` once, and no filter runs. A network failure with no snapshot is covered by CFG-64. | U | rc | Config 9.5 | Covered |
 | CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Covered |
-| CFG-53 | Remote add and remove for one key | Reach the server in order. | U | rc | Config 10 | Covered |
+| CFG-53 | Remote add and remove for one key | Reach the server in order. Batch sync listens share the serialized listen queue with un-listen, and a response from a stale connection epoch is discarded. | U | rc | Config 10 | Covered |
 | CFG-54 | Failed listener removed before the retry | It is not called again, and the other listener is unaffected. | U | rc | Config 9.3 | Covered |
 | CFG-55 | `close()` before a listener retry | No callback. Timers are cleared. | U | rc | Config 10 | Covered |
 | CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Covered |
