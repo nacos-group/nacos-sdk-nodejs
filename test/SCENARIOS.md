@@ -193,7 +193,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-02 | Remove, then read | Resolves `null`. | I | beta | Impl 5.1 | Covered |
 | CFG-03 | Remove a missing config | Resolves `true`. | I | beta | Impl 5.1 | Covered |
 | CFG-04 | Failover file exists | Wins over the server, and `localRead` is emitted. | U | rc | Config 4 | Covered |
-| CFG-05 | Server query succeeds | The snapshot is updated. | U | rc | Config 4 | Covered |
+| CFG-05 | Server query succeeds | The snapshot raw content and paired sidecar record are updated. | U | rc | Config 4 | Covered |
 | CFG-06 | Server confirms missing | Resolves `null`, and the snapshot is removed. | U | rc | Config 4 | Covered |
 | CFG-07 | Query fails, snapshot present | The snapshot is served, and `localRead` is emitted. | U | rc | Config 4 | Covered |
 | CFG-08 | Query fails, no snapshot | Rejects. | U | rc | Config 4 | Covered |
@@ -227,7 +227,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-38 | Same, config deleted before the retry | The failed listener receives `null`. | U | rc | Config 9.3 | Covered |
 | CFG-39 | Same, failover appears before the retry | The failed listener receives `F`. | U | rc | Config 9.3 | Covered |
 | CFG-33 | Disconnect, config changes, reconnect | The listener receives the change. | U, R | rc | Config 12 | Partial |
-| CFG-34 | Snapshot write fails, then the server is down | The previous complete record is used. | U | rc | Config 12 | Covered |
+| CFG-34 | Snapshot write fails, then the server is down | The previous complete raw and sidecar record is used; failed sidecar write or sidecar removal restores the prior pairing. | U | rc | Config 12 | Covered |
 | CFG-40 | Filter order | Ascending `order`, then order of addition. | U | rc | Config 8 | Covered |
 | CFG-41 | Filter with a duplicate name | Ignored. | U | rc | Config 8 | Covered |
 | CFG-42 | `onPublish` fails | The call rejects and nothing is sent. | U | rc | Config 8 | Covered |
@@ -248,7 +248,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Covered |
 | CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Covered |
 | CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Covered |
-| CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair. | U | rc | Config 11 | Covered |
+| CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair from raw plus sidecar storage; deleting removes both, and a direct raw save clears any stale sidecar. | U | rc | Config 11 | Covered |
 | CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Covered |
 | CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Covered |
 | CFG-63 | New listener, network fails, snapshot present | The snapshot is effective, filters run, the listener receives it once, and `localRead` is emitted. After recovery the server value is committed and delivered when it differs. | U, R | rc | Config 9.5 | Partial |
@@ -257,6 +257,11 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-66 | New listener, 401 or 403, failover present | The failover content is effective, filters run, and the listener receives it once. | U | rc | Config 9.5 | Covered |
 | CFG-67 | New listener, server returns empty content | The listener receives `''` once, filters run, and it is distinct from `null`. | U | rc | Config 9.5 | Covered |
 | CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Covered |
+| CFG-70 | Stale listen response after a newer query failure | The failed query state stays effective; the stale response cannot restore consistency, clear the listen md5, or start a query. | U | rc | Config 6 | Covered |
+| CFG-71 | Query, seed, or query failure started before disconnect | Its result or failure is dropped and cannot commit, report, save a snapshot, or register a listen after the disconnect. | U | rc | Config 6 | Covered |
+| CFG-72 | Push from an old connection epoch | Ignored; no query, state change, or error. | U | rc | Config 6 | Covered |
+| CFG-73 | Raw config JSON that looks like snapshot metadata | Preserved unchanged through server storage and snapshot fallback, including legacy 2.6.x raw snapshot files. | U | rc | Config 5 | Covered |
+| CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; the snapshot is served when present and the error is reported. | U | rc | Config 4 | Covered |
 
 Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
 layer is covered in CI (`config_pipeline_sync.test.ts` and
@@ -408,10 +413,12 @@ These scenarios use released 2.6.3 as the baseline, not `master`.
 | MIG-06 | First delivery and deletion on gRPC | Match 2.6.3: the current value at once, and `null` on deletion. | U | rc | Impl 9.1 | Covered |
 | MIG-07 | Several instances of one service on gRPC | Both stay, as in 2.6.3 over HTTP. | I | rc | Impl 9.1 | Covered |
 
-`MIG-04` and `MIG-06` are `Covered`: `test/unit/config/snapshot_record.test.ts` checks the
-2.6.x-compatible snapshot layout and reads an empty snapshot file as empty content, while
-first delivery and deletion on gRPC are verified by the `CFG-50`, `CFG-51`, `CFG-62`,
-`CFG-63`, `CFG-38`, and `CFG-11` tests.
+`MIG-04` and `MIG-06` are `Covered`: `test/unit/config/snapshot.test.ts` checks empty
+snapshot files, `test/unit/config/config_pipeline_read.test.ts` (`CFG-73`) checks that raw
+2.6.x snapshot files, including JSON-looking content, are read unchanged without a sidecar,
+and `test/unit/config/snapshot_record.test.ts` checks the sidecar format does not reinterpret
+raw content. First delivery and deletion on gRPC are verified by the `CFG-50`, `CFG-51`,
+`CFG-62`, `CFG-63`, `CFG-38`, and `CFG-11` tests.
 
 ## Packaging
 

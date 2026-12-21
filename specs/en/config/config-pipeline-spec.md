@@ -104,7 +104,9 @@ Only the per-listener value is.
 1. If a failover file exists, use it, and emit `localRead`.
 2. Otherwise query the server. A successful response updates the snapshot, including when
    the content is empty. A confirmed missing config removes the snapshot and resolves to
-   `null`.
+   `null`. A response served by a connection epoch that is no longer current is not a
+   successful query: it does not update the snapshot and falls back to the snapshot or
+   rejects like a query failure.
 3. If the query fails, use the snapshot, and emit `localRead`.
 
 The selected record then goes through Transform before it is returned. If a filter
@@ -129,12 +131,21 @@ Differences from Java:
 ## 5. Snapshot And Failover
 
 - Only a successful server query writes a snapshot. Failover content never does.
-- A snapshot record is the content and its `encryptedDataKey`, as received.
+- A snapshot record is the raw content and its optional `encryptedDataKey`, as received.
+  The raw content file at `<cacheDir>/snapshot/<key>` stays raw so 2.6.x files remain
+  readable. The paired metadata lives in a separate sidecar at
+  `<cacheDir>/encrypted-data-key/snapshot/<key>`, with its own format marker. A reader
+  prefers a valid sidecar and otherwise reads the raw file as content without a data key.
+  Raw config content, including JSON that happens to look like snapshot metadata, is never
+  parsed as metadata.
 - Empty content is a valid snapshot, and survives an outage and a restart. Only a confirmed
-  missing config removes a snapshot, as in `LocalConfigInfoProcessor#saveSnapshot`.
+  missing config removes both snapshot files, as in `LocalConfigInfoProcessor#saveSnapshot`.
+  A direct raw save clears any stale sidecar so an old data key cannot pair with new content.
 - A reader must never pair content with the `encryptedDataKey` of another version.
-  If an update fails partway, the previous complete record stays usable.
-- A failed snapshot write goes to the `error` event. It does not fail the read.
+  The sidecar is written atomically and is authoritative for the pair. If an update fails
+  partway, the previous raw and sidecar files are restored and stay usable; if a direct raw
+  save cannot clear the old sidecar, the previous raw content is restored as well.
+- A failed snapshot write or sidecar read goes to the `error` event. It does not fail the read.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -147,14 +158,14 @@ defines what Config does with those signals.
 
 | Trigger | Action |
 | --- | --- |
-| Disconnect | Mark every entry not consistent with the server. |
-| Connect | Send a batch listen for every entry not using failover, with its current `md5`. |
+| Disconnect | Mark every entry not consistent with the server, clear its listen md5, and invalidate in-flight listen and query results from the old connection. |
+| Connect | Send a batch listen for every entry not using failover, with its current `md5`, unless the transport is disconnected. |
 | Connect or periodic check, effective record unknown | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare. |
 | Periodic check, every 5 seconds | Check failover files. Send a batch listen for entries that are not consistent. |
 | Full sync, every 3 minutes | Send a batch listen for every entry not using failover. |
-| `ConfigChangeNotifyRequest` | Mark the entry not consistent and query it. A push carries identity, not content. |
-| `changedConfigs` in a listen response | Query each changed entry. |
-| Listen request fails | Leave entries not consistent. The periodic check retries. |
+| `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
+| `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |
+| Listen request fails | Leave entries not consistent when the failure is still current. The periodic check retries. |
 
 Entries using failover are never probed, and pushes for them are ignored.
 
@@ -162,8 +173,18 @@ The intervals match Java, where the 3-minute value is `ALL_SYNC_INTERNAL`. All
 timers are unreferenced.
 
 **Commit rule for queries.** Queries for one key may overlap. A query result commits
-only if it is the newest query started for that entry, the entry is still active, and
-the entry is not using failover. Any other result is dropped.
+only if it is the newest query started for that entry, the entry is still active, the
+entry is not using failover, and the connection epoch that served the response is still
+current. Any other result is dropped. A query failure, snapshot fallback, and its `error`
+report use the same guards, so a response or failure from before a disconnect cannot change
+state or report after the reconnect. The newest successful query increments the entry's
+sync generation.
+
+**Listen freshness rule.** A listen response or failure applies only if it belongs to the
+newest listen attempt for the entry's current record and sync generation and the serving
+connection epoch is still current. A newer query, push, query failure, record commit, or
+disconnect invalidates earlier listens. A stale listen response cannot restore consistency,
+clear the listen md5, or start a query.
 
 A query failure leaves the effective record unchanged and the entry not consistent.
 It goes to the `error` event.
@@ -389,7 +410,9 @@ any encryption plugin, its formats, or its provider. It gives every encryption f
 guarantees:
 
 - **One record.** Content and an optional `encryptedDataKey` travel and persist together, from
-  every source. A reader never pairs them across versions, as section 5 requires.
+  every source. A reader never pairs them across versions, as section 5 requires. The raw
+  snapshot file stores content only; the sidecar carries the content and data key pair, so
+  raw content is never parsed as metadata.
 - **Raw state.** Listen md5 values and snapshots use the raw content.
 - **Opaque metadata.** The pipeline never infers plaintext, chooses an algorithm, rejects a
   record, or skips filters because of the source, the `dataId`, or a missing
@@ -427,7 +450,12 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Removing the last listener, or `close()`, during a retry | Timers are cleared and late results are silent. | 10 |
 | Unsubscribe and subscribe again during a filter call | The new subscription gets the value exactly once. | 3, 10 |
 | Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, and the pipeline rejects none of them by itself. | 11 |
-| Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair. | 5, 11 |
+| Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair, and deleting or directly saving raw content keeps the pair consistent. | 5, 11 |
+| Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
+| Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |
+| Query response, failure, or seed started before disconnect | Dropped; it cannot commit, report, save a snapshot, or register a listen after the disconnect. | 6 |
+| Push from an old connection epoch | Ignored, with no query, state change, or error. | 6 |
+| Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; snapshot fallback or rejection applies. | 4 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
 | Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. | 9.2, 9.3 |

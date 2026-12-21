@@ -23,10 +23,6 @@ import {
   rawContentMd5,
 } from '../../../packages/client/src/config/config_pipeline';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
-import {
-  decodeSnapshotRecord,
-  encodeSnapshotRecord,
-} from '../../../packages/client/src/config/snapshot_record';
 import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
 import { ControlledConfigTransport } from '../../support/config_controlled_transport';
 import { FakeClock, flush } from '../../support/fake_clock';
@@ -114,10 +110,11 @@ describe('ConfigPipeline read path', () => {
     const result = await pipeline.getConfig('d', 'g');
 
     assert.strictEqual(result, 'S');
-    assert.strictEqual(
-      snapshot.snapshots.get('g/d'),
-      encodeSnapshotRecord({ content: 'S', encryptedDataKey: 'edk-1' }),
-    );
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'S');
+    assert.deepStrictEqual(snapshot.records.get('g/d'), {
+      content: 'S',
+      encryptedDataKey: 'edk-1',
+    });
     assert.deepStrictEqual(localReads, []);
     assert.deepStrictEqual(errors, []);
   });
@@ -337,9 +334,7 @@ describe('ConfigPipeline read path', () => {
     const result = await first.pipeline.getConfig('d', 'g');
 
     assert.strictEqual(result, 'transformed');
-    const stored = first.snapshot.snapshots.get('g/d');
-    assert(stored !== undefined);
-    assert.strictEqual(decodeSnapshotRecord(stored).content, 'raw');
+    assert.strictEqual(first.snapshot.snapshots.get('g/d'), 'raw');
 
     const second = makePipeline({ snapshot: first.snapshot });
     second.transport.autoRespond = () => {
@@ -377,7 +372,9 @@ describe('ConfigPipeline read path', () => {
     let snapshotCalls = 0;
     const original = {
       get: snapshot.get.bind(snapshot),
+      getSnapshotRecord: snapshot.getSnapshotRecord.bind(snapshot),
       save: snapshot.save.bind(snapshot),
+      saveSnapshotRecord: snapshot.saveSnapshotRecord.bind(snapshot),
       delete: snapshot.delete.bind(snapshot),
       getFailover: snapshot.getFailover.bind(snapshot),
       getFailoverMtime: snapshot.getFailoverMtime.bind(snapshot),
@@ -386,9 +383,17 @@ describe('ConfigPipeline read path', () => {
       snapshotCalls += 1;
       return original.get(key);
     };
+    snapshot.getSnapshotRecord = async (key) => {
+      snapshotCalls += 1;
+      return original.getSnapshotRecord(key);
+    };
     snapshot.save = async (key, value) => {
       snapshotCalls += 1;
       return original.save(key, value);
+    };
+    snapshot.saveSnapshotRecord = async (key, record) => {
+      snapshotCalls += 1;
+      return original.saveSnapshotRecord(key, record);
     };
     snapshot.delete = async (key) => {
       snapshotCalls += 1;
@@ -478,15 +483,15 @@ describe('ConfigPipeline read path', () => {
       saveStarted = resolve;
     });
     const gate = deferred();
-    const originalSave = snapshot.save.bind(snapshot);
+    const originalSave = snapshot.saveSnapshotRecord.bind(snapshot);
     let gateArmed = true;
-    snapshot.save = async (key, value) => {
+    snapshot.saveSnapshotRecord = async (key, record) => {
       if (gateArmed) {
         gateArmed = false;
         saveStarted();
         await gate.promise;
       }
-      await originalSave(key, value);
+      await originalSave(key, record);
     };
 
     transport.respond(0, { resultCode: 200, content: 'old' });
@@ -506,7 +511,7 @@ describe('ConfigPipeline read path', () => {
     assert.strictEqual(await getPromise, 'new');
     await flush();
 
-    assert.strictEqual(decodeSnapshotRecord(snapshot.snapshots.get('g/d')!).content, 'new');
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'new');
     assert.deepStrictEqual(received, ['old']);
     assert.deepStrictEqual(errors, []);
   });
@@ -525,15 +530,15 @@ describe('ConfigPipeline read path', () => {
       saveStarted = resolve;
     });
     const gate = deferred();
-    const originalSave = snapshot.save.bind(snapshot);
+    const originalSave = snapshot.saveSnapshotRecord.bind(snapshot);
     let gateArmed = true;
-    snapshot.save = async (key, value) => {
+    snapshot.saveSnapshotRecord = async (key, record) => {
       if (gateArmed) {
         gateArmed = false;
         saveStarted();
         await gate.promise;
       }
-      await originalSave(key, value);
+      await originalSave(key, record);
     };
 
     transport.respond(0, { resultCode: 200, content: 'from-sub' });
@@ -626,11 +631,11 @@ describe('ConfigPipeline read path', () => {
         saveStarted = resolve;
       });
       const gate = deferred();
-      const originalSave = snapshot.save.bind(snapshot);
-      snapshot.save = async (key, value) => {
+      const originalSave = snapshot.saveSnapshotRecord.bind(snapshot);
+      snapshot.saveSnapshotRecord = async (key, record) => {
         saveStarted();
         await gate.promise;
-        await originalSave(key, value);
+        await originalSave(key, record);
       };
 
       transport.respond(0, { resultCode: 200, content: 'v2' });
@@ -657,6 +662,73 @@ describe('ConfigPipeline read path', () => {
       );
       assert.deepStrictEqual(errors, [], `${action}: no error reported`);
     }
+  });
+
+  it('CFG-73: JSON content that looks like the old envelope stays intact in snapshot fallback', async () => {
+    const content =
+      '{"__nacos_snapshot_v1__":1,"content":"user-value","encryptedDataKey":"user-key-field"}';
+    const first = makePipeline();
+    first.transport.autoRespond = () => ({ resultCode: 200, content });
+    assert.strictEqual(await first.pipeline.getConfig('d', 'g'), content);
+
+    const second = makePipeline({ snapshot: first.snapshot });
+    second.transport.autoRespond = () => {
+      throw new NacosConnectionError('down');
+    };
+    let seen: { content?: string; encryptedDataKey?: string; source?: string } | null = null;
+    second.pipeline.addConfigFilter({
+      name: 'capture',
+      order: 1,
+      onResponse: (ctx) => {
+        seen = {
+          content: ctx.content,
+          encryptedDataKey: ctx.encryptedDataKey,
+          source: ctx.source,
+        };
+      },
+    });
+
+    assert.strictEqual(await second.pipeline.getConfig('d', 'g'), content);
+    assert.deepStrictEqual(seen, {
+      content,
+      encryptedDataKey: undefined,
+      source: 'snapshot',
+    });
+  });
+
+  it('CFG-73: raw legacy snapshot JSON is returned unchanged when no sidecar exists', async () => {
+    const content =
+      '{"__nacos_snapshot_v1__":1,"content":"legacy-value","encryptedDataKey":"legacy-key"}';
+    const { transport, snapshot, localReads, pipeline } = makePipeline();
+    await snapshot.save('g/d', content);
+    transport.autoRespond = () => {
+      throw new NacosConnectionError('down');
+    };
+
+    assert.strictEqual(await pipeline.getConfig('d', 'g'), content);
+    assert.strictEqual(localReads[0].source, 'snapshot');
+    assert.deepStrictEqual(snapshot.records.get('g/d'), undefined);
+  });
+
+  it('CFG-74: a direct getConfig query response from a stale epoch is not saved or returned as server content', async () => {
+    const { transport, snapshot, errors, localReads, pipeline } = makePipeline();
+    await snapshot.save('g/d', 'old');
+
+    const pending = pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(transport.lastRequest()?.type, 'ConfigQueryRequest');
+
+    transport.disconnect();
+    transport.respond(0, { resultCode: 200, content: 'stale' });
+
+    assert.strictEqual(await pending, 'old');
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'old');
+    assert.strictEqual(errors.length, 1);
+    assert(errors[0] instanceof NacosConnectionError);
+    assert.deepStrictEqual(localReads, [
+      { dataId: 'd', group: 'g', namespace: 'public', source: 'snapshot' },
+    ]);
   });
 
   it('rawContentMd5: hashes content and maps null to an empty string', () => {

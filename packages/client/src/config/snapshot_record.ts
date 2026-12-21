@@ -15,51 +15,46 @@
  * limitations under the License.
  */
 
-const ENVELOPE_MARKER = '__nacos_snapshot_v1__';
+import type { SnapshotRecord } from './interface';
 
-/** Snapshot content persisted to disk, optionally paired with the encrypted data key. */
-export interface SnapshotContent {
-  content: string;
-  encryptedDataKey?: string;
-}
+const SIDECAR_MARKER = '__nacos_snapshot_sidecar_v1__';
 
 /**
- * Encode snapshot content for persistence. Plain content stays raw; content
- * carrying an encrypted data key is wrapped in a JSON envelope so the key
- * round-trips with it (CFG-60).
+ * Encode the paired sidecar record. The sidecar lives in its own directory, so
+ * user content is never interpreted as metadata and JSON configs stay intact.
  */
-export function encodeSnapshotRecord(record: SnapshotContent): string {
-  if (!record.encryptedDataKey) {
-    return record.content;
-  }
-  return JSON.stringify({
-    [ENVELOPE_MARKER]: 1,
+export function encodeSnapshotRecord(record: SnapshotRecord): string {
+  const payload: Record<string, unknown> = {
+    [SIDECAR_MARKER]: 1,
     content: record.content,
-    encryptedDataKey: record.encryptedDataKey,
-  });
+  };
+  if (record.encryptedDataKey) {
+    payload.encryptedDataKey = record.encryptedDataKey;
+  }
+  return JSON.stringify(payload);
 }
 
-/**
- * Decode a persisted snapshot record. Raw text, including empty strings and
- * JSON-looking content that is not an envelope, is returned as plain content
- * (MIG-04).
- */
-export function decodeSnapshotRecord(raw: string): SnapshotContent {
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const keys = Object.keys(parsed);
-      if (
-        keys.length === 3 &&
-        parsed[ENVELOPE_MARKER] === 1 &&
-        typeof parsed.content === 'string' &&
-        typeof parsed.encryptedDataKey === 'string'
-      ) {
-        return { content: parsed.content, encryptedDataKey: parsed.encryptedDataKey };
-      }
-    } catch (_) {
-      // plain content that starts with '{' is not an envelope
+/** Decode a sidecar record; returns null for unrelated or malformed content. */
+export function decodeSnapshotRecord(raw: string): SnapshotRecord | null {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
     }
+    if (parsed[SIDECAR_MARKER] !== 1 || typeof parsed.content !== 'string') {
+      return null;
+    }
+    if (parsed.encryptedDataKey === undefined) {
+      return { content: parsed.content };
+    }
+    if (typeof parsed.encryptedDataKey !== 'string') {
+      return null;
+    }
+    if (!parsed.encryptedDataKey) {
+      return { content: parsed.content };
+    }
+    return { content: parsed.content, encryptedDataKey: parsed.encryptedDataKey };
+  } catch (_) {
+    return null;
   }
-  return { content: raw };
 }

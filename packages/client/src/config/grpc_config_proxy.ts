@@ -106,12 +106,44 @@ export class GrpcConfigProxy extends Base {
     this._logger = options.logger;
 
     // Register server push handler for config change notifications
-    this._transportClient.registerServerPushHandler('ConfigChangeNotifyRequest', (request: any) =>
-      this._onConfigChangeNotify(request),
+    this._transportClient.registerServerPushHandler(
+      'ConfigChangeNotifyRequest',
+      (request: any, epoch?: number) => this._onConfigChangeNotify(request, epoch),
     );
   }
 
-  private async _onConfigChangeNotify(request: any): Promise<any> {
+  private currentEpoch(): number {
+    const epoch = (this._transportClient as unknown as { epoch?: unknown }).epoch;
+    return typeof epoch === 'number' ? epoch : 0;
+  }
+
+  private async requestWithEpoch(
+    message: any,
+    requestType: string,
+  ): Promise<{ response: any; epoch: number }> {
+    const transport = this._transportClient as unknown as {
+      request: (body: any, type: string) => Promise<any>;
+      requestWithEpoch?: (body: any, type: string) => Promise<{ body: any; epoch: number }>;
+    };
+    const prototype = Object.getPrototypeOf(transport) as {
+      request?: (body: any, type: string) => Promise<any>;
+    } | null;
+    const requestOverridden = Boolean(
+      prototype?.request && transport.request !== prototype.request,
+    );
+    if (typeof transport.requestWithEpoch === 'function' && !requestOverridden) {
+      const served = await transport.requestWithEpoch(message, requestType);
+      return {
+        response: served.body,
+        epoch: typeof served.epoch === 'number' ? served.epoch : 0,
+      };
+    }
+    const epoch = this.currentEpoch();
+    const response = await transport.request(message, requestType);
+    return { response, epoch };
+  }
+
+  private async _onConfigChangeNotify(request: any, epoch?: number): Promise<any> {
     const { dataId, group, tenant, namespace } = request;
     const resolvedTenant = tenant || namespace || this._namespace;
     this._logger.info(
@@ -120,7 +152,12 @@ export class GrpcConfigProxy extends Base {
       group,
       resolvedTenant,
     );
-    this.emit('configChanged', { dataId, group, tenant: resolvedTenant });
+    this.emit('configChanged', {
+      dataId,
+      group,
+      tenant: resolvedTenant,
+      ...(epoch !== undefined ? { epoch } : {}),
+    });
     // Return an ack response
     return { __type: 'ConfigChangeNotifyResponse', resultCode: 200, message: 'success' };
   }
@@ -130,6 +167,15 @@ export class GrpcConfigProxy extends Base {
    * Returns null when the server confirms the config is missing (errorCode 300).
    */
   async query(dataId: string, group: string, tenant?: string): Promise<ServerConfigRecord | null> {
+    return (await this.queryWithEpoch(dataId, group, tenant)).record;
+  }
+
+  /** Query a config record and return the connection epoch that served it. */
+  async queryWithEpoch(
+    dataId: string,
+    group: string,
+    tenant?: string,
+  ): Promise<{ record: ServerConfigRecord | null; epoch: number }> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
     this._logger.info(
       '[GrpcConfigProxy] query dataId=%s group=%s tenant=%s',
@@ -137,21 +183,24 @@ export class GrpcConfigProxy extends Base {
       group,
       resolvedTenant,
     );
-    const response = await this._transportClient.request(
+    const { response, epoch } = await this.requestWithEpoch(
       { dataId, group, tenant: resolvedTenant },
       'ConfigQueryRequest',
     );
     if (response && response.resultCode === 200) {
       const content = response.content != null ? String(response.content) : '';
       return {
-        content,
-        encryptedDataKey: response.encryptedDataKey || undefined,
-        type: response.contentType || undefined,
-        md5: getMD5String(content),
+        record: {
+          content,
+          encryptedDataKey: response.encryptedDataKey || undefined,
+          type: response.contentType || undefined,
+          md5: getMD5String(content),
+        },
+        epoch,
       };
     }
     if (response && response.errorCode === 300) {
-      return null;
+      return { record: null, epoch };
     }
     throw toConfigError('getConfig', dataId, group, resolvedTenant, response);
   }
@@ -230,6 +279,14 @@ export class GrpcConfigProxy extends Base {
    * Returns the configs the server reports as changed.
    */
   async batchListen(contexts: ListenContext[], listen: boolean): Promise<ChangedConfig[]> {
+    return (await this.batchListenWithEpoch(contexts, listen)).changed;
+  }
+
+  /** Send a batch listen and return the changed configs together with the serving epoch. */
+  async batchListenWithEpoch(
+    contexts: ListenContext[],
+    listen: boolean,
+  ): Promise<{ changed: ChangedConfig[]; epoch: number }> {
     const configListenContexts = contexts.map((ctx) => ({
       dataId: ctx.dataId,
       group: ctx.group,
@@ -240,16 +297,19 @@ export class GrpcConfigProxy extends Base {
       listen,
       configListenContexts,
     };
-    const response = await this._transportClient.request(request, 'ConfigBatchListenRequest');
+    const { response, epoch } = await this.requestWithEpoch(request, 'ConfigBatchListenRequest');
     if (response && response.resultCode === 200) {
       const changedConfigs: any[] = Array.isArray(response.changedConfigs)
         ? response.changedConfigs
         : [];
-      return changedConfigs.map((item) => ({
-        dataId: item.dataId != null ? String(item.dataId) : '',
-        group: item.group != null ? String(item.group) : '',
-        tenant: item.tenant != null ? String(item.tenant) : '',
-      }));
+      return {
+        changed: changedConfigs.map((item) => ({
+          dataId: item.dataId != null ? String(item.dataId) : '',
+          group: item.group != null ? String(item.group) : '',
+          tenant: item.tenant != null ? String(item.tenant) : '',
+        })),
+        epoch,
+      };
     }
     const context = contexts[0];
     throw toConfigError(

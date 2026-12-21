@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { ISnapshot } from '../../packages/client/src/config/interface';
+import { ISnapshot, SnapshotRecord } from '../../packages/client/src/config/interface';
 
 let memorySnapshotSeq = 0;
 
@@ -26,6 +26,7 @@ let memorySnapshotSeq = 0;
 export class MemorySnapshot implements ISnapshot {
   cacheDir = `/tmp/nacos-memory-snapshot-${process.pid}-${++memorySnapshotSeq}`;
   snapshots = new Map<string, string>();
+  records = new Map<string, SnapshotRecord>();
   failovers = new Map<string, { content: string; mtime: number }>();
   failSave: ((key: string, value: string) => unknown) | null = null;
   errors: unknown[] = [];
@@ -35,17 +36,38 @@ export class MemorySnapshot implements ISnapshot {
   async get(key: string): Promise<string | null> {
     return this.snapshots.has(key) ? this.snapshots.get(key)! : null;
   }
+  async getSnapshotRecord(key: string): Promise<SnapshotRecord | null> {
+    const record = this.records.get(key);
+    if (record) {
+      return { ...record };
+    }
+    const raw = this.snapshots.get(key);
+    return raw === undefined ? null : { content: raw };
+  }
   async save(key: string, value: string | null | undefined): Promise<void> {
     if (value === null || value === undefined) {
       this.snapshots.delete(key);
+      this.records.delete(key);
       return;
     }
     const err = this.failSave ? this.failSave(key, value) : null;
     if (err) throw err;
     this.snapshots.set(key, value);
+    this.records.delete(key);
+  }
+  async saveSnapshotRecord(key: string, record: SnapshotRecord): Promise<void> {
+    const err = this.failSave ? this.failSave(key, record.content) : null;
+    if (err) throw err;
+    const stored: SnapshotRecord = { content: record.content };
+    if (record.encryptedDataKey) {
+      stored.encryptedDataKey = record.encryptedDataKey;
+    }
+    this.records.set(key, stored);
+    this.snapshots.set(key, record.content);
   }
   async delete(key: string): Promise<void> {
     this.snapshots.delete(key);
+    this.records.delete(key);
   }
   async batchSave(arr: Array<{ key: string; value?: string }>): Promise<void> {
     for (const { key, value } of arr) await this.save(key, value);

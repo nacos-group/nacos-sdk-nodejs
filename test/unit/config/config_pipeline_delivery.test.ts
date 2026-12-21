@@ -28,7 +28,7 @@ import {
 } from '../../../packages/client/src/config/config_pipeline';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 import { ConfigListener } from '../../../packages/client/src/config/interface';
-import { encodeSnapshotRecord } from '../../../packages/client/src/config/snapshot_record';
+
 import {
   NacosConnectionError,
   NacosError,
@@ -1483,10 +1483,8 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
         content: 'C-cipher',
         encryptedDataKey: 'EDK-C',
         setup: ({ transport, snapshot }) => {
-          snapshot.snapshots.set(
-            'g/d',
-            encodeSnapshotRecord({ content: 'C-cipher', encryptedDataKey: 'EDK-C' }),
-          );
+          snapshot.records.set('g/d', { content: 'C-cipher', encryptedDataKey: 'EDK-C' });
+          snapshot.snapshots.set('g/d', 'C-cipher');
           transport.autoRespond = () => {
             throw new NacosConnectionError('down');
           };

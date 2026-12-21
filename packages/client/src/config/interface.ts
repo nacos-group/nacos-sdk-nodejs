@@ -268,6 +268,11 @@ export interface IServerListManager {
   on(evt: 'error', fn: (err: Error) => void): this;
 }
 
+export interface SnapshotRecord {
+  content: string;
+  encryptedDataKey?: string;
+}
+
 export interface ISnapshot {
   on(evt: 'error', fn: (err: Error) => void): this;
   cacheDir: string;
@@ -275,6 +280,16 @@ export interface ISnapshot {
   save(key: string, value: string | null | undefined): Promise<void>;
   delete(key: string): Promise<void>;
   batchSave(arr: Array<SnapShotData>): Promise<void>;
+  /**
+   * Read the snapshot content together with its encrypted data key, if present.
+   * Readers use the paired record so content and key never cross versions.
+   */
+  getSnapshotRecord(key: string): Promise<SnapshotRecord | null>;
+  /**
+   * Persist raw content and its encrypted data key as one paired record.
+   * A partial failure leaves the previous complete record usable.
+   */
+  saveSnapshotRecord(key: string, record: SnapshotRecord): Promise<void>;
   /**
    * 读取用户手工维护的容灾配置（failover），存在则优先于服务端与快照使用
    * @return 内容，文件不存在返回 null

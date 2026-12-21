@@ -1203,15 +1203,15 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
       saveStarted = resolve;
     });
     const gate = deferred();
-    const originalSave = env.snapshot.save.bind(env.snapshot);
+    const originalSave = env.snapshot.saveSnapshotRecord.bind(env.snapshot);
     let gateArmed = true;
-    env.snapshot.save = async (key, value) => {
+    env.snapshot.saveSnapshotRecord = async (key, record) => {
       if (gateArmed) {
         gateArmed = false;
         saveStarted();
         await gate.promise;
       }
-      await originalSave(key, value);
+      await originalSave(key, record);
     };
 
     await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
@@ -1440,6 +1440,139 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.strictEqual(filterCalls, 2);
     assert.strictEqual(entry.usingFailover, true);
     assert.strictEqual(entry.failoverMtime, 7);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-70: a stale listen ack cannot restore consistency after a newer query failure', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    await respondPending(env.transport, 'ConfigQueryRequest', { resultCode: 200, content: 'v1' });
+    const staleListenIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
+    const entry = entryOf(env.pipeline);
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, null);
+
+    await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+    await flush();
+    const failure = new NacosConnectionError('newer query failed');
+    await failPending(env.transport, 'ConfigQueryRequest', failure);
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert.deepStrictEqual(env.errors, [failure]);
+
+    env.transport.respond(staleListenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+
+    assert.deepStrictEqual(received, ['v1']);
+    assert.strictEqual(entry.version, 1);
+    assert.strictEqual(entry.record?.content, 'v1');
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigQueryRequest').length, 0);
+    assert.deepStrictEqual(env.errors, [failure]);
+  });
+
+  it('CFG-71: a query started before disconnect cannot commit after disconnect', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'v1',
+    );
+    const entry = entryOf(env.pipeline);
+
+    await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+    await flush();
+    const queryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    env.transport.disconnect();
+    await flush();
+    env.transport.respond(queryIndex, { resultCode: 200, content: 'v2' });
+    await flush();
+
+    assert.deepStrictEqual(received, ['v1']);
+    assert.strictEqual(entry.version, 1);
+    assert.strictEqual(entry.record?.content, 'v1');
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-71: a seed query started before disconnect cannot commit after disconnect', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    const queryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    env.transport.disconnect();
+    await flush();
+    env.transport.respond(queryIndex, { resultCode: 200, content: 'v1' });
+    await flush();
+
+    const entry = entryOf(env.pipeline);
+    assert.deepStrictEqual(received, []);
+    assert.strictEqual(entry.version, 0);
+    assert.strictEqual(entry.record, null);
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-71: a query failure from before disconnect is not reported', async () => {
+    const env = makePipeline();
+    await subscribeAndConfirm(
+      env,
+      () => {
+        /* seed only */
+      },
+      'v1',
+    );
+    const entry = entryOf(env.pipeline);
+
+    await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+    await flush();
+    const queryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    env.transport.disconnect();
+    await flush();
+    env.transport.fail(queryIndex, new NacosConnectionError('stale failure'));
+    await flush();
+
+    assert.strictEqual(entry.version, 1);
+    assert.strictEqual(entry.record?.content, 'v1');
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-72: a push from a previous connection epoch is ignored', async () => {
+    const env = makePipeline();
+    await subscribeAndConfirm(
+      env,
+      () => {
+        /* seed only */
+      },
+      'v1',
+    );
+    const requestsBefore = env.transport.requests.length;
+    env.transport.epoch += 1;
+
+    await env.transport.push(
+      { dataId: 'd', group: 'g', tenant: 'public' },
+      env.transport.epoch - 1,
+    );
+    await flush();
+
+    assert.strictEqual(env.transport.requests.length, requestsBefore);
+    assert.strictEqual(entryOf(env.pipeline).consistentWithServer, true);
     assert.deepStrictEqual(env.errors, []);
   });
 });
