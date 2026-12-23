@@ -653,6 +653,16 @@ describe('ConfigPipeline read path', () => {
       assert.strictEqual(filterCalls, 0, `${action}: filter must not run`);
       assert.strictEqual(entriesSize(pipeline), 0, `${action}: entry must not survive`);
       assert.strictEqual(
+        snapshot.snapshots.has('g/d'),
+        false,
+        `${action}: snapshot must roll back`,
+      );
+      assert.strictEqual(
+        snapshot.records.has('g/d'),
+        false,
+        `${action}: paired record must roll back`,
+      );
+      assert.strictEqual(
         transport.requests.filter(
           (request) =>
             request.type === 'ConfigBatchListenRequest' && request.message.listen === true,
@@ -729,6 +739,131 @@ describe('ConfigPipeline read path', () => {
     assert.deepStrictEqual(localReads, [
       { dataId: 'd', group: 'g', namespace: 'public', source: 'snapshot' },
     ]);
+  });
+
+  it('CFG-74: stale epoch observed after a direct snapshot save restores the previous pair', async () => {
+    const { transport, snapshot, errors, localReads, pipeline } = makePipeline();
+    await snapshot.saveSnapshotRecord('g/d', { content: 'old', encryptedDataKey: 'old-key' });
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const gate = deferred();
+    const originalSave = snapshot.saveSnapshotRecord.bind(snapshot);
+    let gateArmed = true;
+    snapshot.saveSnapshotRecord = async (key, record) => {
+      if (gateArmed) {
+        gateArmed = false;
+        saveStarted();
+        await gate.promise;
+      }
+      await originalSave(key, record);
+    };
+
+    const pending = pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(transport.lastRequest()?.type, 'ConfigQueryRequest');
+    transport.respond(0, { resultCode: 200, content: 'stale', encryptedDataKey: 'stale-key' });
+    await started;
+    transport.disconnect();
+    await flush();
+    gate.resolve();
+
+    assert.strictEqual(await pending, 'old');
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'old');
+    assert.deepStrictEqual(snapshot.records.get('g/d'), {
+      content: 'old',
+      encryptedDataKey: 'old-key',
+    });
+    assert.deepStrictEqual(await snapshot.getSnapshotRecord('g/d'), {
+      content: 'old',
+      encryptedDataKey: 'old-key',
+    });
+    assert.strictEqual(errors.length, 1);
+    assert(errors[0] instanceof NacosConnectionError);
+    assert.deepStrictEqual(localReads, [
+      { dataId: 'd', group: 'g', namespace: 'public', source: 'snapshot' },
+    ]);
+  });
+
+  it('CFG-74: stale epoch observed after a direct snapshot delete restores the previous pair', async () => {
+    const { transport, snapshot, errors, localReads, pipeline } = makePipeline();
+    await snapshot.saveSnapshotRecord('g/d', { content: 'old', encryptedDataKey: 'old-key' });
+    let deleteStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      deleteStarted = resolve;
+    });
+    const gate = deferred();
+    const originalDelete = snapshot.delete.bind(snapshot);
+    let gateArmed = true;
+    snapshot.delete = async (key) => {
+      if (gateArmed) {
+        gateArmed = false;
+        deleteStarted();
+        await gate.promise;
+      }
+      await originalDelete(key);
+    };
+
+    const pending = pipeline.getConfig('d', 'g');
+    await flush();
+    assert.strictEqual(transport.requests.length, 1);
+    assert.strictEqual(transport.lastRequest()?.type, 'ConfigQueryRequest');
+    transport.respond(0, { resultCode: 500, errorCode: 300, message: 'not exist' });
+    await started;
+    transport.disconnect();
+    await flush();
+    gate.resolve();
+
+    assert.strictEqual(await pending, 'old');
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'old');
+    assert.deepStrictEqual(snapshot.records.get('g/d'), {
+      content: 'old',
+      encryptedDataKey: 'old-key',
+    });
+    assert.strictEqual(errors.length, 1);
+    assert(errors[0] instanceof NacosConnectionError);
+    assert.deepStrictEqual(localReads, [
+      { dataId: 'd', group: 'g', namespace: 'public', source: 'snapshot' },
+    ]);
+  });
+
+  it('CFG-74 / LC-06: close during a direct snapshot save restores the previous pair and rejects', async () => {
+    const { transport, snapshot, errors, localReads, pipeline } = makePipeline();
+    await snapshot.saveSnapshotRecord('g/d', { content: 'old', encryptedDataKey: 'old-key' });
+    let saveStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const gate = deferred();
+    const originalSave = snapshot.saveSnapshotRecord.bind(snapshot);
+    let gateArmed = true;
+    snapshot.saveSnapshotRecord = async (key, record) => {
+      if (gateArmed) {
+        gateArmed = false;
+        saveStarted();
+        await gate.promise;
+      }
+      await originalSave(key, record);
+    };
+
+    const pending = pipeline.getConfig('d', 'g');
+    await flush();
+    transport.respond(0, { resultCode: 200, content: 'new', encryptedDataKey: 'new-key' });
+    await started;
+    pipeline.close();
+    await flush();
+    gate.resolve();
+
+    await assert.rejects(pending, NacosConnectionError);
+    assert.strictEqual(snapshot.snapshots.get('g/d'), 'old');
+    assert.deepStrictEqual(snapshot.records.get('g/d'), {
+      content: 'old',
+      encryptedDataKey: 'old-key',
+    });
+    assert.deepStrictEqual(errors, []);
+    assert.deepStrictEqual(localReads, []);
   });
 
   it('rawContentMd5: hashes content and maps null to an empty string', () => {

@@ -383,6 +383,62 @@ describe('GrpcConfigProxy wire records', () => {
       assert.deepStrictEqual(events, [{ dataId: 'd', group: 'g', tenant: 'public', epoch: 2 }]);
     });
 
+    it('CFG-72: echoes requestId on normal, stale-epoch and closed ACK paths', async () => {
+      const { proxy, handlers } = createProxy(() => ({ resultCode: 200 }));
+      const handler = handlers.get('ConfigChangeNotifyRequest');
+      assert(handler);
+
+      const normalAck = await handler!({ requestId: 'req-normal', dataId: 'd', group: 'g' }, 2);
+      assert.deepStrictEqual(normalAck, {
+        __type: 'ConfigChangeNotifyResponse',
+        requestId: 'req-normal',
+        resultCode: 200,
+        message: 'success',
+      });
+
+      const staleAck = await handler!({ requestId: 'req-stale', dataId: 'd', group: 'g' }, 1);
+      assert.deepStrictEqual(staleAck, {
+        __type: 'ConfigChangeNotifyResponse',
+        requestId: 'req-stale',
+        resultCode: 200,
+        message: 'success',
+      });
+
+      proxy.close();
+      const closedAck = await handler!({ requestId: 'req-closed', dataId: 'd', group: 'g' }, 2);
+      assert.deepStrictEqual(closedAck, {
+        __type: 'ConfigChangeNotifyResponse',
+        requestId: 'req-closed',
+        resultCode: 200,
+        message: 'success',
+      });
+    });
+
+    it('CFG-72: reports an observer failure independently and acks even if the error listener throws', async () => {
+      const { proxy, handlers } = createProxy(() => ({ resultCode: 200 }));
+      const handler = handlers.get('ConfigChangeNotifyRequest');
+      assert(handler);
+      const observerFailure = new Error('configChanged observer failed');
+      const reported: unknown[] = [];
+      proxy.on('error', (error: unknown) => reported.push(error));
+      proxy.on('error', () => {
+        throw new Error('error listener failed');
+      });
+      proxy.on('configChanged', () => {
+        throw observerFailure;
+      });
+
+      const ack = await handler!({ requestId: 'req-observer-error', dataId: 'd', group: 'g' }, 2);
+
+      assert.deepStrictEqual(ack, {
+        __type: 'ConfigChangeNotifyResponse',
+        requestId: 'req-observer-error',
+        resultCode: 200,
+        message: 'success',
+      });
+      assert.deepStrictEqual(reported, [observerFailure]);
+    });
+
     it('LC-06 / CFG-75: acks a captured push handler after close without emitting', async () => {
       const { proxy, handlers } = createProxy(() => ({ resultCode: 200 }));
       const events: any[] = [];

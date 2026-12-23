@@ -145,7 +145,13 @@ export class GrpcConfigProxy extends Base {
   }
 
   private async _onConfigChangeNotify(request: any, epoch?: number): Promise<any> {
-    const ack = { __type: 'ConfigChangeNotifyResponse', resultCode: 200, message: 'success' };
+    const requestId = request && request.requestId;
+    const ack = {
+      __type: 'ConfigChangeNotifyResponse',
+      ...(requestId !== undefined ? { requestId } : {}),
+      resultCode: 200,
+      message: 'success',
+    };
     if (this._closed) {
       return ack;
     }
@@ -160,14 +166,33 @@ export class GrpcConfigProxy extends Base {
       group,
       resolvedTenant,
     );
-    this.emit('configChanged', {
-      dataId,
-      group,
-      tenant: resolvedTenant,
-      ...(epoch !== undefined ? { epoch } : {}),
-    });
+    try {
+      this.emit('configChanged', {
+        dataId,
+        group,
+        tenant: resolvedTenant,
+        ...(epoch !== undefined ? { epoch } : {}),
+      });
+    } catch (error) {
+      this.emitBackgroundError(error);
+    }
     // Return an ack response
     return ack;
+  }
+
+  private emitBackgroundError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this._logger.warn('[GrpcConfigProxy] background error: %s', message);
+    if (this.listenerCount('error') > 0) {
+      try {
+        this.emit('error', error);
+      } catch (listenerError) {
+        this._logger.warn(
+          '[GrpcConfigProxy] error listener failed: %s',
+          listenerError instanceof Error ? listenerError.message : String(listenerError),
+        );
+      }
+    }
   }
 
   /**

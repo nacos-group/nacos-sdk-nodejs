@@ -410,6 +410,158 @@ describe('ConfigPipeline subscription seeding and first delivery', () => {
     assert.deepStrictEqual([...received], ['v', 'v']);
   });
 
+  it('CFG-53: a pending listen for one key does not block another key and keeps per-key order', async () => {
+    const { pipeline, transport, errors } = makePipeline();
+    const aFirst: Array<string | null> = [];
+    const aSecond: Array<string | null> = [];
+    const bReceived: Array<string | null> = [];
+
+    pipeline.subscribe('a', 'g', (content) => {
+      aFirst.push(content);
+    });
+    await flush();
+    transport.respond(0, { resultCode: 200, content: 'va' });
+    await flush();
+    const aListenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        !request.settled &&
+        request.message.configListenContexts[0].dataId === 'a',
+    );
+    assert(aListenIndex >= 0, 'expected a listen for key a to be pending');
+
+    pipeline.subscribe('b', 'g', (content) => {
+      bReceived.push(content);
+    });
+    await flush();
+    const bQueryIndex = transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigQueryRequest',
+    );
+    assert(bQueryIndex >= 0, 'key b query must not wait for key a listen');
+    transport.respond(bQueryIndex, { resultCode: 200, content: 'vb' });
+    await flush();
+    const bListenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        !request.settled &&
+        request.message.configListenContexts[0].dataId === 'b' &&
+        request.message.listen === true,
+    );
+    assert(bListenIndex >= 0, 'key b listen must not wait for key a listen');
+    assert.deepStrictEqual(bReceived, ['vb']);
+    assert.strictEqual(transport.requests[aListenIndex].settled, false);
+
+    pipeline.unSubscribe('b', 'g');
+    await flush();
+    let bUnlistenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        request.message.configListenContexts[0].dataId === 'b' &&
+        request.message.listen === false,
+    );
+    assert.strictEqual(bUnlistenIndex, -1, 'b un-listen waits for its own pending listen');
+    transport.respond(bListenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+    bUnlistenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        !request.settled &&
+        request.message.configListenContexts[0].dataId === 'b' &&
+        request.message.listen === false,
+    );
+    assert(bUnlistenIndex >= 0, 'key b un-listen completes while key a listen is pending');
+    transport.respond(bUnlistenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+    assert.strictEqual(transport.requests[aListenIndex].settled, false);
+
+    pipeline.unSubscribe('a', 'g');
+    await flush();
+    pipeline.subscribe('a', 'g', (content) => {
+      aSecond.push(content);
+    });
+    await flush();
+    const reseedQueryIndex = transport.requests.findIndex(
+      (request) => !request.settled && request.type === 'ConfigQueryRequest',
+    );
+    assert(reseedQueryIndex >= 0, 'resubscribe for a seeds the new entry');
+    transport.respond(reseedQueryIndex, { resultCode: 200, content: 'va2' });
+    await flush();
+    assert.deepStrictEqual(aSecond, ['va2']);
+    let aListenRequests = transport.requests.filter(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        request.message.configListenContexts[0].dataId === 'a',
+    );
+    assert.deepStrictEqual(
+      aListenRequests.map((request) => [request.message.listen, request.settled]),
+      [[true, false]],
+      'a un-listen and resubscribe listen wait behind the pending a listen',
+    );
+
+    transport.respond(aListenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+    const aUnlistenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        !request.settled &&
+        request.message.configListenContexts[0].dataId === 'a' &&
+        request.message.listen === false,
+    );
+    assert(aUnlistenIndex >= 0, 'a un-listen runs after the pending a listen settles');
+    aListenRequests = transport.requests.filter(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        request.message.configListenContexts[0].dataId === 'a',
+    );
+    assert.deepStrictEqual(
+      aListenRequests.map((request) => [request.message.listen, request.settled]),
+      [
+        [true, true],
+        [false, false],
+      ],
+      'a resubscribe listen must wait for the a un-listen',
+    );
+
+    transport.respond(aUnlistenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+    const aRelistenIndex = transport.requests.findIndex(
+      (request) =>
+        request.type === 'ConfigBatchListenRequest' &&
+        !request.settled &&
+        request.message.configListenContexts[0].dataId === 'a' &&
+        request.message.listen === true,
+    );
+    assert(aRelistenIndex >= 0, 'a resubscribe listen runs after the a un-listen settles');
+    assert.deepStrictEqual(transport.requests[aRelistenIndex].message.configListenContexts, [
+      { dataId: 'a', group: 'g', tenant: 'public', md5: rawContentMd5('va2') },
+    ]);
+    transport.respond(aRelistenIndex, { resultCode: 200, changedConfigs: [] });
+    await flush();
+
+    const listenFlagsFor = (dataId: string) =>
+      transport.requests
+        .filter(
+          (request) =>
+            request.type === 'ConfigBatchListenRequest' &&
+            request.message.configListenContexts.length === 1 &&
+            request.message.configListenContexts[0].dataId === dataId,
+        )
+        .map((request) => [request.message.listen, request.settled]);
+    assert.deepStrictEqual(listenFlagsFor('b'), [
+      [true, true],
+      [false, true],
+    ]);
+    assert.deepStrictEqual(listenFlagsFor('a'), [
+      [true, true],
+      [false, true],
+      [true, true],
+    ]);
+    assert.deepStrictEqual(aFirst, ['va']);
+    assert.deepStrictEqual(aSecond, ['va2']);
+    assert.deepStrictEqual(bReceived, ['vb']);
+    assert.deepStrictEqual(errors, []);
+  });
+
   it('ignores subscribe after close without requests, listeners, callbacks or timers', async () => {
     const { pipeline, transport, clock, errors } = makePipeline();
     pipeline.close();

@@ -35,14 +35,6 @@ export const CONFIG_RETRY_MAX_DELAY_MS = 60000;
 /** Threshold after which a listener is reported blocked (Config Pipeline Spec §9.4). */
 export const CONFIG_LISTENER_BLOCKED_MS = 60000;
 
-/**
- * Shared listen-request queue key. Spec §10 requires remote add/un-listen requests
- * for one key to reach the server in order; using one FIFO queue for every key is
- * stronger than per-key serialization and keeps batch sync listens from overlapping
- * an un-listen. Listen requests are short and infrequent, so one queue is simplest.
- */
-const CONFIG_LISTEN_QUEUE_KEY = 'config-listen';
-
 /** Local content source reported when a read is served without the server. */
 export interface LocalReadInfo {
   dataId: string;
@@ -118,6 +110,7 @@ interface ConfigEntry {
   version: number;
   consistentWithServer: boolean;
   usingFailover: boolean;
+  failoverRecoveryPending: boolean;
   failoverMtime: number | null;
   listenMd5: string | null;
   listeners: ListenerState[];
@@ -238,6 +231,7 @@ export class ConfigPipeline {
       version: 0,
       consistentWithServer: false,
       usingFailover: false,
+      failoverRecoveryPending: false,
       failoverMtime: null,
       listenMd5: null,
       listeners: [listenerState],
@@ -293,7 +287,7 @@ export class ConfigPipeline {
         entry.attempt = null;
       }
       void this._listenQueue
-        .run(CONFIG_LISTEN_QUEUE_KEY, async () => {
+        .run(key, async () => {
           if (this._closed) return;
           try {
             await this._proxy.batchListen(
@@ -343,6 +337,8 @@ export class ConfigPipeline {
           return { kind: 'failover', content: failover };
         }
 
+        const previous = await this._snapshot.getSnapshotRecord(key);
+        this._assertOpen();
         let raw: ServerConfigRecord | null;
         try {
           const result = await this._proxy.queryWithEpoch(dataId, group, this._namespace);
@@ -353,6 +349,34 @@ export class ConfigPipeline {
             );
           }
           raw = result.record;
+          this._assertOpen();
+
+          const staleAfterIo = () => {
+            const epochInvalid = result.epoch !== this._currentEpoch();
+            if (!epochInvalid && !this._closed) return null;
+            return { epochInvalid };
+          };
+          if (raw === null) {
+            await this._deleteSnapshot(key);
+          } else {
+            await this._saveSnapshot(key, raw.content, raw.encryptedDataKey);
+          }
+          const invalidated = staleAfterIo();
+          if (invalidated) {
+            await this._restoreSnapshot(key, previous);
+            this._assertOpen();
+            throw new NacosConnectionError(
+              '[ConfigPipeline] query result came from a stale connection epoch',
+            );
+          }
+          this._assertOpen();
+          return raw === null
+            ? { kind: 'missing' as const }
+            : {
+                kind: 'server' as const,
+                content: raw.content,
+                encryptedDataKey: raw.encryptedDataKey,
+              };
         } catch (err) {
           this._assertOpen();
           if (err instanceof NacosAuthError) {
@@ -364,27 +388,12 @@ export class ConfigPipeline {
             throw err;
           }
           return {
-            kind: 'snapshot',
+            kind: 'snapshot' as const,
             content: cached.content,
             encryptedDataKey: cached.encryptedDataKey,
             error: err,
           };
         }
-        this._assertOpen();
-
-        if (raw === null) {
-          await this._deleteSnapshot(key);
-          this._assertOpen();
-          return { kind: 'missing' };
-        }
-
-        await this._saveSnapshot(key, raw.content, raw.encryptedDataKey);
-        this._assertOpen();
-        return {
-          kind: 'server',
-          content: raw.content,
-          encryptedDataKey: raw.encryptedDataKey,
-        };
       });
     } catch (err) {
       // A pending read rejects on close instead of returning a late result.
@@ -585,6 +594,9 @@ export class ConfigPipeline {
     record: RawConfigRecord,
     consistentWithServer: boolean,
   ): void {
+    if (record.source === 'server' || record.source === 'failover') {
+      entry.failoverRecoveryPending = false;
+    }
     entry.record = record;
     entry.version += 1;
     entry.listenMd5 = null;
@@ -709,10 +721,16 @@ export class ConfigPipeline {
   ): Promise<boolean> {
     const isCurrent = () => this._isCurrentQuery(entry, seq, epoch);
     if (!isCurrent()) return false;
+    const previous = await this._snapshot.getSnapshotRecord(entry.snapshotKey);
+    if (!isCurrent()) return false;
     if (raw === null) {
       await this._deleteSnapshot(entry.snapshotKey);
     } else {
       await this._saveSnapshot(entry.snapshotKey, raw.content, raw.encryptedDataKey);
+    }
+    if (!isCurrent()) {
+      await this._restoreSnapshot(entry.snapshotKey, previous);
+      return false;
     }
     let committed = false;
     await this._queue.run(entry.key, async () => {
@@ -724,6 +742,9 @@ export class ConfigPipeline {
       );
       committed = true;
     });
+    if (!committed) {
+      await this._restoreSnapshot(entry.snapshotKey, previous);
+    }
     return committed;
   }
 
@@ -927,8 +948,15 @@ export class ConfigPipeline {
   private _ensureListen(entry: ConfigEntry): void {
     if (this._closed) return;
     void this._listenQueue
-      .run(CONFIG_LISTEN_QUEUE_KEY, async () => {
-        if (!this._isActive(entry) || entry.usingFailover || entry.record === null) return;
+      .run(entry.key, async () => {
+        if (
+          !this._isActive(entry) ||
+          entry.usingFailover ||
+          entry.failoverRecoveryPending ||
+          entry.record === null
+        ) {
+          return;
+        }
         if (!this._transport.isConnected()) return;
         const desired = entry.record.md5;
         if (entry.listenMd5 === desired) return;
@@ -944,6 +972,7 @@ export class ConfigPipeline {
             result.epoch !== this._currentEpoch() ||
             !this._isActive(entry) ||
             entry.usingFailover ||
+            entry.failoverRecoveryPending ||
             entry.record?.md5 !== desired ||
             entry.syncSeq !== syncSeq
           ) {
@@ -965,6 +994,7 @@ export class ConfigPipeline {
             this._currentEpoch() !== startEpoch ||
             !this._isActive(entry) ||
             entry.usingFailover ||
+            entry.failoverRecoveryPending ||
             entry.record?.md5 !== desired ||
             entry.syncSeq !== syncSeq
           ) {
@@ -1042,7 +1072,7 @@ export class ConfigPipeline {
     const listenEntries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
       if (!this._isActive(entry) || entry.usingFailover) continue;
-      if (entry.record === null) {
+      if (entry.record === null || entry.failoverRecoveryPending) {
         queryEntries.push(entry);
       } else {
         listenEntries.push(entry);
@@ -1078,71 +1108,86 @@ export class ConfigPipeline {
   private async _sendBatchListen(entries: ConfigEntry[]): Promise<void> {
     const candidates: Array<{ entry: ConfigEntry; md5: string }> = [];
     for (const entry of entries) {
-      if (!this._isActive(entry) || entry.usingFailover || entry.record === null) continue;
+      if (
+        !this._isActive(entry) ||
+        entry.usingFailover ||
+        entry.failoverRecoveryPending ||
+        entry.record === null
+      ) {
+        continue;
+      }
       candidates.push({ entry, md5: entry.record.md5 });
     }
     if (candidates.length === 0) return;
-    await this._listenQueue.run(CONFIG_LISTEN_QUEUE_KEY, async () => {
-      if (this._closed || !this._transport.isConnected()) return;
-      const items = candidates
-        .filter(
-          ({ entry, md5 }) =>
-            this._isActive(entry) && !entry.usingFailover && entry.record?.md5 === md5,
-        )
-        .map(({ entry, md5 }) => ({ entry, md5, syncSeq: entry.syncSeq }));
-      if (items.length === 0) return;
-      const startEpoch = this._currentEpoch();
-      let changed: ChangedConfig[];
-      try {
-        const result = await this._proxy.batchListenWithEpoch(
-          items.map(({ entry, md5 }) => ({
-            dataId: entry.dataId,
-            group: entry.group,
-            tenant: entry.tenant,
-            md5,
-          })),
-          true,
-        );
-        if (this._closed || result.epoch !== this._currentEpoch()) return;
-        changed = result.changed;
-      } catch (err) {
-        if (this._closed || this._currentEpoch() !== startEpoch) return;
-        this._logger.warn('[ConfigPipeline] batch listen failed: %s', (err as Error).message);
-        // Leave entries not consistent so the periodic check retries (Config Pipeline Spec §6).
+    await this._listenQueue.runMany(
+      candidates.map(({ entry }) => entry.key),
+      async () => {
+        if (this._closed || !this._transport.isConnected()) return;
+        const items = candidates
+          .filter(
+            ({ entry, md5 }) =>
+              this._isActive(entry) &&
+              !entry.usingFailover &&
+              !entry.failoverRecoveryPending &&
+              entry.record?.md5 === md5,
+          )
+          .map(({ entry, md5 }) => ({ entry, md5, syncSeq: entry.syncSeq }));
+        if (items.length === 0) return;
+        const startEpoch = this._currentEpoch();
+        let changed: ChangedConfig[];
+        try {
+          const result = await this._proxy.batchListenWithEpoch(
+            items.map(({ entry, md5 }) => ({
+              dataId: entry.dataId,
+              group: entry.group,
+              tenant: entry.tenant,
+              md5,
+            })),
+            true,
+          );
+          if (this._closed || result.epoch !== this._currentEpoch()) return;
+          changed = result.changed;
+        } catch (err) {
+          if (this._closed || this._currentEpoch() !== startEpoch) return;
+          this._logger.warn('[ConfigPipeline] batch listen failed: %s', (err as Error).message);
+          // Leave entries not consistent so the periodic check retries (Config Pipeline Spec §6).
+          for (const { entry, md5, syncSeq } of items) {
+            if (
+              !this._isActive(entry) ||
+              entry.usingFailover ||
+              entry.failoverRecoveryPending ||
+              entry.record?.md5 !== md5 ||
+              entry.syncSeq !== syncSeq
+            ) {
+              continue;
+            }
+            entry.consistentWithServer = false;
+            entry.listenMd5 = null;
+          }
+          return;
+        }
+        const changedKeys = new Set(changed.map((c) => this._entryKey(c.dataId, c.group)));
+        const staleKeys = new Set<string>();
         for (const { entry, md5, syncSeq } of items) {
           if (
             !this._isActive(entry) ||
             entry.usingFailover ||
+            entry.failoverRecoveryPending ||
             entry.record?.md5 !== md5 ||
             entry.syncSeq !== syncSeq
           ) {
+            staleKeys.add(entry.key);
             continue;
           }
-          entry.consistentWithServer = false;
-          entry.listenMd5 = null;
+          if (changedKeys.has(entry.key)) continue; // Queried through _handleChangedConfigs.
+          entry.listenMd5 = md5;
+          entry.consistentWithServer = true;
         }
-        return;
-      }
-      const changedKeys = new Set(changed.map((c) => this._entryKey(c.dataId, c.group)));
-      const staleKeys = new Set<string>();
-      for (const { entry, md5, syncSeq } of items) {
-        if (
-          !this._isActive(entry) ||
-          entry.usingFailover ||
-          entry.record?.md5 !== md5 ||
-          entry.syncSeq !== syncSeq
-        ) {
-          staleKeys.add(entry.key);
-          continue;
-        }
-        if (changedKeys.has(entry.key)) continue; // Queried through _handleChangedConfigs.
-        entry.listenMd5 = md5;
-        entry.consistentWithServer = true;
-      }
-      this._handleChangedConfigs(
-        changed.filter((item) => !staleKeys.has(this._entryKey(item.dataId, item.group))),
-      );
-    });
+        this._handleChangedConfigs(
+          changed.filter((item) => !staleKeys.has(this._entryKey(item.dataId, item.group))),
+        );
+      },
+    );
   }
 
   private async periodicCheck(): Promise<void> {
@@ -1155,7 +1200,7 @@ export class ConfigPipeline {
     const directQueries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
       if (!this._isActive(entry) || entry.usingFailover || queried.has(entry)) continue;
-      if (entry.record === null) {
+      if (entry.record === null || entry.failoverRecoveryPending) {
         directQueries.push(entry);
       } else if (!entry.consistentWithServer || entry.listenMd5 !== entry.record.md5) {
         listenEntries.push(entry);
@@ -1177,7 +1222,7 @@ export class ConfigPipeline {
     const directQueries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
       if (!this._isActive(entry) || entry.usingFailover) continue;
-      if (entry.record === null) {
+      if (entry.record === null || entry.failoverRecoveryPending) {
         directQueries.push(entry);
       } else {
         listenEntries.push(entry);
@@ -1229,6 +1274,7 @@ export class ConfigPipeline {
             const currentMtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
             if (currentMtime !== null) return;
             entry.usingFailover = false;
+            entry.failoverRecoveryPending = true;
             entry.failoverMtime = null;
             entry.consistentWithServer = false;
             entry.listenMd5 = null;
@@ -1373,6 +1419,18 @@ export class ConfigPipeline {
       // Snapshot failure must not fail the read (Config Pipeline Spec §5).
       this._reportError(err);
     }
+  }
+
+  /** Caller must hold the snapshot lock for `key`. */
+  private async _restoreSnapshot(
+    key: string,
+    previous: { content: string; encryptedDataKey?: string } | null,
+  ): Promise<void> {
+    if (previous === null) {
+      await this._deleteSnapshot(key);
+      return;
+    }
+    await this._saveSnapshot(key, previous.content, previous.encryptedDataKey);
   }
 
   /** Caller must hold the snapshot lock for `key`. */

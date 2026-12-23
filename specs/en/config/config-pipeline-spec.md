@@ -106,7 +106,10 @@ Only the per-listener value is.
    the content is empty. A confirmed missing config removes the snapshot and resolves to
    `null`. A response served by a connection epoch that is no longer current is not a
    successful query: it does not update the snapshot and falls back to the snapshot or
-   rejects like a query failure.
+   rejects like a query failure. The epoch and open state are checked again after the
+   snapshot disk I/O; if either was lost, the previous raw content and sidecar pair is
+   restored and the stale result is rejected like a query failure, whether the invalidation
+   happened before or after the disk mutation.
 3. If the query fails, use the snapshot, and emit `localRead`.
 
 The selected record then goes through Transform before it is returned. If a filter
@@ -146,6 +149,10 @@ Differences from Java:
   partway, the previous raw and sidecar files are restored and stay usable; if a direct raw
   save cannot clear the old sidecar, the previous raw content is restored as well.
 - A failed snapshot write or sidecar read goes to the `error` event. It does not fail the read.
+- A query result can lose ownership while its snapshot save or deletion is in flight, for
+  example to a newer query, a disconnect, or `close()`. The previous raw and sidecar pair is
+  captured before the mutation and restored before the result is dropped, so a stale query
+  never leaves a changed snapshot behind.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -159,15 +166,23 @@ defines what Config does with those signals.
 | Trigger | Action |
 | --- | --- |
 | Disconnect | Mark every entry not consistent with the server, clear its listen md5, and invalidate in-flight listen and query results from the old connection. |
-| Connect | Send a batch listen for every entry not using failover, with its current `md5`, unless the transport is disconnected. |
-| Connect or periodic check, effective record unknown | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare. |
-| Periodic check, every 5 seconds | Check failover files. Send a batch listen for entries that are not consistent. |
-| Full sync, every 3 minutes | Send a batch listen for every entry not using failover. |
+| Connect | Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover, with their current `md5`, unless the transport is disconnected. |
+| Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
+| Periodic check, every 5 seconds | Check failover files. Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
+| Full sync, every 3 minutes | Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
 | `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch or after `close()`; it has no pipeline effect and is not forwarded as a public `configChanged` event. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
 | `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |
 | Listen request fails | Leave entries not consistent when the failure is still current. The periodic check retries. |
 
 Entries using failover are never probed, and pushes for them are ignored.
+
+**Push acknowledgement.** Every `ConfigChangeNotifyRequest` receives an acknowledgement
+that echoes its `requestId`, including pushes ignored as stale or after `close()`, and
+handlers captured before `close()`. Observer failures on the public `configChanged` path
+are reported through the `error` event and never suppress the acknowledgement. The
+response travels only on the stream that originated the push while that stream is still
+writable; it is never redirected to a replacement connection or written to a closed
+stream.
 
 The intervals match Java, where the 3-minute value is `ALL_SYNC_INTERNAL`. All
 timers are unreferenced.
@@ -179,6 +194,14 @@ current. Any other result is dropped. A query failure, snapshot fallback, and it
 report use the same guards, so a response or failure from before a disconnect cannot change
 state or report after the reconnect. The newest successful query increments the entry's
 sync generation.
+
+**Snapshot commit rule.** The commit guard applies to the snapshot disk mutation as well
+as the memory commit. Before saving or deleting a snapshot for a server record, the query
+captures the previous snapshot pair and rechecks that it still owns the entry, is not using
+failover, and has a current connection epoch. It rechecks again after the disk I/O; if
+ownership was lost, it restores the previous pair and drops the result. Memory commits only
+while the same checks still hold, and roll back an already-written snapshot pair when they
+do not.
 
 **Listen freshness rule.** A listen response or failure applies only if it belongs to the
 newest listen attempt for the entry's current record and sync generation and the serving
@@ -198,12 +221,20 @@ removes the snapshot.
 | --- | --- |
 | Failover file appears | `source` becomes `failover`, with the file content and `md5`. |
 | Failover file changes | Same, with the new content and `md5`. |
-| Failover file disappears | Leaves the failover content in place, marks the entry not using failover and not consistent, and queries the server. |
+| Failover file disappears | Leaves the failover content in place, marks the entry not using failover, marks failover recovery pending, and queries the server directly. |
 
 Following `ClientWorker#checkLocalConfig`, the entry keeps the failover `md5` until
 the server query commits. Listeners are not told anything in between, and the
 failover content stays effective if the server is down. Once the query commits, the
 Delivery Rule restores the server value. If the query fails, sync retries.
+
+Recovery stays pending until a direct server query succeeds or confirms absence. While
+recovery is pending, listen responses and unchanged `changedConfigs` results cannot mark
+the entry consistent, clear the pending state, or skip direct recovery, even when the
+reported content md5 matches. Reconnect, periodic checks, and full sync keep issuing direct
+queries until one commits. A successful query updates the source and paired snapshot, then
+delivers through the Delivery Rule; a confirmed absence commits the deletion, removes the
+snapshot, and delivers `null`.
 
 The same query path handles recovery, so a snapshot fallback never counts as a
 return to the server. Sync queries use the server only.
@@ -400,7 +431,10 @@ object, and that the listener is still registered. This is the rule in
 [Async Code](../design/code-style-spec.md#7-async-code).
 
 Remote listen and un-listen requests for one key run in a per-key queue, so they
-reach the server in order. Short state commits use the same queue. Filters and
+reach the server in order. A batch sync listen atomically occupies the queues of all
+keys it covers: it waits for each covered key's earlier task and orders later tasks
+behind it, while unrelated keys keep progressing. One held key must not block listen or
+un-listen for another key. Short state commits use the same per-key queue. Filters and
 callbacks do not.
 
 ## 11. Encryption
@@ -440,7 +474,7 @@ content through, or fail asynchronously. They need no encryption plugin.
 | `S -> F -> S`, server unchanged | Listener receives S, F, S. | 3.1, 7 |
 | `S -> F1 -> F2 -> S` | Listener receives S, F1, F2, S. | 3.1, 7 |
 | `F` has the same md5 as `S` | No extra callback, and no stale marker. | 3.1 |
-| Failover removed, server down | `F` stays effective. Recovery happens once the server returns. | 7 |
+| Failover removed, server down | `F` stays effective, and recovery stays pending until a direct query succeeds or confirms absence; an empty `changedConfigs` response cannot mark it consistent. | 7 |
 | Server config deleted during failover | After failover ends, the listener receives `null`. | 7, 9.6 |
 | Filter fails, second listener joins, filter recovers | Both listeners receive the value with no new publish. | 9.3 |
 | Slow filter for A, newer B commits | The listener receives B. A is dropped, in either completion order. | 9 |
@@ -454,9 +488,11 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
 | Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |
 | Query response, failure, or seed started before disconnect | Dropped; it cannot commit, report, save a snapshot, or register a listen after the disconnect. | 6 |
-| Push from an old connection epoch | Ignored, with no query, state change, public `configChanged` event, or error. | 6 |
+| Push from an old connection epoch | Ignored, with no query, state change, public `configChanged` event, or error; acknowledged with its `requestId` on the originating writable stream only. | 6 |
 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; snapshot fallback or rejection applies. | 4 |
-| Push captured before `close()` runs afterward | Acknowledged without emitting `configChanged`; no query, state change, or listener call. | 6, 10 |
+| Push captured before `close()` runs afterward | Acknowledged with its `requestId` without emitting `configChanged`; no query, state change, listener call, or write to a closed stream. | 6, 10 |
+| Snapshot save or delete from a superseded query, disconnect, or close | Restores the previous raw and sidecar pair before dropping the result. | 5, 6 |
+| Public `configChanged` observer throws | Observer failure is reported through `error`; the push is still acknowledged and delivered. | 6 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
 | Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. | 9.2, 9.3 |

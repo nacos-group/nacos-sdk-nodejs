@@ -20,21 +20,35 @@ export class KeyedAsyncQueue {
    * @param task 待执行的异步任务
    */
   run<T>(key: string, task: () => Promise<T> | T): Promise<T> {
-    const prev = this.tails.get(key) || Promise.resolve();
+    return this.runMany([key], task);
+  }
+
+  /**
+   * 原子地占用多个 key 的串行队尾：任务等待这些 key 之前的任务全部结算后执行，
+   * 执行期间这些 key 上的后续任务按入队顺序等待，未涉及的 key 不受阻塞。
+   */
+  runMany<T>(keys: string[], task: () => Promise<T> | T): Promise<T> {
+    const unique = Array.from(new Set(keys));
+    if (unique.length === 0) {
+      return Promise.resolve().then(() => task());
+    }
+    const prev = unique.map((key) => this.tails.get(key) || Promise.resolve());
     // prev 永不 reject（见下方 tail），故只需 onFulfilled；失败隔离由 tail 承担
-    const result: Promise<T> = prev.then(() => task());
+    const result: Promise<T> = Promise.all(prev).then(() => task());
     // 队尾吞掉异常，确保下一个同 key 任务无论前者成败都会执行
     const tail: Promise<void> = result.then(
       () => undefined,
       () => undefined,
     );
-    this.tails.set(key, tail);
-    // 排空后清理：仅当当前队尾仍是自己时删除，避免误删后续追加的新队尾
-    tail.then(() => {
-      if (this.tails.get(key) === tail) {
-        this.tails.delete(key);
-      }
-    });
+    for (const key of unique) {
+      this.tails.set(key, tail);
+      // 排空后清理：仅当当前队尾仍是自己时删除，避免误删后续追加的新队尾
+      tail.then(() => {
+        if (this.tails.get(key) === tail) {
+          this.tails.delete(key);
+        }
+      });
+    }
     return result;
   }
 

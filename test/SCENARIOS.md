@@ -201,7 +201,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-10 | Filter fails on read | Rejects, and no other source is tried. | U | rc | Config 4 | Covered |
 | CFG-11 | Change push | Query, then deliver. | U, I | rc | Config 6 | Covered |
 | CFG-12 | `changedConfigs` in a listen response | Each changed key is queried. | U | rc | Config 6 | Covered |
-| CFG-13 | Overlapping queries, either order | Only the newest commits. | U | rc | Config 6 | Covered |
+| CFG-13 | Overlapping queries, either order | Only the newest commits. A stale pending snapshot save or delete restores the previous raw and sidecar files, including when the newer query fails, and offline reads see the restored value. | U | rc | Config 6 | Covered |
 | CFG-14 | Periodic check and full sync | Run at 5 seconds and 3 minutes. | U | rc | Config 6 | Covered |
 | CFG-15 | Entry using failover | Is not probed, and pushes are ignored. | U | rc | Config 6 | Covered |
 | CFG-16 | Query or batch listen fails during sync | The record is unchanged and the entry stays not consistent; a failed full-sync listen is retried by the periodic check. | U | rc | Config 6 | Covered |
@@ -210,15 +210,15 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-19 | Authorization rejected, failover file present | The failover content is served. | U | rc | Config 4 | Covered |
 | CFG-20 | `S -> F -> S`, server unchanged | Listener receives S, F, S. Overlapping periodic checks commit one failover transition once. | U | rc | Config 12 | Covered |
 | CFG-21 | `S -> F1 -> F2 -> S` | Listener receives S, F1, F2, S. | U | rc | Config 12 | Covered |
-| CFG-22 | `F` has the same md5 as `S` | No extra callback, and no stale marker. | U | rc | Config 12 | Covered |
-| CFG-23 | Failover removed, server down | `F` stays effective. Recovery follows when the server returns. | U | rc | Config 12 | Covered |
+| CFG-22 | `F` has the same md5 as `S` | No extra callback, and no stale marker. Removing `F` while the md5 matches still keeps recovery pending for a direct query. | U | rc | Config 12 | Covered |
+| CFG-23 | Failover removed, server down | `F` stays effective. Recovery stays pending until a direct query succeeds or confirms absence, retries on reconnect, periodic sync, and full sync, and cannot be cleared by unchanged listen responses. Success updates source, snapshot and deliveries without duplicating an already-current listener; confirmed deletion delivers `null`. | U | rc | Config 12 | Covered |
 | CFG-24 | Server config deleted during failover | After failover ends, the listener receives `null`. | U | rc | Config 12 | Covered |
 | CFG-25 | Filter fails, second listener joins, filter recovers | Both receive the value with no new publish. | U | rc | Config 12 | Covered |
 | CFG-26 | Slow filter for A, newer B commits, either order | The listener receives B. | U | rc | Config 12 | Covered |
 | CFG-27 | Failed A, newer B with another data key | A's retry is cancelled, and the listener ends on B. | U | rc | Config 12 | Covered |
 | CFG-28 | Filter pending, failover appears | `F` is delivered at once. The late result does not replace it. | U | rc | Config 12 | Covered |
 | CFG-29 | Remove one listener during a retry | The others still recover. | U | rc | Config 12 | Covered |
-| CFG-30 | Remove the last listener, or `close()`, during a retry | Timers are cleared, and late results are silent. | U | rc | Config 12 | Covered |
+| CFG-30 | Remove the last listener, or `close()`, during a retry | Timers are cleared, and late results are silent. A pending snapshot save is rolled back to the previous raw and sidecar files and does not alter offline reads. | U | rc | Config 12 | Covered |
 | CFG-31 | Unsubscribe and subscribe during a filter call | The new subscription gets the value exactly once. | U | rc | Config 12 | Covered |
 | CFG-32 | One listener throws | Others receive the value. The failed one stays due. | U | rc | Config 9.2 | Covered |
 | CFG-35 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | U | rc | Config 9.3 | Covered |
@@ -241,13 +241,13 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-50 | New listener, existing entry | Receives the current value without a new read. Others are undisturbed. | U | rc | Config 9.5 | Covered |
 | CFG-51 | New listener, server confirms the config is missing | Receives `null` once, and no filter runs. A network failure with no snapshot is covered by CFG-64. | U | rc | Config 9.5 | Covered |
 | CFG-52 | Config deleted | Listeners receive `null`. No filter runs. | U | rc | Config 9.6 | Covered |
-| CFG-53 | Remote add and remove for one key | Reach the server in order. Batch sync listens share the serialized listen queue with un-listen, and a response from a stale connection epoch is discarded. | U | rc | Config 10 | Covered |
+| CFG-53 | Remote add and remove for one key | Reach the server in order. Batch sync listens share a per-key listen queue with un-listen: later tasks for those keys stay ordered while unrelated keys progress, and a held key does not block another key. A response from a stale connection epoch is discarded. | U | rc | Config 10 | Covered |
 | CFG-54 | Failed listener removed before the retry | It is not called again, and the other listener is unaffected. | U | rc | Config 9.3 | Covered |
 | CFG-55 | `close()` before a listener retry | No callback. Timers are cleared. | U | rc | Config 10 | Covered |
 | CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Covered |
 | CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Covered |
 | CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Covered |
-| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. | U | rc | Config 11 | Covered |
+| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. The combined failover-recovery test also uses a stub filter to verify the expected delivered value and deletion. | U | rc | Config 11 | Covered |
 | CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair from raw plus sidecar storage; deleting removes both, and a direct raw save clears any stale sidecar. | U | rc | Config 11 | Covered |
 | CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Covered |
 | CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Covered |
@@ -258,11 +258,11 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-67 | New listener, server returns empty content | The listener receives `''` once, filters run, and it is distinct from `null`. | U | rc | Config 9.5 | Covered |
 | CFG-68 | Stub filter `onPublish` for publish and CAS | The transformed content and optional metadata are what `publishSingle` and `publishConfigCas` send. The CAS comparison value is unchanged, and a filter failure sends no request. | U, I | rc | Config 8 | Covered |
 | CFG-70 | Stale listen response after a newer query failure | The failed query state stays effective; the stale response cannot restore consistency, clear the listen md5, or start a query. | U | rc | Config 6 | Covered |
-| CFG-71 | Query, seed, or query failure started before disconnect | Its result or failure is dropped and cannot commit, report, save a snapshot, or register a listen after the disconnect. | U | rc | Config 6 | Covered |
-| CFG-72 | Push from an old connection epoch | Ignored; no query, state change, error, or forwarded public `configChanged` event. | U | rc | Config 6 | Covered |
+| CFG-71 | Query, seed, or query failure started before disconnect | Its result or failure is dropped and cannot commit, report, save a snapshot, or register a listen after the disconnect. A pending snapshot save or delete rolls back to the previous raw and sidecar files. | U | rc | Config 6 | Covered |
+| CFG-72 | Push from an old connection epoch, and public push ACK handling | Every ACK echoes the original `requestId`, and a throwing public `configChanged` observer is reported through `error` without suppressing ACK or delivery. A stale-epoch push is otherwise ignored with no query, state change, error, or forwarded public `configChanged` event; its ACK goes only to its writable origin stream, never a new or closed one. Unsubscribed pushes are acknowledged without query or delivery. | U | rc | Config 6 | Covered |
 | CFG-73 | Raw config JSON that looks like snapshot metadata | Preserved unchanged through server storage and snapshot fallback, including legacy 2.6.x raw snapshot files. | U | rc | Config 5 | Covered |
-| CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; the snapshot is served when present and the error is reported. | U | rc | Config 4 | Covered |
-| CFG-75 | Captured push handler runs after `close()` | Acknowledged without emitting the public `configChanged` event; no query, state change, or listener call. | U | rc | Config 6, 10 | Covered |
+| CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content. Ownership is rechecked before and after snapshot disk I/O: a stale save or delete rolls back the previous raw and sidecar files, the snapshot is served when present, and the error is reported. `close()` during the save also rolls back and rejects. | U | rc | Config 4 | Covered |
+| CFG-75 | Captured push handler runs after `close()` | Acknowledged with its original `requestId` without emitting the public `configChanged` event; no query, state change, closed-stream write, or listener call. | U | rc | Config 6, 10 | Covered |
 
 Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
 layer is covered in CI (`config_pipeline_sync.test.ts` and

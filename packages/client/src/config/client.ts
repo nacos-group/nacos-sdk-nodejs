@@ -141,6 +141,7 @@ export class DataClient extends Base implements BaseClient {
         namespace,
         logger,
       });
+      this._grpcConfigProxy.on('error', (err: unknown) => this.throwError(err));
       this._pipeline = new ConfigPipeline({
         transport: this._grpcTransportClient,
         proxy: this._grpcConfigProxy,

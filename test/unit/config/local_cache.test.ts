@@ -430,5 +430,81 @@ describe('test/local_cache.test.ts', () => {
       await flush();
       assert(q.size === 0);
     });
+    it('should wait for every runMany key without blocking unrelated keys', async () => {
+      const q = new KeyedAsyncQueue();
+      const order: string[] = [];
+      const dA = deferred<void>();
+      const pA = q.run('a', async () => {
+        order.push('a1-start');
+        await dA.promise;
+        order.push('a1-end');
+      });
+      const dB = deferred<void>();
+      const pB = q.run('b', async () => {
+        order.push('b1-start');
+        await dB.promise;
+        order.push('b1-end');
+      });
+      const pMany = q.runMany(['a', 'b', 'a'], async () => {
+        order.push('many-start');
+        return 'many';
+      });
+      const pC = q.run('c', async () => {
+        order.push('c');
+      });
+      const pA2 = q.run('a', async () => {
+        order.push('a2');
+      });
+
+      await pC;
+      assert(order.includes('c'));
+      assert(!order.includes('many-start'), 'runMany must wait for all listed keys');
+      assert(!order.includes('a2'), 'a task after runMany must wait for it');
+
+      dA.resolve();
+      await flush();
+      assert(!order.includes('many-start'), 'runMany must wait for the slowest listed key');
+      dB.resolve();
+
+      assert.strictEqual(await pMany, 'many');
+      await Promise.all([pA, pB, pA2]);
+      assert(order.indexOf('many-start') > order.indexOf('a1-end'));
+      assert(order.indexOf('many-start') > order.indexOf('b1-end'));
+      assert(order.indexOf('a2') > order.indexOf('many-start'));
+      await flush();
+      assert(q.size === 0);
+    });
+
+    it('should isolate a failed runMany task and clean up all of its keys', async () => {
+      const q = new KeyedAsyncQueue();
+      const order: string[] = [];
+      const failure = new Error('many failed');
+      const pMany = q.runMany(['a', 'a', 'b'], async () => {
+        order.push('many');
+        throw failure;
+      });
+      const pA = q.run('a', async () => {
+        order.push('a');
+        return 'a';
+      });
+      const pB = q.run('b', async () => {
+        order.push('b');
+        return 'b';
+      });
+
+      let caught: unknown;
+      try {
+        await pMany;
+      } catch (error) {
+        caught = error;
+      }
+      assert.strictEqual(caught, failure);
+      assert.deepStrictEqual(await Promise.all([pA, pB]), ['a', 'b']);
+      assert(order.indexOf('a') > order.indexOf('many'));
+      assert(order.indexOf('b') > order.indexOf('many'));
+      await flush();
+      assert(q.size === 0);
+      assert.strictEqual(await q.runMany([], async () => 'empty'), 'empty');
+    });
   });
 });

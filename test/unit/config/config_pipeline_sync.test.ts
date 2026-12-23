@@ -52,15 +52,22 @@ function deferred<T = void>(): Deferred<T> {
 }
 
 interface TestEntryState {
-  record: { content: string | null; md5: string; source: string } | null;
+  record: {
+    content: string | null;
+    md5: string;
+    source: string;
+    encryptedDataKey?: string;
+  } | null;
   version: number;
   consistentWithServer: boolean;
   usingFailover: boolean;
+  failoverRecoveryPending: boolean;
   failoverMtime: number | null;
   listenMd5: string | null;
   listeners: Array<{ fn: ConfigListener; deliveredMd5: string | null }>;
   querySeq: number;
   retryTimer: NodeJS.Timeout | null;
+  nonRetryableVersion: number | null;
 }
 
 interface InternalPipeline {
@@ -857,27 +864,174 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.strictEqual(entry.record?.content, 'F');
     assert.strictEqual(entry.record?.md5, rawContentMd5('F'));
     assert.strictEqual(entry.usingFailover, false);
+    assert.strictEqual(entry.failoverRecoveryPending, true);
     assert.strictEqual(entry.consistentWithServer, false);
     assert.strictEqual(entry.listenMd5, null);
     assert.deepStrictEqual(env.errors, [down]);
 
     await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
-    const listenIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
-    assert.deepStrictEqual(env.transport.requests[listenIndex].message.configListenContexts, [
-      { dataId: 'd', group: 'g', tenant: 'public', md5: rawContentMd5('F') },
-    ]);
-    env.transport.respond(listenIndex, {
-      resultCode: 200,
-      changedConfigs: [{ dataId: 'd', group: 'g', tenant: 'public' }],
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    const recoveryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    assert.deepStrictEqual(env.transport.requests[recoveryIndex].message, {
+      dataId: 'd',
+      group: 'g',
+      tenant: 'public',
     });
+    env.transport.respond(recoveryIndex, { resultCode: 200, content: 'S' });
     await flush();
-    await respondPending(env.transport, 'ConfigQueryRequest', { resultCode: 200, content: 'S' });
     assert.deepStrictEqual(received, ['S', 'F', 'S']);
     await confirmListen(env, rawContentMd5('S'));
     assert.strictEqual(entry.consistentWithServer, true);
     assert.strictEqual(entry.usingFailover, false);
+    assert.strictEqual(entry.failoverRecoveryPending, false);
     assert.strictEqual(entry.listenMd5, rawContentMd5('S'));
     assert.deepStrictEqual(env.errors, [down]);
+  });
+
+  it('CFG-22 / CFG-23 / CFG-59: failover removal keeps recovery pending until a direct query updates source, key and delivery', async () => {
+    const env = makePipeline();
+    const sources: Array<{
+      source?: string;
+      content: string;
+      encryptedDataKey?: string;
+    }> = [];
+    env.pipeline.addConfigFilter({
+      name: 'recover-stub',
+      order: 1,
+      onResponse: (ctx) => {
+        sources.push({
+          source: ctx.source,
+          content: ctx.content,
+          encryptedDataKey: ctx.encryptedDataKey,
+        });
+        if (ctx.source === 'failover') {
+          const failure = new Error('failover has no data key');
+          (failure as Error & { retryable?: boolean }).retryable = false;
+          throw failure;
+        }
+      },
+    });
+
+    const delivered: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      delivered.push(content);
+    });
+    await flush();
+    await respondPending(env.transport, 'ConfigQueryRequest', {
+      resultCode: 200,
+      content: 'A',
+      encryptedDataKey: 'EDK-A',
+    });
+    await confirmListen(env, rawContentMd5('A'));
+    const entry = entryOf(env.pipeline);
+    assert.deepStrictEqual(delivered, ['A']);
+    assert.strictEqual(entry.record?.source, 'server');
+    assert.strictEqual(entry.record?.encryptedDataKey, 'EDK-A');
+    assert.deepStrictEqual(env.snapshot.records.get('g/d'), {
+      content: 'A',
+      encryptedDataKey: 'EDK-A',
+    });
+
+    env.snapshot.setFailover('g/d', 'A', 1);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.usingFailover, true);
+    assert.strictEqual(entry.record?.source, 'failover');
+    assert.strictEqual(entry.record?.encryptedDataKey, undefined);
+    assert.deepStrictEqual(delivered, ['A']);
+
+    const waiting: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      waiting.push(content);
+    });
+    await flush();
+    assert.deepStrictEqual(waiting, []);
+    assert.strictEqual(entry.nonRetryableVersion, entry.version);
+    assert(env.errors.length >= 1);
+    assert.strictEqual(
+      (env.errors[env.errors.length - 1] as { retryable?: boolean }).retryable,
+      false,
+    );
+
+    env.snapshot.removeFailover('g/d');
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.usingFailover, false);
+    assert.strictEqual(entry.failoverRecoveryPending, true);
+    await failPending(env.transport, 'ConfigQueryRequest', new NacosConnectionError('server down'));
+    assert.strictEqual(entry.failoverRecoveryPending, true);
+    assert.strictEqual(entry.record?.source, 'failover');
+    assert.strictEqual(entry.record?.content, 'A');
+    assert.strictEqual(entry.consistentWithServer, false);
+    assert.strictEqual(entry.listenMd5, null);
+    assert.deepStrictEqual(delivered, ['A']);
+    assert.deepStrictEqual(waiting, []);
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+
+    env.transport.disconnect();
+    await flush();
+    env.transport.connect();
+    await flush();
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    assert.deepStrictEqual(pendingMessages(env.transport, 'ConfigQueryRequest'), [
+      { dataId: 'd', group: 'g', tenant: 'public' },
+    ]);
+    await respondPending(env.transport, 'ConfigQueryRequest', {
+      resultCode: 200,
+      content: 'A',
+      encryptedDataKey: 'EDK-A',
+    });
+    await flush();
+
+    assert.strictEqual(entry.failoverRecoveryPending, false);
+    assert.strictEqual(entry.record?.source, 'server');
+    assert.strictEqual(entry.record?.content, 'A');
+    assert.strictEqual(entry.record?.encryptedDataKey, 'EDK-A');
+    assert.deepStrictEqual(delivered, ['A']);
+    assert.deepStrictEqual(waiting, ['A']);
+    assert.strictEqual(env.snapshot.snapshots.get('g/d'), 'A');
+    assert.deepStrictEqual(env.snapshot.records.get('g/d'), {
+      content: 'A',
+      encryptedDataKey: 'EDK-A',
+    });
+    await confirmListen(env, rawContentMd5('A'));
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, rawContentMd5('A'));
+    const failoverFilter = sources.find((item) => item.source === 'failover');
+    assert.deepStrictEqual(failoverFilter, {
+      source: 'failover',
+      content: 'A',
+      encryptedDataKey: undefined,
+    });
+    assert.deepStrictEqual(sources[sources.length - 1], {
+      source: 'server',
+      content: 'A',
+      encryptedDataKey: 'EDK-A',
+    });
+
+    env.snapshot.setFailover('g/d', 'A', 2);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.usingFailover, true);
+    assert.deepStrictEqual(delivered, ['A']);
+    assert.deepStrictEqual(waiting, ['A']);
+
+    env.snapshot.removeFailover('g/d');
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverRecoveryPending, true);
+    await respondPending(env.transport, 'ConfigQueryRequest', {
+      resultCode: 500,
+      errorCode: 300,
+      message: 'not exist',
+    });
+    await flush();
+
+    assert.deepStrictEqual(delivered, ['A', null]);
+    assert.deepStrictEqual(waiting, ['A', null]);
+    assert.deepStrictEqual(entry.record, { content: null, md5: '', source: 'server' });
+    assert.strictEqual(entry.failoverRecoveryPending, false);
+    assert.strictEqual(env.snapshot.snapshots.has('g/d'), false);
+    assert.strictEqual(env.snapshot.records.has('g/d'), false);
+    await confirmListen(env, '');
+    assert.strictEqual(entry.consistentWithServer, true);
+    assert.strictEqual(entry.listenMd5, '');
   });
 
   it('CFG-24: a server deletion discovered after failover ends delivers null', async () => {
@@ -1060,7 +1214,7 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.deepStrictEqual(env.errors, [rejection]);
   });
 
-  it('CFG-17: listen contexts send raw content md5 for empty, missing and failover content', async () => {
+  it('CFG-17: listen contexts use raw md5 for empty and missing content and skip removed failover md5', async () => {
     const env = makePipeline();
     const empty: Array<string | null> = [];
     env.pipeline.subscribe('empty', 'g', (content) => {
@@ -1096,15 +1250,12 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     env.snapshot.removeFailover('g/fail');
     await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
     await failPending(env.transport, 'ConfigQueryRequest', new NacosConnectionError('server down'));
+    assert.strictEqual(entryOf(env.pipeline, 'fail@@g').failoverRecoveryPending, true);
     await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
-    const listenIndex = pendingIndex(env.transport, 'ConfigBatchListenRequest');
-    assert.deepStrictEqual(env.transport.requests[listenIndex].message.configListenContexts, [
-      { dataId: 'fail', group: 'g', tenant: 'public', md5: rawContentMd5('F') },
-    ]);
-    assert.notStrictEqual(rawContentMd5('F'), rawContentMd5('S'));
-    env.transport.respond(listenIndex, { resultCode: 200, changedConfigs: [] });
-    await flush();
-    assert.strictEqual(entryOf(env.pipeline, 'fail@@g').listenMd5, rawContentMd5('F'));
+    assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
+    await respondPending(env.transport, 'ConfigQueryRequest', { resultCode: 200, content: 'S' });
+    await confirmListen(env, rawContentMd5('S'), 'fail', 'g');
+    assert.strictEqual(entryOf(env.pipeline, 'fail@@g').listenMd5, rawContentMd5('S'));
     assert.strictEqual(entryOf(env.pipeline, 'empty@@g').listenMd5, rawContentMd5(''));
     assert.strictEqual(entryOf(env.pipeline, 'missing@@g').listenMd5, '');
   });
@@ -1238,8 +1389,82 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.strictEqual(entry.record?.content, 'v1');
     assert.strictEqual(entry.consistentWithServer, false);
     assert.strictEqual(entry.listenMd5, rawContentMd5('v1'));
+    assert.strictEqual(env.snapshot.snapshots.get('g/d'), 'v1');
+    assert.deepStrictEqual(env.snapshot.records.get('g/d'), { content: 'v1' });
+    assert.deepStrictEqual(await env.snapshot.getSnapshotRecord('g/d'), { content: 'v1' });
+    const offline = makePipeline({ snapshot: env.snapshot });
+    offline.transport.autoRespond = () => {
+      throw new NacosConnectionError('offline');
+    };
+    assert.strictEqual(await offline.pipeline.getConfig('d', 'g'), 'v1');
     assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
     assert.deepStrictEqual(env.errors, [failure]);
+  });
+
+  it('CFG-13: a stale pending snapshot save rolls back before and after the newer response', async () => {
+    for (const newerRespondsBeforeRelease of [false, true]) {
+      const env = makePipeline();
+      const received: Array<string | null> = [];
+      await subscribeAndConfirm(
+        env,
+        (content) => {
+          received.push(content);
+        },
+        'v1',
+      );
+      const entry = entryOf(env.pipeline);
+
+      let saveStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        saveStarted = resolve;
+      });
+      const gate = deferred();
+      const originalSave = env.snapshot.saveSnapshotRecord.bind(env.snapshot);
+      let gateArmed = true;
+      env.snapshot.saveSnapshotRecord = async (key, record) => {
+        if (gateArmed) {
+          gateArmed = false;
+          saveStarted();
+          await gate.promise;
+        }
+        await originalSave(key, record);
+      };
+
+      await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+      await flush();
+      const olderIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+      env.transport.respond(olderIndex, { resultCode: 200, content: 'older' });
+      await started;
+
+      await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+      await flush();
+      const newerIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+      assert.notStrictEqual(newerIndex, olderIndex);
+      if (newerRespondsBeforeRelease) {
+        env.transport.respond(newerIndex, { resultCode: 200, content: 'new' });
+        await flush();
+      }
+
+      gate.resolve();
+      await flush();
+      if (!newerRespondsBeforeRelease) {
+        assert.deepStrictEqual(received, ['v1']);
+        assert.strictEqual(entry.version, 1);
+        assert.strictEqual(entry.record?.content, 'v1');
+        assert.strictEqual(env.snapshot.snapshots.get('g/d'), 'v1');
+        assert.deepStrictEqual(env.snapshot.records.get('g/d'), { content: 'v1' });
+        env.transport.respond(newerIndex, { resultCode: 200, content: 'new' });
+        await flush();
+      }
+
+      assert.deepStrictEqual(received, ['v1', 'new']);
+      assert.strictEqual(entry.version, 2);
+      assert.strictEqual(entry.record?.content, 'new');
+      assert.strictEqual(env.snapshot.snapshots.get('g/d'), 'new');
+      assert.deepStrictEqual(env.snapshot.records.get('g/d'), { content: 'new' });
+      await confirmListen(env, rawContentMd5('new'));
+      assert.deepStrictEqual(env.errors, []);
+    }
   });
 
   it('CFG-16: fullSync listen failure marks consistent entries inconsistent and periodic retry recovers', async () => {
@@ -1503,6 +1728,79 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.strictEqual(entry.listenMd5, null);
     assert.strictEqual(pendingIndexes(env.transport, 'ConfigBatchListenRequest').length, 0);
     assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('CFG-71: a pending snapshot save or delete from before disconnect rolls back on disconnect', async () => {
+    for (const mode of ['save', 'delete'] as const) {
+      const env = makePipeline();
+      const received: Array<string | null> = [];
+      await subscribeAndConfirm(
+        env,
+        (content) => {
+          received.push(content);
+        },
+        'v1',
+      );
+      const entry = entryOf(env.pipeline);
+
+      let ioStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ioStarted = resolve;
+      });
+      const gate = deferred();
+      let gateArmed = true;
+      if (mode === 'save') {
+        const originalSave = env.snapshot.saveSnapshotRecord.bind(env.snapshot);
+        env.snapshot.saveSnapshotRecord = async (key, record) => {
+          if (gateArmed) {
+            gateArmed = false;
+            ioStarted();
+            await gate.promise;
+          }
+          await originalSave(key, record);
+        };
+      } else {
+        const originalDelete = env.snapshot.delete.bind(env.snapshot);
+        env.snapshot.delete = async (key) => {
+          if (gateArmed) {
+            gateArmed = false;
+            ioStarted();
+            await gate.promise;
+          }
+          await originalDelete(key);
+        };
+      }
+
+      await env.transport.push({ dataId: 'd', group: 'g', tenant: 'public' });
+      await flush();
+      const queryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+      env.transport.respond(
+        queryIndex,
+        mode === 'save'
+          ? { resultCode: 200, content: 'stale' }
+          : { resultCode: 500, errorCode: 300, message: 'not exist' },
+      );
+      await started;
+      env.transport.disconnect();
+      await flush();
+      gate.resolve();
+      await flush();
+
+      assert.deepStrictEqual(received, ['v1'], `${mode}: listener keeps the committed value`);
+      assert.strictEqual(entry.version, 1, `${mode}: memory commit must be dropped`);
+      assert.strictEqual(entry.record?.content, 'v1', `${mode}: memory record unchanged`);
+      assert.strictEqual(entry.consistentWithServer, false);
+      assert.strictEqual(entry.listenMd5, null);
+      assert.strictEqual(env.snapshot.snapshots.get('g/d'), 'v1', `${mode}: raw file restored`);
+      assert.deepStrictEqual(env.snapshot.records.get('g/d'), { content: 'v1' });
+      assert.deepStrictEqual(await env.snapshot.getSnapshotRecord('g/d'), { content: 'v1' });
+      const offline = makePipeline({ snapshot: env.snapshot });
+      offline.transport.autoRespond = () => {
+        throw new NacosConnectionError('offline');
+      };
+      assert.strictEqual(await offline.pipeline.getConfig('d', 'g'), 'v1');
+      assert.deepStrictEqual(env.errors, []);
+    }
   });
 
   it('CFG-71: a seed query started before disconnect cannot commit after disconnect', async () => {
