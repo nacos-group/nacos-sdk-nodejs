@@ -34,6 +34,26 @@ const DEFAULT_KMS_KEY_ID = 'alias/acs/mse';
 const KMS_MAX_ATTEMPTS = 3;
 const KMS_RETRY_DELAY_MS = 200;
 const KMS_TIMEOUT_MS = 3000;
+const NON_RETRYABLE_KMS_CODE_PREFIXES = [
+  'invalid',
+  'forbidden',
+  'unauthorized',
+  'unsupported',
+  'rejected',
+  'malformed',
+];
+const NON_RETRYABLE_KMS_CODES = new Set([
+  'accessdenied',
+  'nopermission',
+  'missingparameter',
+  'signaturedoesnotmatch',
+  'signaturenotmatch',
+  'keynotfound',
+  'aliasnotfound',
+  'keydisabled',
+  'keypendingdeletion',
+  'keypendingimport',
+]);
 
 /** Result of a KMS `GenerateDataKey` call. */
 export interface KmsDataKey {
@@ -56,14 +76,19 @@ export interface KmsKeyDescription {
   [key: string]: unknown;
 }
 
+/** Optional per-call controls passed to an `IKmsClient`. */
+export interface KmsCallOptions {
+  signal?: AbortSignal;
+}
+
 /**
  * Minimal KMS surface required by `ConfigEncryptionFilter`.
  * Values cross this boundary as raw strings; envelope data keys are Base64-encoded.
  */
 export interface IKmsClient {
-  encrypt(plaintext: string, keyId?: string): Promise<string>;
-  generateDataKey(keyId: string, keySpec: string): Promise<KmsDataKey>;
-  decrypt(ciphertextBlob: string): Promise<string>;
+  encrypt(plaintext: string, keyId?: string, options?: KmsCallOptions): Promise<string>;
+  generateDataKey(keyId: string, keySpec: string, options?: KmsCallOptions): Promise<KmsDataKey>;
+  decrypt(ciphertextBlob: string, options?: KmsCallOptions): Promise<string>;
   describeKey?(keyId: string): Promise<KmsKeyDescription>;
   setDeletionProtection?(keyId: string, metadata?: KmsKeyDescription): Promise<void>;
   close?(): void | Promise<void>;
@@ -152,12 +177,23 @@ function decodeDataKey(plaintext: string, keySpec: string): Buffer {
   return key;
 }
 
-function isProviderNonRetryable(error: unknown): boolean {
-  if (error instanceof ConfigEncryptionError) {
-    return !error.retryable;
+function errorCodeFrom(error: unknown): string | undefined {
+  const direct = pickFirstValue(error, ['code', 'Code']);
+  if (typeof direct === 'string' && direct.trim().length > 0) {
+    return direct.trim();
   }
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+  const nested = pickFirstValue((error as { data?: unknown }).data, ['code', 'Code']);
+  return typeof nested === 'string' && nested.trim().length > 0 ? nested.trim() : undefined;
+}
+
+function isPermanentKmsErrorCode(code: string): boolean {
+  const normalized = code.toLowerCase();
   return (
-    !!error && typeof error === 'object' && (error as { retryable?: unknown }).retryable === false
+    NON_RETRYABLE_KMS_CODES.has(normalized) ||
+    NON_RETRYABLE_KMS_CODE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
   );
 }
 
@@ -171,6 +207,10 @@ function isProviderRetryable(error: unknown): boolean {
     typeof (error as { retryable?: unknown }).retryable === 'boolean'
   ) {
     return (error as { retryable: boolean }).retryable;
+  }
+  const code = errorCodeFrom(error);
+  if (code && isPermanentKmsErrorCode(code)) {
+    return false;
   }
   return true;
 }
@@ -212,77 +252,105 @@ export class AliyunKmsClient implements IKmsClient {
   private clientKey: string | null = null;
   private timeoutMs = KMS_TIMEOUT_MS;
   private caPromise: Promise<string | undefined> | null = null;
+  private closed = false;
 
   constructor(options: ConfigEncryptionFilterOptions = {}) {
     this.options = options;
     this.configuration = new Configuration(options);
   }
 
-  async encrypt(plaintext: string, keyId?: string): Promise<string> {
-    return this.call('Encrypt', async () => {
-      const client = await this.ensureClient();
-      const models = this.requireModels();
-      const request = new models.EncryptRequest({
-        keyId: keyId || DEFAULT_KMS_KEY_ID,
-        plaintext,
-      });
-      const response = await client.encrypt(request);
-      const ciphertextBlob = response?.body?.ciphertextBlob;
-      if (typeof ciphertextBlob !== 'string' || ciphertextBlob.length === 0) {
-        throw new ConfigEncryptionError(
-          '[ConfigEncryptionFilter] KMS Encrypt returned an empty ciphertext',
-          { retryable: false },
-        );
-      }
-      return ciphertextBlob;
-    });
+  async encrypt(plaintext: string, keyId?: string, options?: KmsCallOptions): Promise<string> {
+    const signal = options?.signal;
+    return this.call(
+      'Encrypt',
+      async (attemptSignal) => {
+        const client = await this.ensureClient(attemptSignal);
+        this.assertOpen(attemptSignal);
+        const models = this.requireModels();
+        const request = new models.EncryptRequest({
+          keyId: keyId || DEFAULT_KMS_KEY_ID,
+          plaintext,
+        });
+        const response = await client.encrypt(request);
+        this.assertOpen(attemptSignal);
+        const ciphertextBlob = response?.body?.ciphertextBlob;
+        if (typeof ciphertextBlob !== 'string' || ciphertextBlob.length === 0) {
+          throw new ConfigEncryptionError(
+            '[ConfigEncryptionFilter] KMS Encrypt returned an empty ciphertext',
+            { retryable: false },
+          );
+        }
+        return ciphertextBlob;
+      },
+      signal,
+    );
   }
 
-  async generateDataKey(keyId: string, keySpec: string): Promise<KmsDataKey> {
-    return this.call('GenerateDataKey', async () => {
-      const client = await this.ensureClient();
-      const models = this.requireModels();
-      const request = new models.GenerateDataKeyRequest({ keyId, keySpec });
-      const response = await client.generateDataKey(request);
-      const body = response?.body ?? {};
-      if (
-        typeof body.plaintext !== 'string' ||
-        body.plaintext.length === 0 ||
-        typeof body.ciphertextBlob !== 'string' ||
-        body.ciphertextBlob.length === 0
-      ) {
-        throw new ConfigEncryptionError(
-          '[ConfigEncryptionFilter] KMS GenerateDataKey returned an empty data key',
-          { retryable: false },
-        );
-      }
-      return { plaintext: body.plaintext, ciphertextBlob: body.ciphertextBlob };
-    });
+  async generateDataKey(
+    keyId: string,
+    keySpec: string,
+    options?: KmsCallOptions,
+  ): Promise<KmsDataKey> {
+    const signal = options?.signal;
+    return this.call(
+      'GenerateDataKey',
+      async (attemptSignal) => {
+        const client = await this.ensureClient(attemptSignal);
+        this.assertOpen(attemptSignal);
+        const models = this.requireModels();
+        const request = new models.GenerateDataKeyRequest({ keyId, keySpec });
+        const response = await client.generateDataKey(request);
+        this.assertOpen(attemptSignal);
+        const body = response?.body ?? {};
+        if (
+          typeof body.plaintext !== 'string' ||
+          body.plaintext.length === 0 ||
+          typeof body.ciphertextBlob !== 'string' ||
+          body.ciphertextBlob.length === 0
+        ) {
+          throw new ConfigEncryptionError(
+            '[ConfigEncryptionFilter] KMS GenerateDataKey returned an empty data key',
+            { retryable: false },
+          );
+        }
+        return { plaintext: body.plaintext, ciphertextBlob: body.ciphertextBlob };
+      },
+      signal,
+    );
   }
 
-  async decrypt(ciphertextBlob: string): Promise<string> {
-    return this.call('Decrypt', async () => {
-      const client = await this.ensureClient();
-      const models = this.requireModels();
-      const request = new models.DecryptRequest({ ciphertextBlob });
-      const response = await client.decrypt(request);
-      const plaintext = response?.body?.plaintext;
-      if (typeof plaintext !== 'string' || plaintext.length === 0) {
-        throw new ConfigEncryptionError(
-          '[ConfigEncryptionFilter] KMS Decrypt returned an empty plaintext',
-          { retryable: false },
-        );
-      }
-      return plaintext;
-    });
+  async decrypt(ciphertextBlob: string, options?: KmsCallOptions): Promise<string> {
+    const signal = options?.signal;
+    return this.call(
+      'Decrypt',
+      async (attemptSignal) => {
+        const client = await this.ensureClient(attemptSignal);
+        this.assertOpen(attemptSignal);
+        const models = this.requireModels();
+        const request = new models.DecryptRequest({ ciphertextBlob });
+        const response = await client.decrypt(request);
+        this.assertOpen(attemptSignal);
+        const plaintext = response?.body?.plaintext;
+        if (typeof plaintext !== 'string' || plaintext.length === 0) {
+          throw new ConfigEncryptionError(
+            '[ConfigEncryptionFilter] KMS Decrypt returned an empty plaintext',
+            { retryable: false },
+          );
+        }
+        return plaintext;
+      },
+      signal,
+    );
   }
 
   async describeKey(keyId: string): Promise<KmsKeyDescription> {
-    return this.call('DescribeKey', async () => {
-      const client = await this.ensureClient();
+    return this.call('DescribeKey', async (attemptSignal) => {
+      const client = await this.ensureClient(attemptSignal);
+      this.assertOpen(attemptSignal);
       const models = this.requireModels();
       const request = new models.DescribeKeyRequest({ keyId });
       const response = await client.describeKey(request);
+      this.assertOpen(attemptSignal);
       return (response?.body ?? {}) as KmsKeyDescription;
     });
   }
@@ -295,8 +363,9 @@ export class AliyunKmsClient implements IKmsClient {
     if (typeof arn !== 'string' || arn.length === 0) {
       return;
     }
-    await this.call('SetDeletionProtection', async () => {
-      const client = await this.ensureClient();
+    await this.call('SetDeletionProtection', async (attemptSignal) => {
+      const client = await this.ensureClient(attemptSignal);
+      this.assertOpen(attemptSignal);
       const models = this.requireModels();
       const request = new models.SetDeletionProtectionRequest({
         protectedResourceArn: arn,
@@ -304,10 +373,16 @@ export class AliyunKmsClient implements IKmsClient {
         deletionProtectionDescription: 'key is used by nacos-sdk-nodejs encrypted config',
       });
       await client.setDeletionProtection(request);
+      this.assertOpen(attemptSignal);
     });
   }
 
   close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.caPromise = null;
     const client = this.client as { close?: () => unknown } | null;
     this.client = null;
     this.models = null;
@@ -326,9 +401,26 @@ export class AliyunKmsClient implements IKmsClient {
     }
   }
 
-  private async call<T>(operation: string, run: () => Promise<T>): Promise<T> {
+  private assertOpen(signal?: AbortSignal): void {
+    if (this.closed) {
+      throw new ConfigEncryptionError('[ConfigEncryptionFilter] KMS client is closed', {
+        retryable: false,
+      });
+    }
+    if (signal?.aborted) {
+      throw new ConfigEncryptionError('[ConfigEncryptionFilter] KMS operation was aborted', {
+        retryable: false,
+      });
+    }
+  }
+
+  private async call<T>(
+    operation: string,
+    run: (signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     try {
-      return await this.requestWithRetry(run);
+      return await this.requestWithRetry(run, signal);
     } catch (err) {
       throw toConfigEncryptionError(err, operation);
     }
@@ -343,7 +435,8 @@ export class AliyunKmsClient implements IKmsClient {
     return this.models;
   }
 
-  private async ensureClient(): Promise<any> {
+  private async ensureClient(signal?: AbortSignal): Promise<any> {
+    this.assertOpen(signal);
     if (this.client && this.clientKey === null) {
       return this.client;
     }
@@ -356,6 +449,7 @@ export class AliyunKmsClient implements IKmsClient {
       );
     }
     const credentials = await resolveAliyunCredentialsAsync(this.configuration);
+    this.assertOpen(signal);
     if (!credentials.accessKeyId || !credentials.accessKeySecret) {
       throw new ConfigEncryptionError(
         '[ConfigEncryptionFilter] missing Alibaba Cloud credentials for KMS; configure ' +
@@ -404,6 +498,7 @@ export class AliyunKmsClient implements IKmsClient {
       config.regionId = regionId;
     }
     const ca = await this.resolveCa();
+    this.assertOpen(signal);
     if (ca) {
       config.ca = ca;
     }
@@ -443,30 +538,37 @@ export class AliyunKmsClient implements IKmsClient {
     }
   }
 
-  private async requestWithRetry<T>(operation: () => Promise<T>): Promise<T> {
+  private async requestWithRetry<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    this.assertOpen(signal);
     const begin = Date.now();
     const deadline = begin + this.timeoutMs;
     let lastError: unknown;
     let attempts = 0;
     while (attempts < KMS_MAX_ATTEMPTS) {
+      this.assertOpen(signal);
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         break;
       }
       attempts += 1;
       try {
-        return await this.withTimeout(operation(), remaining);
+        return await this.withTimeout(operation, remaining, signal);
       } catch (err) {
         lastError = err;
-        if (isProviderNonRetryable(err)) {
+        if (!isProviderRetryable(err)) {
           throw err;
         }
+        this.assertOpen(signal);
         if (attempts < KMS_MAX_ATTEMPTS) {
           const budget = deadline - Date.now();
           if (budget <= 0) {
             break;
           }
           await new Promise((resolve) => setTimeout(resolve, Math.min(KMS_RETRY_DELAY_MS, budget)));
+          this.assertOpen(signal);
         }
       }
     }
@@ -479,25 +581,48 @@ export class AliyunKmsClient implements IKmsClient {
     );
   }
 
-  private async withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  private async withTimeout<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const attempt = new AbortController();
     let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
     try {
-      return await Promise.race([
-        operation,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          attempt.abort();
+          reject(
+            new ConfigEncryptionError(
+              `[ConfigEncryptionFilter] KMS request timed out after ${timeoutMs} ms`,
+              { retryable: true },
+            ),
+          );
+        }, timeoutMs);
+        if (signal) {
+          onAbort = () => {
+            attempt.abort();
             reject(
-              new ConfigEncryptionError(
-                `[ConfigEncryptionFilter] KMS request timed out after ${timeoutMs} ms`,
-                { retryable: true },
-              ),
+              new ConfigEncryptionError('[ConfigEncryptionFilter] KMS operation was aborted', {
+                retryable: false,
+              }),
             );
-          }, timeoutMs);
-        }),
-      ]);
+          };
+          if (signal.aborted) {
+            onAbort();
+          } else {
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        }
+      });
+      return await Promise.race([operation(attempt.signal), timeout]);
     } finally {
       if (timer) {
         clearTimeout(timer);
+      }
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
       }
     }
   }
@@ -523,7 +648,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   }
 
   async onPublish(context: ConfigFilterContext): Promise<void> {
-    this.requireOpen();
+    this.requireOpen(context.signal);
     const { dataId, content } = context;
     if (!dataId.startsWith(CIPHER_PREFIX) || content.trim().length === 0) {
       return;
@@ -531,7 +656,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
     const keySpec = matchEnvelopeKeySpec(dataId);
     if (keySpec) {
       const dataKey = await this.callKms('GenerateDataKey', () =>
-        this.getKmsClient().generateDataKey(this.keyId(), keySpec),
+        this.getKmsClient().generateDataKey(this.keyId(), keySpec, { signal: context.signal }),
       );
       if (
         typeof dataKey.plaintext !== 'string' ||
@@ -548,7 +673,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
       context.encryptedDataKey = dataKey.ciphertextBlob;
     } else {
       const ciphertext = await this.callKms('Encrypt', () =>
-        this.getKmsClient().encrypt(content, this.keyId()),
+        this.getKmsClient().encrypt(content, this.keyId(), { signal: context.signal }),
       );
       if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
         throw new ConfigEncryptionError(
@@ -562,14 +687,16 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   }
 
   async onResponse(context: ConfigFilterContext): Promise<void> {
-    this.requireOpen();
+    this.requireOpen(context.signal);
     const { dataId, content } = context;
     if (!dataId.startsWith(CIPHER_PREFIX) || content.trim().length === 0) {
       return;
     }
     const keySpec = matchEnvelopeKeySpec(dataId);
     if (!keySpec) {
-      const plaintext = await this.callKms('Decrypt', () => this.getKmsClient().decrypt(content));
+      const plaintext = await this.callKms('Decrypt', () =>
+        this.getKmsClient().decrypt(content, { signal: context.signal }),
+      );
       if (typeof plaintext !== 'string') {
         throw new ConfigEncryptionError(
           '[ConfigEncryptionFilter] KMS Decrypt returned a non-string plaintext',
@@ -591,7 +718,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
       );
     }
     const plaintextDataKey = await this.callKms('Decrypt', () =>
-      this.getKmsClient().decrypt(encryptedDataKey),
+      this.getKmsClient().decrypt(encryptedDataKey, { signal: context.signal }),
     );
     if (typeof plaintextDataKey !== 'string') {
       throw new ConfigEncryptionError(
@@ -624,12 +751,17 @@ export class ConfigEncryptionFilter implements ConfigFilter {
     }
   }
 
-  private requireOpen(): void {
+  private requireOpen(signal?: AbortSignal): void {
     if (this.closed) {
       throw new ConfigEncryptionError(
         '[ConfigEncryptionFilter] filter is closed and can no longer reach KMS',
         { retryable: false },
       );
+    }
+    if (signal?.aborted) {
+      throw new ConfigEncryptionError('[ConfigEncryptionFilter] KMS operation was aborted', {
+        retryable: false,
+      });
     }
   }
 
@@ -682,15 +814,11 @@ export class ConfigEncryptionFilter implements ConfigFilter {
     if (this.closed) {
       return;
     }
-    try {
-      const client = this.getKmsClient();
-      if (!client.setDeletionProtection) {
-        return;
-      }
-      await client.setDeletionProtection(keyId);
-    } catch (_) {
-      // Key deletion protection is best effort and never fails a publish.
+    const client = this.getKmsClient();
+    if (!client.setDeletionProtection) {
+      return;
     }
+    await client.setDeletionProtection(keyId);
   }
 }
 
@@ -713,7 +841,7 @@ function aesEcbDecrypt(ciphertext: Buffer, key: Buffer): string {
     });
   }
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(decrypted);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decrypted);
   } catch (err) {
     throw new ConfigEncryptionError('malformed ciphertext: decrypted content is not valid UTF-8', {
       retryable: false,

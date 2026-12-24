@@ -42,7 +42,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-03 | Naming, server unreachable | `ready()` rejects. | U | beta | Impl 3.1 | Pending |
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Covered |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
-| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. Config Pipeline `getConfig`, `remove`, `publishSingle` and `publishConfigCas` reject with `NacosConnectionError` after close, and pending calls reject on close without proxy, snapshot, filter or listener work. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
+| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. Config Pipeline `getConfig`, `remove`, `publishSingle` and `publishConfigCas` reject with `NacosConnectionError` after close, and pending calls reject on close without proxy, snapshot, filter or listener work. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. Closing the KMS encryption filter during async provider setup builds no KMS client and sends no KMS request. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
@@ -282,13 +282,13 @@ These are plugin tests. The pipeline itself is tested with stub filters in CFG-5
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key. | U | kms | KMS 2 | Covered |
+| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key, preserving leading UTF-8 BOM plaintext. | U | kms | KMS 2 | Covered |
 | ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Covered |
 | ENC-03 | Envelope record without a data key | Fails as non-retryable. | U | kms | KMS 3 | Covered |
-| ENC-04 | KMS outage | Fails as retryable, and recovers. | U | kms | KMS 3 | Covered |
-| ENC-05 | Malformed data key or ciphertext | Fails as non-retryable. | U | kms | KMS 3 | Covered |
-| ENC-06 | Publish, including CAS | Encrypts, and sets the data key in envelope mode. | U | kms | KMS 2 | Covered |
-| ENC-07 | Data written by Java, Go, and Python | Envelope ciphertext decrypts, and Node output matches the shared wire format. | W | kms | KMS 2 | Covered |
+| ENC-04 | KMS outage | Fails as retryable, aborts pending attempts, and recovers. | U | kms | KMS 3 | Covered |
+| ENC-05 | Malformed data key or ciphertext, or a permanent KMS cloud error | Fails as non-retryable without repeated cloud calls for the same version. | U | kms | KMS 3 | Covered |
+| ENC-06 | Publish, including CAS | Encrypts, sets the data key in envelope mode, and retries failed key protection on a later publish. | U | kms | KMS 2 | Covered |
+| ENC-07 | Data written by Java, Go, and Python | Envelope ciphertext, including a leading UTF-8 BOM, decrypts; Node output matches the shared wire format. | W | kms | KMS 2 | Covered |
 | ENC-08 | Failover record | Decrypts with its matching data key; missing envelope key fails. | U | kms | KMS 4 | Covered |
 | ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged. | U | kms | KMS 1 | Covered |
 

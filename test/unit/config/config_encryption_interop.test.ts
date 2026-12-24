@@ -32,6 +32,13 @@ const VECTORS = {
     plaintext: 'db.password=密码-密钥',
     ciphertext: 'iZ+pUBYGBXC5pCbCZVA/jVjDKt86uKT29NRzNbvUO+Y=',
   },
+  aes128Bom: {
+    dataId: 'cipher-kms-aes-128-interop-bom',
+    encryptedDataKey: 'edk-interop-aes-128',
+    keyBase64: 'bmFjb3Mta21zLTEyOC1reQ==',
+    plaintext: '\ufeffapp.name=nacos',
+    ciphertext: 'HnkguLlBaUZjYu+JlfHvTPMKHgqpBdF3UJI8hizI/PQ=',
+  },
   aes256: {
     dataId: 'cipher-kms-aes-256-interop',
     encryptedDataKey: 'edk-interop-aes-256',
@@ -40,6 +47,7 @@ const VECTORS = {
     ciphertext: '8kyr2uOlsPeZSoK8x9IFuAl7gWnfBGWbgNfp/xvyAY0FuJkJCve2OAqRupqAEzlT',
   },
 };
+const ALL_VECTORS = [VECTORS.aes128, VECTORS.aes128Bom, VECTORS.aes256];
 
 class FixedVectorKms implements IKmsClient {
   readonly generateDataKeyCalls: Array<{ keyId: string; keySpec: string }> = [];
@@ -87,7 +95,7 @@ function responseContext(
 describe('ConfigEncryptionFilter cross-language vectors', () => {
   it('ENC-07: decrypts Java, Go, and Python envelope records', async () => {
     const filter = new ConfigEncryptionFilter({ kmsClient: new FixedVectorKms() });
-    for (const vector of [VECTORS.aes128, VECTORS.aes256]) {
+    for (const vector of ALL_VECTORS) {
       const ctx = responseContext(vector.dataId, vector.ciphertext, vector.encryptedDataKey);
       await filter.onResponse!(ctx);
       assert.strictEqual(ctx.content, vector.plaintext);
@@ -98,7 +106,7 @@ describe('ConfigEncryptionFilter cross-language vectors', () => {
   it('ENC-07: encrypts envelope records that match the shared wire format', async () => {
     const kms = new FixedVectorKms();
     const filter = new ConfigEncryptionFilter({ kmsClient: kms });
-    for (const vector of [VECTORS.aes128, VECTORS.aes256]) {
+    for (const vector of ALL_VECTORS) {
       const ctx: ConfigFilterContext = {
         dataId: vector.dataId,
         group: 'DEFAULT_GROUP',
@@ -111,6 +119,7 @@ describe('ConfigEncryptionFilter cross-language vectors', () => {
       assert.strictEqual(ctx.encryptedDataKey, vector.encryptedDataKey);
     }
     assert.deepStrictEqual(kms.generateDataKeyCalls, [
+      { keyId: 'alias/acs/mse', keySpec: 'AES_128' },
       { keyId: 'alias/acs/mse', keySpec: 'AES_128' },
       { keyId: 'alias/acs/mse', keySpec: 'AES_256' },
     ]);

@@ -34,6 +34,7 @@ export type {
   ConfigFilter,
   ConfigFilterContext,
   IKmsClient,
+  KmsCallOptions,
   KmsClientFactory,
   KmsDataKey,
   KmsKeyDescription,

@@ -209,6 +209,23 @@ describe('ConfigEncryptionFilter', () => {
       assert.deepStrictEqual(kms.decryptCalls, ['edk-AES_128-1']);
     });
 
+    it('ENC-01: preserves a leading UTF-8 BOM in envelope plaintext', async () => {
+      const kms = new FakeKmsClient();
+      const filter = newFilter(kms);
+      const dataId = 'cipher-kms-aes-128-bom';
+      const plaintext = '\ufeffapp.name=nacos';
+
+      const encrypted = await encryptContent(filter, dataId, plaintext);
+      assert.strictEqual(
+        encrypted.content,
+        aesEcbEncrypt(plaintext, Buffer.alloc(16, 1).toString('base64'), 'aes-128-ecb'),
+      );
+      assert.strictEqual(
+        await decryptContent(filter, dataId, encrypted.content, encrypted.encryptedDataKey),
+        plaintext,
+      );
+    });
+
     it('ENC-01: round-trips multi-block AES-256 content', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms);
@@ -496,6 +513,36 @@ describe('ConfigEncryptionFilter', () => {
       );
     });
 
+    it('ENC-05: classifies a permanent KMS cloud error as non-retryable from its SDK shape', async () => {
+      const kms = new FakeKmsClient();
+      const providerFailure = Object.assign(
+        new Error('code: 400, InvalidCiphertext request id: req'),
+        {
+          code: 'InvalidCiphertext',
+          statusCode: 400,
+          data: {
+            Code: 'InvalidCiphertext',
+            Message: 'invalid ciphertext',
+            RequestId: 'req',
+            statusCode: 400,
+          },
+        },
+      );
+      kms.decryptFailures = 1;
+      kms.decryptFailure = providerFailure;
+      const filter = newFilter(kms);
+
+      await assert.rejects(
+        () => decryptContent(filter, 'cipher-myapp', 'blob'),
+        (error: unknown) => {
+          assert(error instanceof ConfigEncryptionError);
+          assert.strictEqual(error.retryable, false);
+          assert.strictEqual(error.cause, providerFailure);
+          return true;
+        },
+      );
+    });
+
     it('ENC-05: classifies malformed ciphertext as non-retryable without calling KMS', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms);
@@ -651,16 +698,29 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(kms.describeKeyCalls.length, 0);
     });
 
-    it('ENC-06: swallows protection failures', async () => {
+    it('ENC-06: swallows protection failures and retries protection on a later publish', async () => {
       const kms = new FakeKmsClient();
-      kms.protectionFailure = new Error('protection denied');
+      let attempts = 0;
+      kms.setDeletionProtection = async (keyId: string) => {
+        kms.setDeletionProtectionCalls.push(keyId);
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('protection denied');
+        }
+      };
       const filter = newFilter(kms, { kmsKeyId: 'alias/my-key' });
 
-      const result = await encryptContent(filter, 'cipher-myapp', 'v1');
+      const first = await encryptContent(filter, 'cipher-myapp', 'v1');
       await flush();
+      assert.strictEqual(first.content, 'direct-1');
 
-      assert.strictEqual(result.content, 'direct-1');
-      assert.deepStrictEqual(kms.setDeletionProtectionCalls, ['alias/my-key']);
+      await encryptContent(filter, 'cipher-myapp', 'v2');
+      await flush();
+      assert.deepStrictEqual(kms.setDeletionProtectionCalls, ['alias/my-key', 'alias/my-key']);
+
+      await encryptContent(filter, 'cipher-myapp', 'v3');
+      await flush();
+      assert.deepStrictEqual(kms.setDeletionProtectionCalls, ['alias/my-key', 'alias/my-key']);
     });
   });
 
@@ -802,6 +862,48 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(factoryCalls, 0);
     });
 
+    it('does not start a KMS call when the filter context signal is already aborted', async () => {
+      const kms = new FakeKmsClient();
+      const filter = newFilter(kms);
+      const controller = new AbortController();
+      controller.abort();
+      const ctx: ConfigFilterContext = {
+        ...responseContext('cipher-myapp', 'blob'),
+        signal: controller.signal,
+      };
+
+      await assert.rejects(
+        () => filter.onResponse!(ctx),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /aborted/.test(error.message),
+      );
+      assert.strictEqual(kms.decryptCalls.length, 0);
+    });
+
+    it('passes the filter context signal to IKmsClient calls', async () => {
+      let receivedSignal: AbortSignal | undefined;
+      const kms: IKmsClient = {
+        encrypt: async () => 'blob',
+        generateDataKey: async () => ({
+          plaintext: Buffer.alloc(16, 1).toString('base64'),
+          ciphertextBlob: 'edk-1',
+        }),
+        decrypt: async (_ciphertextBlob: string, options?: { signal?: AbortSignal }) => {
+          receivedSignal = options?.signal;
+          return 'plain';
+        },
+      };
+      const filter = newFilter(kms);
+      const ctx = responseContext('cipher-myapp', 'blob');
+
+      await filter.onResponse!(ctx);
+
+      assert.strictEqual(ctx.content, 'plain');
+      assert.strictEqual(receivedSignal, ctx.signal);
+    });
+
     it('does not protect or rebuild a KMS client when close happens during publish', async () => {
       let factoryCalls = 0;
       let protectionCalls = 0;
@@ -885,6 +987,19 @@ describe('ConfigEncryptionFilter', () => {
       secretKey: 'sk-test',
       kmsRegionId: 'cn-hangzhou',
     };
+
+    function providerError(code: string, statusCode: number): Error {
+      return Object.assign(new Error(`code: ${statusCode}, ${code} request id: req-test`), {
+        code,
+        statusCode,
+        data: {
+          Code: code,
+          Message: code,
+          RequestId: 'req-test',
+          statusCode,
+        },
+      });
+    }
 
     it('PKG-08: requires the optional KMS SDK lazily and reports a missing package as non-retryable', async () => {
       const Module = require('module');
@@ -973,6 +1088,177 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(calls, 3);
     });
 
+    it('ENC-04: stops retrying a permanent KMS error and preserves the provider cause', async () => {
+      let calls = 0;
+      const failure = providerError('InvalidCiphertext', 400);
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw failure;
+        },
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+
+      await assert.rejects(
+        () => kms.decrypt('edk-invalid'),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          error.cause === failure,
+      );
+      assert.strictEqual(calls, 1);
+    });
+
+    it('ENC-04: keeps retrying throttling and service failures with the real SDK error shape', async () => {
+      let calls = 0;
+      let failure: Error | null = null;
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw failure;
+        },
+      });
+
+      for (const [code, statusCode] of [
+        ['Throttling.User', 400],
+        ['InternalFailure', 500],
+        ['ServiceUnavailableTemporary', 503],
+      ] as const) {
+        calls = 0;
+        failure = providerError(code, statusCode);
+        const kms = new AliyunKmsClient(baseOptions);
+        await assert.rejects(
+          () => kms.decrypt('edk-transient'),
+          (error: unknown) =>
+            error instanceof ConfigEncryptionError &&
+            error.retryable === true &&
+            error.cause === failure,
+          code,
+        );
+        assert.strictEqual(calls, 3, code);
+      }
+    });
+
+    it('ENC-04: stops retrying when the call signal aborts', async () => {
+      let calls = 0;
+      const controller = new AbortController();
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          controller.abort();
+          throw providerError('ServiceUnavailableTemporary', 503);
+        },
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+
+      await assert.rejects(
+        () => kms.decrypt('edk-aborted', { signal: controller.signal }),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /aborted/.test(error.message),
+      );
+      assert.strictEqual(calls, 1);
+    });
+
+    it('stops a pending call after close during async credential resolution without building or calling a client', async () => {
+      let encryptCalls = 0;
+      let underlyingCloseCalls = 0;
+      const fake = installFakeKmsSdk({
+        encrypt: async () => {
+          encryptCalls += 1;
+          return { body: { ciphertextBlob: 'blob' } };
+        },
+        close: () => {
+          underlyingCloseCalls += 1;
+        },
+      });
+      let enteredProvider!: () => void;
+      const providerStarted = new Promise<void>((resolve) => {
+        enteredProvider = resolve;
+      });
+      let releaseProvider!: (credentials: Record<string, string>) => void;
+      const providerGate = new Promise<Record<string, string>>((resolve) => {
+        releaseProvider = resolve;
+      });
+      const kms = new AliyunKmsClient({
+        alibabaCloudCredentialsProvider: async () => {
+          enteredProvider();
+          return providerGate;
+        },
+      });
+
+      const pending = kms.encrypt('secret');
+      await providerStarted;
+      kms.close();
+      releaseProvider({ accessKeyId: 'ak-late', accessKeySecret: 'sk-late' });
+
+      await assert.rejects(
+        () => pending,
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /closed/.test(error.message),
+      );
+      assert.strictEqual(fake.ctorConfigs.length, 0);
+      assert.strictEqual(encryptCalls, 0);
+      assert.strictEqual(underlyingCloseCalls, 0);
+
+      await assert.rejects(
+        () => kms.decrypt('edk-late'),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /closed/.test(error.message),
+      );
+      assert.strictEqual(fake.ctorConfigs.length, 0);
+    });
+
+    it('closing the filter during async credential resolution prevents a post-close client and KMS request', async () => {
+      let encryptCalls = 0;
+      let underlyingCloseCalls = 0;
+      const fake = installFakeKmsSdk({
+        encrypt: async () => {
+          encryptCalls += 1;
+          return { body: { ciphertextBlob: 'blob' } };
+        },
+        close: () => {
+          underlyingCloseCalls += 1;
+        },
+      });
+      let enteredProvider!: () => void;
+      const providerStarted = new Promise<void>((resolve) => {
+        enteredProvider = resolve;
+      });
+      let releaseProvider!: (credentials: Record<string, string>) => void;
+      const providerGate = new Promise<Record<string, string>>((resolve) => {
+        releaseProvider = resolve;
+      });
+      const filter = new ConfigEncryptionFilter({
+        alibabaCloudCredentialsProvider: async () => {
+          enteredProvider();
+          return providerGate;
+        },
+      });
+
+      const publish = filter.onPublish!(publishContext('cipher-publish', 'secret'));
+      await providerStarted;
+      filter.close();
+      releaseProvider({ accessKeyId: 'ak-late', accessKeySecret: 'sk-late' });
+
+      await assert.rejects(
+        () => publish,
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /closed/.test(error.message),
+      );
+      await flush();
+      assert.strictEqual(fake.ctorConfigs.length, 0);
+      assert.strictEqual(encryptCalls, 0);
+      assert.strictEqual(underlyingCloseCalls, 0);
+    });
+
     it('ENC-04: stops an in-flight call at the overall timeout deadline', async () => {
       let calls = 0;
       installFakeKmsSdk({
@@ -999,6 +1285,46 @@ describe('ConfigEncryptionFilter', () => {
         () => zero.decrypt('edk'),
         (error: unknown) => error instanceof Error,
       );
+    });
+
+    it('ENC-04: does not construct or call a client from a timed-out attempt waiting on credentials', async () => {
+      let encryptCalls = 0;
+      const fake = installFakeKmsSdk({
+        encrypt: async () => {
+          encryptCalls += 1;
+          return { body: { ciphertextBlob: 'blob' } };
+        },
+      });
+      let enteredProvider!: () => void;
+      const providerStarted = new Promise<void>((resolve) => {
+        enteredProvider = resolve;
+      });
+      let releaseProvider!: (credentials: Record<string, string>) => void;
+      const providerGate = new Promise<Record<string, string>>((resolve) => {
+        releaseProvider = resolve;
+      });
+      const kms = new AliyunKmsClient({
+        alibabaCloudCredentialsProvider: async () => {
+          enteredProvider();
+          return providerGate;
+        },
+      });
+      (kms as any).timeoutMs = 50;
+
+      const pending = kms.encrypt('secret');
+      await providerStarted;
+      await assert.rejects(
+        () => pending,
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === true &&
+          /timed out/.test(error.message),
+      );
+      releaseProvider({ accessKeyId: 'ak-late', accessKeySecret: 'sk-late' });
+      await flush();
+
+      assert.strictEqual(fake.ctorConfigs.length, 0);
+      assert.strictEqual(encryptCalls, 0);
     });
 
     it('rebuilds the KMS client when resolved credentials change', async () => {

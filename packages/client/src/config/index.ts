@@ -52,6 +52,7 @@ export {
 export type {
   ConfigEncryptionFilterOptions,
   IKmsClient,
+  KmsCallOptions,
   KmsClientFactory,
   KmsDataKey,
   KmsKeyDescription,

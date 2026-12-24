@@ -170,6 +170,50 @@ describe('ConfigEncryptionFilter pipeline integration', () => {
     assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 2);
   });
 
+  it('ENC-05: does not retry a permanent KMS cloud error for the same version', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataId = 'cipher-direct-data';
+    const providerFailure = Object.assign(
+      new Error('code: 400, InvalidCiphertext request id: req-test'),
+      {
+        code: 'InvalidCiphertext',
+        statusCode: 400,
+        data: {
+          Code: 'InvalidCiphertext',
+          Message: 'invalid ciphertext',
+          RequestId: 'req-test',
+          statusCode: 400,
+        },
+      },
+    );
+    kms.decryptFailures = Number.MAX_SAFE_INTEGER;
+    kms.decryptFailure = providerFailure;
+    env.transport.autoRespond = autoServer(() => ({ content: 'direct-blob' }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(dataId, 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(received, []);
+    assert.strictEqual(env.errors.length, 1);
+    const failure = env.errors[0];
+    assert(failure instanceof ConfigEncryptionError);
+    assert.strictEqual(failure.retryable, false);
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 1);
+
+    await env.clock.advance(CONFIG_RETRY_INITIAL_DELAY_MS);
+    await flush();
+
+    assert.deepStrictEqual(received, []);
+    assert.strictEqual(env.errors.length, 1);
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 1);
+  });
+
   it('ENC-01: decrypts a snapshot record when the server query fails', async () => {
     const env = makePipeline();
     const kms = new KmsStub();

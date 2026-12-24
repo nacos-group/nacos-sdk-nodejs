@@ -111,8 +111,21 @@ On publish, a KMS failure propagates from `onPublish`, so `publishSingle` and
 `publishConfigCas` reject. Publish does not retry a filter failure.
 
 Closing the filter releases the KMS client when it supports `close()`. A filter operation
-after close fails without rebuilding a KMS client. Deletion protection for the configured
-key is best-effort on publish and never fails the publish.
+after close fails without rebuilding a KMS client. The built-in client records the closed
+state: work waiting on credentials or CA loading stops before creating an SDK client or
+sending a request, and no retry starts after close.
+
+`context.signal` is passed to KMS calls through the optional call options. The filter and
+built-in client check it before starting a call, and the built-in client checks it before
+each retry. Each built-in attempt has its own abort signal, which is aborted on timeout or
+external abort; an operation waiting on credentials or CA loading therefore stops before
+creating an SDK client or sending a request when the attempt ends. An abort also ends the
+caller's wait with a non-retryable error. An already-issued SDK request cannot be physically
+cancelled; its late result is ignored and the pipeline discards stale results.
+
+Deletion protection for the configured key is best-effort on publish and never fails the
+publish. A failed attempt is retried on a later publish; a successful attempt is remembered
+for that key id.
 
 ## 5. Failure Classification
 
@@ -126,13 +139,22 @@ error that carries the same `retryable` property. The pipeline uses
 | --- | --- |
 | Envelope record without `encryptedDataKey` | `false` |
 | Malformed `encryptedDataKey` or ciphertext | `false` |
+| Permanent KMS service error: invalid input, authentication, permission, unsupported operation, or a missing, disabled, or pending key | `false` |
 | Missing credentials or KMS client configuration | `false` |
 | KMS unavailable, throttled, or timed out | `true` |
+| KMS internal or service-unavailable failure | `true` |
 
-A failure reported by a KMS client without a `retryable` property is treated as a KMS
-operation failure, so it is retryable, except for errors the built-in client classifies
-as configuration or malformed-input failures. Provider errors that mark themselves
-`retryable: false` keep that classification.
+A failure reported by a KMS client without a boolean `retryable` property is treated as a
+retryable KMS operation failure, except for recognized permanent KMS service errors. The
+filter and built-in client read `code` or `Code`, including a nested `data` object.
+Permanent codes include `Invalid*`, `Forbidden*`, `Unauthorized*`, `Unsupported*`,
+`Rejected*`, and `Malformed*`, plus `AccessDenied`, `NoPermission`, `MissingParameter`,
+`Signature*`, and key not-found, disabled, or pending-state errors. Classification is based
+on the code, not a blanket 4xx rule: throttling, timeout, `InternalFailure`, and
+service-unavailable errors remain retryable. An explicit boolean `retryable` on a provider
+error takes precedence. The filter converts provider failures to `ConfigEncryptionError`
+before the pipeline sees them; the pipeline uses `isNonRetryableFilterError` and does not
+interpret provider errors.
 
 ## 6. Public API
 
@@ -145,9 +167,11 @@ the bridge packages:
   `@alicloud/kms20160120` package, required lazily only when a KMS call is made. It reuses
   the SDK's Alibaba Cloud credential resolution, rebuilds its client when resolved
   credentials or endpoint settings change, and retries each operation up to three times
-  within a 3000 ms overall deadline. Each attempt is bounded by the remaining deadline.
+  within a 3000 ms overall deadline. Each attempt is bounded by the remaining deadline and
+  has its own abort signal, so a timed-out or aborted credential/CA wait cannot construct a
+  client or send a request after the attempt ends.
 - `ConfigEncryptionError` and `CipherDataKeyMissingError`.
-- Types `IKmsClient`, `KmsClientFactory`, `ConfigEncryptionFilterOptions`,
+- Types `IKmsClient`, `KmsCallOptions`, `KmsClientFactory`, `ConfigEncryptionFilterOptions`,
   `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`.
 
 `ConfigEncryptionFilter` takes `ConfigEncryptionFilterOptions`, which extends the Config
@@ -159,9 +183,29 @@ factory; the built-in client uses RAM credentials and rejects them without a fac
 The KMS client is resolved in this order: an injected `kmsClient`, then
 `kmsClientFactory(options)`, then `AliyunKmsClient`. The `IKmsClient` surface is `encrypt`,
 `generateDataKey`, `decrypt`, and optional `describeKey`, `setDeletionProtection`, and
-`close`.
+`close`. The three main calls accept an optional trailing `{ signal?: AbortSignal }`
+argument; existing one- and two-argument implementations remain compatible.
 
 ## 7. HTTP
 
 3.x runs the plugin on gRPC only. See the
 [Config Pipeline Spec](./config-pipeline-spec.md#13-transport).
+
+## 8. Scope Boundaries
+
+This plugin covers the encryption filter on the 3.x gRPC pipeline. It does not port the
+Secret Manager credential source from #157 (`alibabaCloudSecretName` and
+`secretManagerClient`); dynamic Aliyun credentials use the shared Config auth options and
+credential providers. ClientKey and DKMS callers supply `kmsClient` or `kmsClientFactory`;
+the built-in `AliyunKmsClient` authenticates with AK/STS only.
+
+Encrypted CAS forwards ciphertext, `encryptedDataKey`, and `casMd5` unchanged, but
+`getConfig()` returns plaintext. A CAS MD5 computed from `getConfig()` is not the
+server-side ciphertext MD5. Callers that need CAS on encrypted records must use the raw
+record MD5 or a separate metadata token; no plaintext API change is made here.
+
+The cross-language vector test validates the envelope wire format shared with Java, Go, and
+Python for the covered AES vectors, including a leading UTF-8 BOM. Other `cipher-*` dataIds
+use direct KMS `Encrypt` and `Decrypt` and are not a generic adapter for arbitrary Java
+`ConfigFilter` algorithms. Failover uses the content and key sidecar files in §3 and has no
+plaintext bypass.

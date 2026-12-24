@@ -501,7 +501,10 @@ export function consume${entry}EncryptionTypes(): void {
   const kms: ${entry}.IKmsClient = {
     async encrypt(plaintext, keyId) { return keyId ? plaintext : plaintext; },
     async generateDataKey(keyId, keySpec) { return keySpec ? dataKey : dataKey; },
-    async decrypt(ciphertextBlob) { return ciphertextBlob; },
+    async decrypt(ciphertextBlob, options?: ${entry}.KmsCallOptions) {
+      if (options?.signal?.aborted) { throw new Error(ciphertextBlob); }
+      return ciphertextBlob;
+    },
     async describeKey(keyId) { return keyId ? description : description; },
     async setDeletionProtection(keyId, keyMetadata) { if (keyId && keyMetadata) return; },
     close() {},
