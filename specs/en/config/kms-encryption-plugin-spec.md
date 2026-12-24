@@ -145,7 +145,7 @@ the bridge packages:
   `@alicloud/kms20160120` package, required lazily only when a KMS call is made. It reuses
   the SDK's Alibaba Cloud credential resolution, rebuilds its client when resolved
   credentials or endpoint settings change, and retries each operation up to three times
-  within a 3000 ms overall deadline.
+  within a 3000 ms overall deadline. Each attempt is bounded by the remaining deadline.
 - `ConfigEncryptionError` and `CipherDataKeyMissingError`.
 - Types `IKmsClient`, `KmsClientFactory`, `ConfigEncryptionFilterOptions`,
   `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`.

@@ -255,4 +255,197 @@ describe('ConfigEncryptionFilter pipeline integration', () => {
     assert(removedKey instanceof CipherDataKeyMissingError);
     assert.strictEqual(removedKey.retryable, false);
   });
+
+  it('ENC-04: getConfig calls KMS again for the same ciphertext and rejects on a later outage', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const ciphertext = aesEcbEncryptBase64('cached-secret', dataKey.plaintext, 'aes-128-ecb');
+    env.transport.autoRespond = autoServer(() => ({
+      content: ciphertext,
+      encryptedDataKey: dataKey.ciphertextBlob,
+    }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+
+    assert.strictEqual(await env.pipeline.getConfig(DATA_ID, 'g'), 'cached-secret');
+    assert.strictEqual(kms.decryptCalls.length, 1);
+
+    kms.decryptFailures = 1;
+    await assert.rejects(
+      () => env.pipeline.getConfig(DATA_ID, 'g'),
+      (error: unknown) =>
+        error instanceof ConfigEncryptionError &&
+        error.retryable === true &&
+        error.message.includes('KMS Decrypt failed'),
+    );
+    assert.strictEqual(kms.decryptCalls.length, 2);
+    assert.deepStrictEqual(kms.decryptCalls, [dataKey.ciphertextBlob, dataKey.ciphertextBlob]);
+  });
+
+  it('ENC-08: getConfig decrypts an encrypted failover record and rejects when its key is missing', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const ciphertext = aesEcbEncryptBase64('failover-secret', dataKey.plaintext, 'aes-128-ecb');
+    env.snapshot.setFailover(`g/${DATA_ID}`, ciphertext, 1);
+    env.snapshot.setFailoverDataKey(`g/${DATA_ID}`, dataKey.ciphertextBlob, 2);
+    env.transport.autoRespond = autoServer(() => ({ content: 'server-plain-secret' }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+
+    assert.strictEqual(await env.pipeline.getConfig(DATA_ID, 'g'), 'failover-secret');
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 0);
+
+    env.snapshot.removeFailoverDataKey(`g/${DATA_ID}`);
+    await assert.rejects(
+      () => env.pipeline.getConfig(DATA_ID, 'g'),
+      (error: unknown) => error instanceof CipherDataKeyMissingError && error.retryable === false,
+    );
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 0);
+  });
+
+  it('ENC-08: decrypts encrypted failover records across server and failover source transitions', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const serverKey1 = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const failoverKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const serverKey2 = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const serverCipher1 = aesEcbEncryptBase64('server-v1', serverKey1.plaintext, 'aes-128-ecb');
+    const failoverCipher = aesEcbEncryptBase64('failover-v1', failoverKey.plaintext, 'aes-128-ecb');
+    const serverCipher2 = aesEcbEncryptBase64('server-v2', serverKey2.plaintext, 'aes-128-ecb');
+    const server = { content: serverCipher1, encryptedDataKey: serverKey1.ciphertextBlob };
+    env.transport.autoRespond = autoServer(() => server);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.deepStrictEqual(received, ['server-v1']);
+
+    env.snapshot.setFailover(`g/${DATA_ID}`, failoverCipher, 10);
+    env.snapshot.setFailoverDataKey(`g/${DATA_ID}`, ` ${failoverKey.ciphertextBlob}\n`, 20);
+    await env.clock.advance(CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    await flush();
+    assert.deepStrictEqual(received, ['server-v1', 'failover-v1']);
+
+    server.content = serverCipher2;
+    server.encryptedDataKey = serverKey2.ciphertextBlob;
+    env.snapshot.removeFailover(`g/${DATA_ID}`);
+    env.snapshot.removeFailoverDataKey(`g/${DATA_ID}`);
+    await env.clock.advance(CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    await flush();
+
+    assert.deepStrictEqual(received, ['server-v1', 'failover-v1', 'server-v2']);
+    assert.deepStrictEqual(kms.decryptCalls, [
+      serverKey1.ciphertextBlob,
+      failoverKey.ciphertextBlob,
+      serverKey2.ciphertextBlob,
+    ]);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('ENC-04: a newer encrypted version invalidates a pending KMS decrypt', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const firstKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const secondKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const firstCipher = aesEcbEncryptBase64('v1-secret', firstKey.plaintext, 'aes-128-ecb');
+    const secondCipher = aesEcbEncryptBase64('v2-secret', secondKey.plaintext, 'aes-128-ecb');
+    const server = { content: firstCipher, encryptedDataKey: firstKey.ciphertextBlob };
+    env.transport.autoRespond = autoServer(() => server);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    let releaseFirst!: () => void;
+    kms.decryptGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.deepStrictEqual(received, []);
+
+    kms.decryptGate = null;
+    server.content = secondCipher;
+    server.encryptedDataKey = secondKey.ciphertextBlob;
+    await env.transport.push({ dataId: DATA_ID, group: 'g', tenant: 'public' });
+    await flush();
+    assert.deepStrictEqual(received, ['v2-secret']);
+    assert.strictEqual(kms.decryptCalls.length, 2);
+
+    releaseFirst();
+    await flush();
+    assert.deepStrictEqual(received, ['v2-secret']);
+    assert.deepStrictEqual(env.errors, []);
+  });
+
+  it('ENC-04: unsubscribing invalidates a pending KMS decrypt and prevents a late delivery', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const ciphertext = aesEcbEncryptBase64('late-secret', dataKey.plaintext, 'aes-128-ecb');
+    env.transport.autoRespond = autoServer(() => ({
+      content: ciphertext,
+      encryptedDataKey: dataKey.ciphertextBlob,
+    }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    let releaseDecrypt!: () => void;
+    kms.decryptGate = new Promise<void>((resolve) => {
+      releaseDecrypt = resolve;
+    });
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.strictEqual(kms.decryptCalls.length, 1);
+
+    env.pipeline.unSubscribe(DATA_ID, 'g');
+    releaseDecrypt();
+    await flush();
+    assert.deepStrictEqual(received, []);
+    assert.deepStrictEqual(env.errors, []);
+
+    await env.clock.advance(61000);
+    await flush();
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.deepStrictEqual(received, []);
+  });
+
+  it('ENC-04: close invalidates a pending KMS decrypt and closes the KMS client', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const ciphertext = aesEcbEncryptBase64('late-secret', dataKey.plaintext, 'aes-128-ecb');
+    env.transport.autoRespond = autoServer(() => ({
+      content: ciphertext,
+      encryptedDataKey: dataKey.ciphertextBlob,
+    }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    let releaseDecrypt!: () => void;
+    kms.decryptGate = new Promise<void>((resolve) => {
+      releaseDecrypt = resolve;
+    });
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    assert.strictEqual(kms.decryptCalls.length, 1);
+
+    env.pipeline.close();
+    releaseDecrypt();
+    await flush();
+    assert.deepStrictEqual(received, []);
+    assert.deepStrictEqual(env.errors, []);
+    assert.strictEqual(kms.closeCalls, 1);
+
+    await env.clock.advance(61000);
+    await flush();
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.deepStrictEqual(received, []);
+  });
 });

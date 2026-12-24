@@ -445,25 +445,28 @@ export class AliyunKmsClient implements IKmsClient {
 
   private async requestWithRetry<T>(operation: () => Promise<T>): Promise<T> {
     const begin = Date.now();
+    const deadline = begin + this.timeoutMs;
     let lastError: unknown;
     let attempts = 0;
-    while (attempts < KMS_MAX_ATTEMPTS && Date.now() < begin + this.timeoutMs) {
+    while (attempts < KMS_MAX_ATTEMPTS) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
       attempts += 1;
       try {
-        return await operation();
+        return await this.withTimeout(operation(), remaining);
       } catch (err) {
         lastError = err;
         if (isProviderNonRetryable(err)) {
           throw err;
         }
         if (attempts < KMS_MAX_ATTEMPTS) {
-          const remaining = begin + this.timeoutMs - Date.now();
-          if (remaining <= 0) {
+          const budget = deadline - Date.now();
+          if (budget <= 0) {
             break;
           }
-          await new Promise((resolve) =>
-            setTimeout(resolve, Math.min(KMS_RETRY_DELAY_MS, remaining)),
-          );
+          await new Promise((resolve) => setTimeout(resolve, Math.min(KMS_RETRY_DELAY_MS, budget)));
         }
       }
     }
@@ -474,6 +477,29 @@ export class AliyunKmsClient implements IKmsClient {
         { retryable: true },
       )
     );
+  }
+
+  private async withTimeout<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new ConfigEncryptionError(
+                `[ConfigEncryptionFilter] KMS request timed out after ${timeoutMs} ms`,
+                { retryable: true },
+              ),
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
   }
 }
 

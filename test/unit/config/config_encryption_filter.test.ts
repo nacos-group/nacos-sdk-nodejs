@@ -973,22 +973,23 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(calls, 3);
     });
 
-    it('ENC-04: stops retries at the overall timeout deadline and still throws an Error', async () => {
+    it('ENC-04: stops an in-flight call at the overall timeout deadline', async () => {
       let calls = 0;
       installFakeKmsSdk({
         decrypt: async () => {
           calls += 1;
-          await new Promise((resolve) => setTimeout(resolve, 60));
-          throw new Error('slow KMS outage');
+          await new Promise(() => {});
         },
       });
       const kms = new AliyunKmsClient(baseOptions);
       (kms as any).timeoutMs = 50;
 
       await assert.rejects(
-        () => kms.decrypt('edk-slow'),
+        () => kms.decrypt('edk-hung'),
         (error: unknown) =>
-          error instanceof ConfigEncryptionError && /slow KMS outage/.test(error.message),
+          error instanceof ConfigEncryptionError &&
+          error.retryable === true &&
+          /timed out/.test(error.message),
       );
       assert.strictEqual(calls, 1);
 

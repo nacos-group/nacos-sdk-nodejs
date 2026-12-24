@@ -23,6 +23,7 @@ export class KmsStub implements IKmsClient {
   generateDataKeyCalls: Array<{ keyId: string; keySpec: string }> = [];
   encryptCalls: Array<{ plaintext: string; keyId?: string }> = [];
   decryptCalls: string[] = [];
+  decryptGate: Promise<void> | null = null;
   setDeletionProtectionCalls: string[] = [];
   closeCalls = 0;
   decryptFailures = 0;
@@ -52,6 +53,10 @@ export class KmsStub implements IKmsClient {
 
   async decrypt(ciphertextBlob: string): Promise<string> {
     this.decryptCalls.push(ciphertextBlob);
+    const gate = this.decryptGate;
+    if (gate) {
+      await gate;
+    }
     if (this.decryptFailures > 0) {
       this.decryptFailures -= 1;
       throw this.decryptFailure ?? new Error('KMS unavailable');
