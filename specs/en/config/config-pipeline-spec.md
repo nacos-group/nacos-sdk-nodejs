@@ -153,6 +153,12 @@ Differences from Java:
   example to a newer query, a disconnect, or `close()`. The previous raw and sidecar pair is
   captured before the mutation and restored before the result is dropped, so a stale query
   never leaves a changed snapshot behind.
+- Failover content is read as a paired record too: the content file at
+  `<cacheDir>/failover/<key>`, and an optional raw `encryptedDataKey` file at
+  `<cacheDir>/encrypted-data-key/failover/<key>`, mirroring Java's failover data key
+  file. A missing key file means the record has no data key. The failover change value
+  includes both files' mtimes, so adding, changing, or removing the key file is a
+  failover change even when the content file is unchanged.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -444,9 +450,10 @@ any encryption plugin, its formats, or its provider. It gives every encryption f
 guarantees:
 
 - **One record.** Content and an optional `encryptedDataKey` travel and persist together, from
-  every source. A reader never pairs them across versions, as section 5 requires. The raw
-  snapshot file stores content only; the sidecar carries the content and data key pair, so
-  raw content is never parsed as metadata.
+  every source, including a failover content file and its separate data key file. A reader
+  never pairs them across versions, as section 5 requires. The raw snapshot file stores
+  content only; the sidecar carries the content and data key pair, so raw content is never
+  parsed as metadata.
 - **Raw state.** Listen md5 values and snapshots use the raw content.
 - **Opaque metadata.** The pipeline never infers plaintext, chooses an algorithm, rejects a
   record, or skips filters because of the source, the `dataId`, or a missing
@@ -483,7 +490,7 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Removing one listener during a retry | Others still recover. | 9.3, 10 |
 | Removing the last listener, or `close()`, during a retry | Timers are cleared and late results are silent. | 10 |
 | Unsubscribe and subscribe again during a filter call | The new subscription gets the value exactly once. | 3, 10 |
-| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, and the pipeline rejects none of them by itself. | 11 |
+| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, including a failover record with its data key file, and the pipeline rejects none of them by itself. | 11 |
 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair, and deleting or directly saving raw content keeps the pair consistent. | 5, 11 |
 | Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
 | Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |

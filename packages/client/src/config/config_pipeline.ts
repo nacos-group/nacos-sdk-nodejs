@@ -20,7 +20,7 @@ import { NamingTransportClient } from '../remote/rpc_transport_client';
 import { ConfigFilter, ConfigFilterChain, isNonRetryableFilterError } from './config_filter';
 import { ConfigContentSource, withSnapshotLock } from './disaster_recovery';
 import { ChangedConfig, GrpcConfigProxy, ServerConfigRecord } from './grpc_config_proxy';
-import { ConfigListener, ISnapshot } from './interface';
+import { ConfigListener, FailoverRecord, ISnapshot } from './interface';
 import { KeyedAsyncQueue } from './keyed_queue';
 import { getMD5String } from './utils';
 
@@ -71,6 +71,7 @@ export interface ConfigPipelineOptions {
 interface ListenerState {
   readonly fn: ConfigListener;
   deliveredMd5: string | null;
+  deliveredKey: string | null;
   inProgress: boolean;
   blockedTimer: NodeJS.Timeout | null;
   removed: boolean;
@@ -95,7 +96,7 @@ interface RawConfigRecord {
 /** Result selected while holding the snapshot lock for `getConfig`. */
 type ConfigReadSelection =
   | { kind: 'missing' }
-  | { kind: 'failover'; content: string }
+  | { kind: 'failover'; content: string; encryptedDataKey?: string }
   | { kind: 'snapshot'; content: string; encryptedDataKey?: string; error: unknown }
   | { kind: 'server'; content: string; encryptedDataKey?: string };
 
@@ -112,6 +113,8 @@ interface ConfigEntry {
   usingFailover: boolean;
   failoverRecoveryPending: boolean;
   failoverMtime: number | null;
+  failoverChangeToken: string | null;
+  deliveryKey: string | null;
   listenMd5: string | null;
   listeners: ListenerState[];
   querySeq: number;
@@ -126,6 +129,10 @@ interface ConfigEntry {
 /** MD5 of a raw content value; a missing config maps to an empty string. */
 export function rawContentMd5(content: string | null): string {
   return content === null ? '' : getMD5String(content);
+}
+
+function deliveryKeyFor(md5: string, encryptedDataKey?: string): string {
+  return encryptedDataKey ? `${md5}:${getMD5String(`edk:${encryptedDataKey}`)}` : md5;
 }
 
 /** Normalizes push tenant values so '' and 'public' identify the same namespace. */
@@ -212,6 +219,7 @@ export class ConfigPipeline {
     const listenerState: ListenerState = {
       fn: listener,
       deliveredMd5: null,
+      deliveredKey: null,
       inProgress: false,
       blockedTimer: null,
       removed: false,
@@ -233,6 +241,8 @@ export class ConfigPipeline {
       usingFailover: false,
       failoverRecoveryPending: false,
       failoverMtime: null,
+      failoverChangeToken: null,
+      deliveryKey: null,
       listenMd5: null,
       listeners: [listenerState],
       querySeq: 0,
@@ -315,7 +325,10 @@ export class ConfigPipeline {
     }
 
     const record = entry.record;
-    if (record !== null && !entry.listeners.some((state) => state.deliveredMd5 !== record.md5)) {
+    if (
+      record !== null &&
+      !entry.listeners.some((state) => state.deliveredKey !== entry.deliveryKey)
+    ) {
       if (entry.retryTimer) {
         this._timers.clearTimeout(entry.retryTimer);
         entry.retryTimer = null;
@@ -331,10 +344,14 @@ export class ConfigPipeline {
     try {
       selection = await withSnapshotLock(this._snapshot, key, async () => {
         this._assertOpen();
-        const failover = await this._snapshot.getFailover(key);
+        const failover = await this._snapshot.getFailoverRecord(key);
         this._assertOpen();
         if (failover !== null) {
-          return { kind: 'failover', content: failover };
+          return {
+            kind: 'failover',
+            content: failover.content,
+            encryptedDataKey: failover.encryptedDataKey,
+          };
         }
 
         const previous = await this._snapshot.getSnapshotRecord(key);
@@ -411,6 +428,7 @@ export class ConfigPipeline {
         group,
         source: 'failover',
         content: selection.content,
+        encryptedDataKey: selection.encryptedDataKey,
       });
     }
     if (selection.kind === 'snapshot') {
@@ -589,6 +607,15 @@ export class ConfigPipeline {
     };
   }
 
+  private _failoverRecord(record: FailoverRecord): RawConfigRecord {
+    return {
+      content: record.content,
+      encryptedDataKey: record.encryptedDataKey,
+      md5: rawContentMd5(record.content),
+      source: 'failover',
+    };
+  }
+
   private _commitRecord(
     entry: ConfigEntry,
     record: RawConfigRecord,
@@ -598,6 +625,7 @@ export class ConfigPipeline {
       entry.failoverRecoveryPending = false;
     }
     entry.record = record;
+    entry.deliveryKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     entry.version += 1;
     entry.listenMd5 = null;
     entry.consistentWithServer = consistentWithServer;
@@ -622,21 +650,16 @@ export class ConfigPipeline {
     try {
       await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
         if (!this._isActive(entry)) return;
-        const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
+        const failover = await this._snapshot.getFailoverRecord(entry.snapshotKey);
         if (!this._isActive(entry)) return;
-        if (mtime !== null) {
-          const content = await this._snapshot.getFailover(entry.snapshotKey);
-          if (!this._isActive(entry) || content === null) return;
+        if (failover !== null) {
           let committed = false;
           await this._queue.run(entry.key, async () => {
             if (!this._isActive(entry)) return;
             entry.usingFailover = true;
-            entry.failoverMtime = mtime;
-            this._commitRecord(
-              entry,
-              { content, md5: rawContentMd5(content), source: 'failover' },
-              false,
-            );
+            entry.failoverMtime = failover.mtime;
+            entry.failoverChangeToken = failover.changeToken;
+            this._commitRecord(entry, this._failoverRecord(failover), false);
             this._emitLocalRead(entry.dataId, entry.group, 'failover');
             committed = true;
           });
@@ -770,7 +793,7 @@ export class ConfigPipeline {
     if (record === null) return false;
     return entry.listeners.some(
       (listener) =>
-        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
+        !listener.removed && !listener.inProgress && listener.deliveredKey !== entry.deliveryKey,
     );
   }
 
@@ -796,7 +819,7 @@ export class ConfigPipeline {
         !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
     );
     for (const listener of due) {
-      this._invokeListener(entry, listener, null, record.md5);
+      this._invokeListener(entry, listener, null, record.md5, entry.deliveryKey ?? '');
     }
   }
 
@@ -855,12 +878,13 @@ export class ConfigPipeline {
     }
     entry.attempt = null;
     const durableMd5 = record.md5;
+    const durableKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     const due = entry.listeners.filter(
       (listener) =>
-        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== durableMd5,
+        !listener.removed && !listener.inProgress && listener.deliveredKey !== durableKey,
     );
     for (const listener of due) {
-      this._invokeListener(entry, listener, transformed, durableMd5);
+      this._invokeListener(entry, listener, transformed, durableMd5, durableKey);
     }
   }
 
@@ -869,6 +893,7 @@ export class ConfigPipeline {
     listener: ListenerState,
     content: string | null,
     deliveredMd5: string,
+    deliveredKey: string,
   ): void {
     // A synchronous earlier callback can unsubscribe or close; recheck before any state change.
     if (
@@ -909,6 +934,7 @@ export class ConfigPipeline {
       if (isStale()) return;
       listener.inProgress = false;
       listener.deliveredMd5 = deliveredMd5;
+      listener.deliveredKey = deliveredKey;
       queueMicrotask(() => {
         if (!this._closed) this._scheduleDelivery(entry);
       });
@@ -1246,36 +1272,32 @@ export class ConfigPipeline {
       let cleared = false;
       await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
         if (!this._isActive(entry)) return;
-        const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
+        const record = await this._snapshot.getFailoverRecord(entry.snapshotKey);
         if (!this._isActive(entry)) return;
-        if (mtime !== null) {
-          if (entry.usingFailover && entry.failoverMtime === mtime) return;
+        if (record !== null) {
+          if (entry.usingFailover && entry.failoverChangeToken === record.changeToken) return;
           await this._queue.run(entry.key, async () => {
             if (!this._isActive(entry)) return;
             // Re-read inside the serialized critical section so overlapping checks
-            // cannot commit the same failover transition twice or commit a stale mtime.
-            const currentMtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
-            if (currentMtime === null) return;
-            if (entry.usingFailover && entry.failoverMtime === currentMtime) return;
-            const content = await this._snapshot.getFailover(entry.snapshotKey);
-            if (!this._isActive(entry) || content === null) return;
+            // cannot commit the same failover transition twice or commit a stale token.
+            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+            if (current === null) return;
+            if (entry.usingFailover && entry.failoverChangeToken === current.changeToken) return;
             entry.usingFailover = true;
-            entry.failoverMtime = currentMtime;
-            this._commitRecord(
-              entry,
-              { content, md5: rawContentMd5(content), source: 'failover' },
-              false,
-            );
+            entry.failoverMtime = current.mtime;
+            entry.failoverChangeToken = current.changeToken;
+            this._commitRecord(entry, this._failoverRecord(current), false);
             committed = true;
           });
         } else if (entry.usingFailover) {
           await this._queue.run(entry.key, async () => {
             if (!this._isActive(entry) || !entry.usingFailover) return;
-            const currentMtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
-            if (currentMtime !== null) return;
+            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+            if (current !== null) return;
             entry.usingFailover = false;
             entry.failoverRecoveryPending = true;
             entry.failoverMtime = null;
+            entry.failoverChangeToken = null;
             entry.consistentWithServer = false;
             entry.listenMd5 = null;
             cleared = true;

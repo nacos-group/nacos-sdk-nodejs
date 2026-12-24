@@ -271,8 +271,9 @@ not part of default CI. `CFG-52` has a dedicated test in
 `config_pipeline_delivery.test.ts` verifying that a confirmed deletion delivers `null` to
 listeners without running filters. `CFG-59` has a dedicated test in the same file verifying
 that server and snapshot records, with and without `encryptedDataKey`, and failover records
-reach the stub filter unchanged; failover files carry content only, so they reach the filter
-with no data key. `CFG-11` and `CFG-68` are `Covered` because their unit tests and the
+reach the stub filter unchanged. Failover records are read as a content file plus its
+`encrypted-data-key` sidecar, so they reach the filter with or without a data key. `CFG-11`
+and `CFG-68` are `Covered` because their unit tests and the
 real-server cases in `test/integration/grpc/config_pipeline.test.ts` run in CI.
 
 ## Encryption
@@ -281,15 +282,15 @@ These are plugin tests. The pipeline itself is tested with stub filters in CFG-5
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key. | U | kms | KMS 2 | Pending |
-| ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Pending |
-| ENC-03 | Envelope record without a data key | Fails as non-retryable. | U | kms | KMS 3 | Pending |
-| ENC-04 | KMS outage | Fails as retryable, and recovers. | U | kms | KMS 3 | Pending |
-| ENC-05 | Malformed data key or ciphertext | Fails as non-retryable. | U | kms | KMS 3 | Pending |
-| ENC-06 | Publish, including CAS | Encrypts, and sets the data key in envelope mode. | U | kms | KMS 2 | Pending |
-| ENC-07 | Data written by Java, Go, and Python | Decrypts, and the reverse. | W | kms | KMS 2 | Pending |
-| ENC-08 | Failover record | Handled as the plugin spec decides. | U | kms | KMS 4 | Pending |
-| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged. | U | kms | KMS 1 | Pending |
+| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key. | U | kms | KMS 2 | Covered |
+| ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Covered |
+| ENC-03 | Envelope record without a data key | Fails as non-retryable. | U | kms | KMS 3 | Covered |
+| ENC-04 | KMS outage | Fails as retryable, and recovers. | U | kms | KMS 3 | Covered |
+| ENC-05 | Malformed data key or ciphertext | Fails as non-retryable. | U | kms | KMS 3 | Covered |
+| ENC-06 | Publish, including CAS | Encrypts, and sets the data key in envelope mode. | U | kms | KMS 2 | Covered |
+| ENC-07 | Data written by Java, Go, and Python | Envelope ciphertext decrypts, and Node output matches the shared wire format. | W | kms | KMS 2 | Covered |
+| ENC-08 | Failover record | Decrypts with its matching data key; missing envelope key fails. | U | kms | KMS 4 | Covered |
+| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged. | U | kms | KMS 1 | Covered |
 
 ## Naming
 
@@ -432,4 +433,4 @@ raw content. First delivery and deletion on gRPC are verified by the `CFG-50`, `
 | PKG-05 | Node.js outside the declared range | The declared `engines` range covers the supported versions, and an `engine-strict` fixture rejects installing on an older Node. Default-install behavior is unchanged. | P | beta | Impl 2 | Covered |
 | PKG-06 | `@nacos-group/sdk-proto` | Is a regular pinned dependency, and a missing codec fails at load. | P | beta | Impl 2 | Covered |
 | PKG-07 | Bridges `nacos`, `nacos-naming`, `nacos-config` | Re-export `@nacos-group/client`. | P | rc | Impl 2 | Covered |
-| PKG-08 | No encryption plugin installed | The client loads and the pipeline works. | P | rc | Config 11 | Pending |
+| PKG-08 | No encryption plugin installed | The client loads and the pipeline works. | P | rc | Config 11 | Covered |

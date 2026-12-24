@@ -11,6 +11,7 @@ export const NacosErrorCode = {
   VALIDATION_ERROR: 'NACOS_VALIDATION_ERROR',
   UNSUPPORTED: 'NACOS_UNSUPPORTED',
   LISTENER_BLOCKED: 'NACOS_LISTENER_BLOCKED',
+  ENCRYPTION_ERROR: 'NACOS_ENCRYPTION_ERROR',
 } as const;
 
 export type NacosErrorCodeValue = (typeof NacosErrorCode)[keyof typeof NacosErrorCode];

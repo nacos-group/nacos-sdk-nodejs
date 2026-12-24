@@ -1448,8 +1448,8 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
   });
 
   it('CFG-59: records with and without encryptedDataKey from each source reach filters unchanged', async () => {
-    // Failover files hold content only (Config Pipeline Spec §5, §7), so the failover
-    // leg has no data-key channel; its record still reaches filters with no key.
+    // Failover reads pair the content file with its optional data-key file (KMS Spec §3),
+    // so filters receive the same content/encryptedDataKey context as server and snapshot reads.
     const cases: Array<{
       label: string;
       source: 'server' | 'snapshot' | 'failover';
@@ -1515,6 +1515,16 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
         content: 'cipher-kms-aes-256-ct',
         setup: ({ snapshot }) => {
           snapshot.setFailover('g/d', 'cipher-kms-aes-256-ct');
+        },
+      },
+      {
+        label: 'failover with encryptedDataKey',
+        source: 'failover',
+        content: 'F-cipher',
+        encryptedDataKey: 'EDK-F',
+        setup: ({ snapshot }) => {
+          snapshot.setFailover('g/d', 'F-cipher', 2);
+          snapshot.setFailoverDataKey('g/d', 'EDK-F', 20);
         },
       },
     ];

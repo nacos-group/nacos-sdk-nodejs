@@ -273,6 +273,14 @@ export interface SnapshotRecord {
   encryptedDataKey?: string;
 }
 
+/** A failover content file paired with its optional data-key file and change token. */
+export interface FailoverRecord {
+  content: string;
+  encryptedDataKey?: string;
+  mtime: number;
+  changeToken: string;
+}
+
 export interface ISnapshot {
   on(evt: 'error', fn: (err: Error) => void): this;
   cacheDir: string;
@@ -300,6 +308,11 @@ export interface ISnapshot {
    * @return mtime，文件不存在返回 null
    */
   getFailoverMtime(key: string): Promise<number | null>;
+  /**
+   * Read the failover content and its optional paired encrypted data key.
+   * The change token changes when either the content file or data-key file changes.
+   */
+  getFailoverRecord(key: string): Promise<FailoverRecord | null>;
 }
 
 export interface NacosHttpError extends Error {
@@ -516,6 +529,16 @@ export enum ClientOptionKeys {
   IDENTITY_VALUE = 'identityValue',
   DECODE_RES = 'decodeRes',
   ENDPOINT_QUERY_PARAMS = 'endpointQueryParams',
+  KMS_CLIENT = 'kmsClient',
+  KMS_CLIENT_FACTORY = 'kmsClientFactory',
+  KMS_KEY_ID = 'kmsKeyId',
+  KMS_ENDPOINT = 'kmsEndpoint',
+  KMS_REGION_ID = 'kmsRegionId',
+  KMS_CA_FILE_CONTENT = 'kmsCaFileContent',
+  KMS_CA_FILE_PATH = 'kmsCaFilePath',
+  KMS_CLIENT_KEY_CONTENT = 'kmsClientKeyContent',
+  KMS_CLIENT_KEY_FILE_PATH = 'kmsClientKeyFilePath',
+  KMS_PASSWORD = 'kmsPassword',
 }
 
 export interface IConfiguration {

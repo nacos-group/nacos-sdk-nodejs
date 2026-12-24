@@ -790,6 +790,81 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     assert.deepStrictEqual(env.errors, []);
   });
 
+  it('CFG-59 / ENC-08: failover key-file changes retry delivery without touching the content file', async () => {
+    const env = makePipeline();
+    const received: Array<string | null> = [];
+    env.pipeline.addConfigFilter({
+      name: 'failover-key-gate',
+      order: 1,
+      onResponse: (ctx) => {
+        if (ctx.source !== 'failover') return;
+        if (!ctx.encryptedDataKey) {
+          const failure = new Error('failover encryptedDataKey is missing');
+          (failure as Error & { retryable?: boolean }).retryable = false;
+          throw failure;
+        }
+        ctx.content = `${ctx.content}:${ctx.encryptedDataKey}`;
+      },
+    });
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'S',
+    );
+
+    env.snapshot.setFailover('g/d', 'F-cipher', 1);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    const entry = entryOf(env.pipeline);
+    assert.strictEqual(entry.usingFailover, true);
+    assert.strictEqual(entry.failoverMtime, 1);
+    assert.strictEqual(entry.record?.content, 'F-cipher');
+    assert.strictEqual(entry.record?.encryptedDataKey, undefined);
+    assert.strictEqual(entry.version, 2);
+    assert.strictEqual(entry.nonRetryableVersion, 2);
+    assert.deepStrictEqual(received, ['S']);
+    assert.strictEqual(
+      (env.errors[env.errors.length - 1] as { retryable?: boolean }).retryable,
+      false,
+    );
+
+    env.snapshot.setFailoverDataKey('g/d', 'EDK-1', 10);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverMtime, 1);
+    assert.strictEqual(entry.record?.content, 'F-cipher');
+    assert.strictEqual(entry.record?.encryptedDataKey, 'EDK-1');
+    assert.strictEqual(entry.version, 3);
+    assert.strictEqual(entry.nonRetryableVersion, null);
+    assert.deepStrictEqual(received, ['S', 'F-cipher:EDK-1']);
+
+    env.snapshot.setFailoverDataKey('g/d', 'EDK-2', 11);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverMtime, 1);
+    assert.strictEqual(entry.record?.encryptedDataKey, 'EDK-2');
+    assert.strictEqual(entry.version, 4);
+    assert.deepStrictEqual(received, ['S', 'F-cipher:EDK-1', 'F-cipher:EDK-2']);
+
+    env.snapshot.removeFailoverDataKey('g/d');
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverMtime, 1);
+    assert.strictEqual(entry.record?.encryptedDataKey, undefined);
+    assert.strictEqual(entry.version, 5);
+    assert.strictEqual(entry.nonRetryableVersion, 5);
+    assert.deepStrictEqual(received, ['S', 'F-cipher:EDK-1', 'F-cipher:EDK-2']);
+    assert.strictEqual(
+      (env.errors[env.errors.length - 1] as { retryable?: boolean }).retryable,
+      false,
+    );
+
+    env.snapshot.setFailoverDataKey('g/d', 'EDK-3', 12);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverMtime, 1);
+    assert.strictEqual(entry.record?.encryptedDataKey, 'EDK-3');
+    assert.strictEqual(entry.version, 6);
+    assert.deepStrictEqual(received, ['S', 'F-cipher:EDK-1', 'F-cipher:EDK-2', 'F-cipher:EDK-3']);
+  });
+
   it('CFG-22: failover with the same md5 as the server causes no duplicate callback', async () => {
     const env = makePipeline();
     const received: Array<string | null> = [];

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-// Package gate: PKG-01, PKG-02, PKG-03, PKG-04, PKG-05, PKG-06, PKG-07.
+// Package gate: PKG-01, PKG-02, PKG-03, PKG-04, PKG-05, PKG-06, PKG-07, PKG-08.
 // Packs every publishable package, installs the tarballs into a clean project
 // outside the workspace, and exercises the published entry points.
 
@@ -217,12 +217,18 @@ function entryConsumerScript(esm) {
         'NacosUnsupportedError',
         'NacosValidationError',
       ];
+      const encryptionExports = [
+        'AliyunKmsClient',
+        'CipherDataKeyMissingError',
+        'ConfigEncryptionError',
+        'ConfigEncryptionFilter',
+      ];
       const publicExports = {
-        main: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...errorExports],
-        config: ['NacosConfigClient'],
+        main: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...encryptionExports, ...errorExports],
+        config: ['NacosConfigClient', ...encryptionExports],
         naming: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
-        bridge: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...errorExports],
-        configBridge: ['NacosConfigClient'],
+        bridge: ['Instance', 'NacosConfigClient', 'NacosNamingClient', 'ServiceInfo', ...encryptionExports, ...errorExports],
+        configBridge: ['NacosConfigClient', ...encryptionExports],
         namingBridge: ['Instance', 'NacosNamingClient', 'ServiceInfo'],
       };
       for (const [key, expected] of Object.entries(publicExports)) {
@@ -236,6 +242,17 @@ function entryConsumerScript(esm) {
         assert.equal(typeof Client, 'function', specifiers[key]);
         assert.strictEqual(Client, exported(entries.main, 'NacosConfigClient'), specifiers[key] + ': config identity');
         assert.strictEqual(Client, require(specifiers[key]).NacosConfigClient, specifiers[key] + ': CJS/ESM config identity');
+        for (const name of encryptionExports) {
+          const encryptionExport = exported(entries[key], name);
+          assert.equal(typeof encryptionExport, 'function', specifiers[key] + ': ' + name);
+          assert.strictEqual(encryptionExport, require(specifiers[key])[name], specifiers[key] + ': CJS/ESM ' + name + ' identity');
+          assert.strictEqual(encryptionExport, exported(entries.main, name), specifiers[key] + ': ' + name + ' identity');
+        }
+        const Filter = exported(entries[key], 'ConfigEncryptionFilter');
+        const filter = new Filter();
+        assert.equal(filter.name, 'config-encryption', specifiers[key] + ': filter name');
+        assert.equal(filter.order, 0, specifiers[key] + ': filter order');
+        filter.close();
         configEntries.push({ specifier: specifiers[key], Client });
       }
       for (const key of ['main', 'naming', 'bridge', 'namingBridge']) {
@@ -317,6 +334,18 @@ export function reject${entry}Config(client: ${entry}.NacosConfigClient): void {
   new ${entry}.NacosConfigClient({ aliyunCredentialsProvider: false });
   // @ts-expect-error response decoders are callable
   new ${entry}.NacosConfigClient({ decodeRes: false });
+  // @ts-expect-error KMS options are typed
+  new ${entry}.ConfigEncryptionFilter({ kmsKeyId: 123 });
+  // @ts-expect-error the KMS client must implement decrypt
+  const incompleteKms: ${entry}.IKmsClient = {};
+  // @ts-expect-error KMS data keys have string fields
+  const invalidDataKey: ${entry}.KmsDataKey = { plaintext: 123, ciphertextBlob: 'blob' };
+  // @ts-expect-error encryption errors require a retryable boolean
+  const invalidError = new ${entry}.ConfigEncryptionError('failed', { retryable: 'no' });
+  // @ts-expect-error missing-key errors take a dataId string
+  const invalidMissing = new ${entry}.CipherDataKeyMissingError(123);
+  // @ts-expect-error retryable is readonly
+  invalidError.retryable = false;
   client.ready((err) => {
     // @ts-expect-error successful readiness passes null, not undefined
     if (err !== undefined) err.message;
@@ -463,6 +492,39 @@ export function consume${entry}ConfigTypes(): void {
   const asyncDecoder: ${entry}.ConfigResponseDecoder = async (res) => typeof res.data === 'string' ? res.data : null;
   const options: ${entry}.ClientOptions = { httpclient, httpAgent: Agent, decodeRes: asyncDecoder, aliyunCredentialsProvider: provider };
   const listener: ${entry}.ConfigListener = (content) => { if (content !== null) content.toUpperCase(); };
+}
+
+export function consume${entry}EncryptionTypes(): void {
+  const dataKey: ${entry}.KmsDataKey = { plaintext: 'plaintext-base64', ciphertextBlob: 'encrypted-key' };
+  const metadata: ${entry}.KmsKeyMetadata = { arn: 'acs:kms:region:account:key/id', keyId: 'id' };
+  const description: ${entry}.KmsKeyDescription = { keyMetadata: metadata };
+  const kms: ${entry}.IKmsClient = {
+    async encrypt(plaintext, keyId) { return keyId ? plaintext : plaintext; },
+    async generateDataKey(keyId, keySpec) { return keySpec ? dataKey : dataKey; },
+    async decrypt(ciphertextBlob) { return ciphertextBlob; },
+    async describeKey(keyId) { return keyId ? description : description; },
+    async setDeletionProtection(keyId, keyMetadata) { if (keyId && keyMetadata) return; },
+    close() {},
+  };
+  const factory: ${entry}.KmsClientFactory = (options) => options.kmsKeyId ? kms : kms;
+  const options: ${entry}.ConfigEncryptionFilterOptions = {
+    kmsClient: kms,
+    kmsClientFactory: factory,
+    kmsKeyId: 'alias/acs/mse',
+    kmsEndpoint: 'kms.cn-hangzhou.aliyuncs.com',
+    kmsRegionId: 'cn-hangzhou',
+    kmsCaFileContent: 'ca',
+    kmsCaFilePath: '/tmp/ca.pem',
+    kmsClientKeyContent: 'client-key',
+    kmsClientKeyFilePath: '/tmp/client-key.pem',
+    kmsPassword: 'password',
+  };
+  const filter: ${entry}.ConfigFilter = new ${entry}.ConfigEncryptionFilter(options);
+  const error: ${entry}.ConfigEncryptionError = new ${entry}.ConfigEncryptionError('failed', { retryable: false, cause: new Error('cause') });
+  const retryable: boolean = error.retryable;
+  const missing: ${entry}.CipherDataKeyMissingError = new ${entry}.CipherDataKeyMissingError('cipher-data');
+  const aliyun: ${entry}.AliyunKmsClient = new ${entry}.AliyunKmsClient({ kmsKeyId: 'alias/acs/mse' });
+  const closeResult: void | Promise<void> | undefined = aliyun.close?.();
 }
 `,
   )
@@ -659,6 +721,56 @@ function verifyMissingCodec(projectDir) {
   log('PKG-06 missing codec fails at load');
 }
 
+function verifyMissingEncryptionDependency(projectDir) {
+  const script = `
+    const assert = require('node:assert/strict');
+    assert.throws(
+      () => require.resolve('@alicloud/kms20160120', { paths: [process.cwd()] }),
+      (err) => err && (err.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(err.message)),
+    );
+    for (const specifier of ${JSON.stringify(Object.values(CLIENTS))}) {
+      require(specifier);
+    }
+    const config = require(${JSON.stringify(CLIENTS.config)});
+    const filter = new config.ConfigEncryptionFilter();
+    assert.equal(filter.name, 'config-encryption');
+    assert.equal(filter.order, 0);
+    filter.close();
+    const kms = new config.AliyunKmsClient({ accessKey: 'ak-package', secretKey: 'sk-package' });
+    const encryption = new config.ConfigEncryptionFilter({ kmsClient: kms });
+    const ctx = {
+      dataId: 'cipher-direct-package',
+      group: 'DEFAULT_GROUP',
+      namespace: 'public',
+      source: 'server',
+      content: 'opaque-kms-ciphertext',
+      signal: new AbortController().signal,
+    };
+    (async () => {
+      try {
+        await assert.rejects(
+          () => encryption.onResponse(ctx),
+          (err) => {
+            assert(err instanceof config.ConfigEncryptionError);
+            assert.equal(err.retryable, false);
+            assert(err.message.includes('@alicloud/kms20160120'));
+            return true;
+          },
+        );
+      } finally {
+        encryption.close();
+      }
+    })().catch((err) => {
+      console.error(err);
+      process.exitCode = 1;
+    });
+  `;
+  runNode(projectDir, ['-e', script]);
+  log(
+    'PKG-08 no @alicloud/kms20160120 installed: all entries load, the filter is inert until used, and non-encryption config smoke passes',
+  );
+}
+
 function verifyOldNodeRejected(tarballs) {
   if (process.env.PKG_OLD_NODE !== '1') {
     log('PKG-05 old-Node rejection skipped (set PKG_OLD_NODE=1 to run it)');
@@ -746,6 +858,7 @@ function main() {
     verifyEsmEntries(projectDir);
     verifyInternalPathsBlocked(projectDir);
     verifyMissingCodec(projectDir);
+    verifyMissingEncryptionDependency(projectDir);
     verifyOldNodeRejected(tarballs);
     log('package gate passed');
   } finally {

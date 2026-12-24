@@ -21,7 +21,7 @@ const fs = require('mz/fs');
 const path = require('path');
 const mm = require('mm');
 import * as assert from 'assert';
-const { rimraf } = require('mz-modules');
+const { mkdirp, rimraf } = require('mz-modules');
 
 const cacheDir = path.join(__dirname, '.cache');
 
@@ -267,6 +267,61 @@ describe('test/snapshot.test.ts', () => {
         content: 'v1',
         encryptedDataKey: 'edk-v1',
       });
+    });
+  });
+
+  describe('getFailoverRecord()', () => {
+    it('CFG-59: pairs failover content with its trimmed data key and detects either file changing', async () => {
+      const key = 'pair-record';
+      const contentPath = path.join(cacheDir, 'failover', key);
+      const keyPath = path.join(cacheDir, 'encrypted-data-key', 'failover', key);
+      await mkdirp(path.dirname(contentPath));
+      await mkdirp(path.dirname(keyPath));
+
+      assert.strictEqual(await snapshot.getFailoverRecord(key), null);
+
+      await fs.writeFile(contentPath, 'CIPHERTEXT');
+      await fs.utimes(contentPath, new Date(1000), new Date(1000));
+      const contentOnly = await snapshot.getFailoverRecord(key);
+      assert(contentOnly);
+      assert.strictEqual(contentOnly.content, 'CIPHERTEXT');
+      assert.strictEqual(contentOnly.mtime, 1000);
+      assert.strictEqual('encryptedDataKey' in contentOnly, false);
+      assert.strictEqual(await snapshot.getFailover(key), 'CIPHERTEXT');
+
+      await fs.writeFile(keyPath, '  EDK-1\n');
+      await fs.utimes(keyPath, new Date(5000), new Date(5000));
+      const withKey = await snapshot.getFailoverRecord(key);
+      assert(withKey);
+      assert.strictEqual(withKey.content, 'CIPHERTEXT');
+      assert.strictEqual(withKey.encryptedDataKey, 'EDK-1');
+      assert.strictEqual(withKey.mtime, 1000);
+      assert.notStrictEqual(withKey.changeToken, contentOnly.changeToken);
+
+      await fs.writeFile(keyPath, 'EDK-2');
+      await fs.utimes(keyPath, new Date(6000), new Date(6000));
+      const rotated = await snapshot.getFailoverRecord(key);
+      assert(rotated);
+      assert.strictEqual(rotated.encryptedDataKey, 'EDK-2');
+      assert.notStrictEqual(rotated.changeToken, withKey.changeToken);
+
+      await fs.writeFile(keyPath, ' \n ');
+      await fs.utimes(keyPath, new Date(7000), new Date(7000));
+      const blankKey = await snapshot.getFailoverRecord(key);
+      assert(blankKey);
+      assert.strictEqual('encryptedDataKey' in blankKey, false);
+      assert.notStrictEqual(blankKey.changeToken, rotated.changeToken);
+
+      await fs.unlink(keyPath);
+      const removedKey = await snapshot.getFailoverRecord(key);
+      assert(removedKey);
+      assert.strictEqual('encryptedDataKey' in removedKey, false);
+      assert.notStrictEqual(removedKey.changeToken, blankKey.changeToken);
+
+      await fs.unlink(contentPath);
+      assert.strictEqual(await snapshot.getFailoverRecord(key), null);
+      assert.strictEqual(await snapshot.getFailover(key), null);
+      assert.strictEqual(await snapshot.getFailoverMtime(key), null);
     });
   });
 });

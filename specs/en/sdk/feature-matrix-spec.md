@@ -56,7 +56,7 @@ Update a row in the same PR that changes the capability.
 | Delete | `removeConfig` | `remove` | Partial: non-200 responses resolve to `false` | 3.0 (PR3) |
 | Failover and snapshot | `LocalConfigInfoProcessor` | Internal | Partial: an empty string is treated as deletion; authorization failures fall back to the snapshot | 3.0 (PR5) |
 | Config filter | `addConfigFilter` | `addConfigFilter` | No | 3.0 (PR5) |
-| Config encryption | `ConfigEncryptionFilter` | - | No | 3.0 or 3.x, after PR5 |
+| Config encryption | `ConfigEncryptionFilter` | `ConfigEncryptionFilter` | Yes: Aliyun KMS plugin on gRPC | - |
 | Fuzzy watch | `fuzzyWatch`, `fuzzyWatchWithGroupKeys`, `cancelFuzzyWatch` | - | No | 3.x (PR6) |
 | Server status | `getServerStatus` | - | No | Not planned |
 | Shutdown | `shutDown` | `close` | Yes | - |

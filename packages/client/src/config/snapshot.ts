@@ -16,6 +16,7 @@
  */
 import {
   ClientOptionKeys,
+  FailoverRecord,
   IConfiguration,
   ISnapshot,
   SnapShotData,
@@ -163,6 +164,50 @@ export class Snapshot extends Base implements ISnapshot {
     return null;
   }
 
+  async getFailoverRecord(key: string): Promise<FailoverRecord | null> {
+    const filepath = this.getFailoverFile(key);
+    try {
+      const stat = await fs.stat(filepath);
+      if (!stat.isFile()) {
+        return null;
+      }
+      const content = await fs.readFile(filepath, 'utf8');
+      const keyFile = this.getEncryptedDataKeyFailoverFile(key);
+      let encryptedDataKey: string | undefined;
+      let keyMtime: number | null = null;
+      try {
+        const keyStat = await fs.stat(keyFile);
+        if (keyStat.isFile()) {
+          keyMtime = keyStat.mtimeMs;
+          const trimmed = (await fs.readFile(keyFile, 'utf8')).trim();
+          if (trimmed.length > 0) {
+            encryptedDataKey = trimmed;
+          }
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          (err as Error).name = 'FailoverReadError';
+          this.emit('error', err);
+        }
+      }
+      const record: FailoverRecord = {
+        content,
+        mtime: stat.mtimeMs,
+        changeToken: `${stat.mtimeMs}:${keyMtime ?? 'none'}`,
+      };
+      if (encryptedDataKey !== undefined) {
+        record.encryptedDataKey = encryptedDataKey;
+      }
+      return record;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        (err as Error).name = 'FailoverReadError';
+        this.emit('error', err);
+      }
+    }
+    return null;
+  }
+
   async delete(key: string): Promise<void> {
     const paths = [this.getSnapshotFile(key), this.getEncryptedDataKeySnapshotFile(key)];
     let firstError: unknown = null;
@@ -289,5 +334,9 @@ export class Snapshot extends Base implements ISnapshot {
 
   private getFailoverFile(key: string): string {
     return path.join(this.cacheDir, 'failover', key);
+  }
+
+  private getEncryptedDataKeyFailoverFile(key: string): string {
+    return path.join(this.cacheDir, 'encrypted-data-key', 'failover', key);
   }
 }

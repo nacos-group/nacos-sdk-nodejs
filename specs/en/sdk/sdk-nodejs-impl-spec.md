@@ -38,7 +38,7 @@ and does not expand the Client SDK write or management surface.
 | --- | --- |
 | `@nacos-group/client` | The Config and Naming public exports listed below. |
 | `@nacos-group/client/naming` | `NacosNamingClient`, `Instance`, `ServiceInfo`, and the Naming public types listed below. |
-| `@nacos-group/client/config` | `NacosConfigClient` and the Config public types listed below. |
+| `@nacos-group/client/config` | `NacosConfigClient`, the Config encryption plugin, and the Config public types listed below. |
 | `@nacos-group/client/ai` | Later. See the Feature Matrix. |
 | `@nacos-group/client/lock` | Later. See the Feature Matrix. |
 
@@ -51,8 +51,12 @@ not retained by the 3.x bridges.
 Config public types are `ClientOptions`, `CommonInputOptions`, `UnitOptions`,
 `ConfigListener`, `ConfigFilter`, `ConfigFilterContext`, `ConfigCredentials`,
 `ConfigCredentialsResult`, `ConfigCredentialsProvider`, `ConfigHttpRequestOptions`,
-`ConfigHttpResponse`, `ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`, and
-`ConfigResponseDecoder`.
+`ConfigHttpResponse`, `ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`,
+`ConfigResponseDecoder`, `ConfigEncryptionFilterOptions`, `IKmsClient`,
+`KmsClientFactory`, `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`. Config
+encryption also exports `ConfigEncryptionFilter`,
+`AliyunKmsClient`, `ConfigEncryptionError`, and `CipherDataKeyMissingError`; the rules
+are in the [KMS Encryption Plugin Spec](../config/kms-encryption-plugin-spec.md).
 Naming public types are `NacosNamingClientOptions`, `InstanceOptions`, `Host`,
 `Hosts`, `SubscribeInfo`, `ServiceInfoData`, `NamingLogger`,
 `NamingCredentialsProvider`, `NamingCredentialsProviderOptions`, and
@@ -195,7 +199,17 @@ conflict still rejects.
 `getServerStatus()` checks the current connection and does not create one. After `close()`
 it rejects with `NacosConnectionError`, like any other call after close.
 
-### 5.3 Legacy Config APIs
+### 5.3 Config Encryption Filter
+
+`ConfigEncryptionFilter` is a `ConfigFilter` registered with `addConfigFilter`. It is
+gRPC-only, as section 13 of the [Config Pipeline Spec](../config/config-pipeline-spec.md#13-transport)
+requires. It takes `ConfigEncryptionFilterOptions`, which extends `ClientOptions` with the
+KMS options listed in the
+[KMS Encryption Plugin Spec](../config/kms-encryption-plugin-spec.md#6-public-api).
+Its name is `config-encryption` and its order is `0`. A client without the filter has no
+encryption behavior and needs no optional KMS dependency.
+
+### 5.4 Legacy Config APIs
 
 These methods have no gRPC implementation. They stay available on the HTTP
 transport with unchanged behavior. On gRPC they reject with
