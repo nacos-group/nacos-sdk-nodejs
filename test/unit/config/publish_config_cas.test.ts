@@ -20,6 +20,7 @@ import { ServerListManager } from '../../../packages/client/src/config/server_li
 import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { HttpAgent } from '../../../packages/client/src/config/http_agent';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
+import { ConfigPipeline } from '../../../packages/client/src/config/config_pipeline';
 import { DataClient } from '../../../packages/client/src/config/client';
 import {
   NamingTransportClient,
@@ -126,8 +127,7 @@ describe('test/publish_config_cas.test.ts', () => {
         'cas-data-id',
         'cas-group',
         'public',
-        'content-v2',
-        undefined,
+        { content: 'content-v2' },
         'md5-of-v1',
       );
       assert(success === true);
@@ -137,7 +137,7 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     it('should not set casMd5 when absent', async () => {
-      await proxy.publishSingle('cas-data-id', 'cas-group', 'public', 'content-v1');
+      await proxy.publishSingle('cas-data-id', 'cas-group', 'public', { content: 'content-v1' });
       assert(!('casMd5' in capturedRequests[0].request));
     });
 
@@ -148,8 +148,7 @@ describe('test/publish_config_cas.test.ts', () => {
         'cas-data-id',
         'cas-group',
         'public',
-        'content-v2',
-        undefined,
+        { content: 'content-v2' },
         'stale-md5',
       );
       assert(success === false);
@@ -172,7 +171,7 @@ describe('test/publish_config_cas.test.ts', () => {
     });
 
     afterEach(() => {
-      (client as any)._grpcConfigProxy = null;
+      (client as any)._pipeline = null;
     });
 
     it('should throw when casMd5 is missing', async () => {
@@ -182,10 +181,10 @@ describe('test/publish_config_cas.test.ts', () => {
       );
     });
 
-    it('should delegate to grpc proxy with casMd5', async () => {
-      let capturedArgs: Parameters<GrpcConfigProxy['publishSingle']> | undefined;
-      (client as any)._grpcConfigProxy = {
-        publishSingle: async (...args: Parameters<GrpcConfigProxy['publishSingle']>) => {
+    it('should delegate to pipeline with casMd5 and type', async () => {
+      let capturedArgs: Parameters<ConfigPipeline['publishConfigCas']> | undefined;
+      (client as any)._pipeline = {
+        publishConfigCas: async (...args: Parameters<ConfigPipeline['publishConfigCas']>) => {
           capturedArgs = args;
           return true;
         },
@@ -195,11 +194,15 @@ describe('test/publish_config_cas.test.ts', () => {
         'cas-group',
         'content-v2',
         'md5-of-v1',
+        { type: 'properties' } as any,
       );
       assert(success === true);
       assert(capturedArgs);
       assert(capturedArgs[0] === 'cas-data-id');
-      assert(capturedArgs[5] === 'md5-of-v1');
+      assert(capturedArgs[1] === 'cas-group');
+      assert(capturedArgs[2] === 'content-v2');
+      assert(capturedArgs[3] === 'md5-of-v1');
+      assert(capturedArgs[4] === 'properties');
     });
 
     it('should delegate to worker with casMd5 in options', async () => {
@@ -310,7 +313,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('ERR-01: publishSingle rejects and preserves server fields on failure', async () => {
       response = { resultCode: 500, errorCode: 500, message: 'server rejected' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }),
         (error: unknown) =>
           error instanceof NacosServerError &&
           !(error instanceof NacosAuthError) &&
@@ -323,7 +326,7 @@ describe('test/publish_config_cas.test.ts', () => {
     it('ERR-08: publishConfigCas rejects non-conflict failures instead of resolving false', async () => {
       response = { resultCode: 500, errorCode: 500, message: 'internal error' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5'),
         NacosServerError,
       );
     });
@@ -335,7 +338,7 @@ describe('test/publish_config_cas.test.ts', () => {
         message: 'caused: Cas publish fail, server md5 may have changed.;',
       };
       assert.strictEqual(
-        await proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5'),
+        await proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5'),
         false,
       );
     });
@@ -348,30 +351,30 @@ describe('test/publish_config_cas.test.ts', () => {
     it('AUTH-05: authentication failures surface as NacosAuthError', async () => {
       response = { resultCode: 403, errorCode: 403, message: 'forbidden' };
       await assert.rejects(
-        () => proxy.publishSingle('d', 'g', 'public', 'content'),
+        () => proxy.publishSingle('d', 'g', 'public', { content: 'content' }),
         NacosAuthError,
       );
       await assert.rejects(() => proxy.remove('d', 'g', 'public'), NacosAuthError);
     });
 
-    it('getConfig rejects failures instead of returning empty data', async () => {
+    it('query rejects failures instead of returning empty data', async () => {
       response = { resultCode: 500, errorCode: 500, message: 'server rejected' };
       await assert.rejects(
-        () => proxy.getConfig('d', 'g', 'public'),
+        () => proxy.query('d', 'g', 'public'),
         (error: unknown) =>
           error instanceof NacosServerError && error.resultCode === 500 && error.errorCode === 500,
       );
     });
 
-    it('getConfig rejects rejected credentials without falling back', async () => {
+    it('query rejects rejected credentials without falling back', async () => {
       response = { resultCode: 403, errorCode: 403, message: 'forbidden' };
-      await assert.rejects(() => proxy.getConfig('d', 'g', 'public'), NacosAuthError);
+      await assert.rejects(() => proxy.query('d', 'g', 'public'), NacosAuthError);
     });
 
-    it('P3-1: addListener rejects a typed non-200 batch listen response', async () => {
+    it('P3-1: batchListen rejects a typed non-200 batch listen response', async () => {
       response = { resultCode: 500, errorCode: 403, message: 'forbidden' };
       await assert.rejects(
-        () => proxy.addListener('d', 'g', 'md5', 'public'),
+        () => proxy.batchListen([{ dataId: 'd', group: 'g', tenant: 'public', md5: 'md5' }], true),
         (error: unknown) =>
           error instanceof NacosAuthError &&
           error.resultCode === 500 &&
@@ -433,7 +436,7 @@ describe('test/publish_config_cas.test.ts', () => {
         logger: console,
       });
 
-      const success = await proxy.publishSingle('d', 'g', 'public', 'content', undefined, 'md5');
+      const success = await proxy.publishSingle('d', 'g', 'public', { content: 'content' }, 'md5');
 
       assert.strictEqual(success, false);
       assert.strictEqual(transport.attempts, 2);

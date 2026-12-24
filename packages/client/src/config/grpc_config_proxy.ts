@@ -19,6 +19,7 @@ const Base = require('sdk-base');
 
 import { NacosAuthError, NacosServerError } from '../common/errors';
 import { NamingTransportClient } from '../remote/rpc_transport_client';
+import { getMD5String } from './utils';
 
 /** Nacos ErrorCode.RESOURCE_CONFLICT, returned when a CAS publish loses the race. */
 const RESOURCE_CONFLICT = 20005;
@@ -55,23 +56,45 @@ function toConfigError(
   return new NacosServerError(text, options);
 }
 
-interface ListenContext {
+/** Raw config record returned by ConfigQueryRequest. */
+export interface ServerConfigRecord {
+  content: string;
+  encryptedDataKey?: string;
+  type?: string;
+  md5: string;
+}
+
+/** Raw config record sent in ConfigPublishRequest. */
+export interface PublishRecord {
+  content: string;
+  type?: string;
+  encryptedDataKey?: string;
+}
+
+/** Listen context entry sent in ConfigBatchListenRequest. */
+export interface ListenContext {
   dataId: string;
   group: string;
   tenant: string;
   md5: string;
 }
 
+/** Config identity reported as changed by ConfigBatchListenResponse. */
+export interface ChangedConfig {
+  dataId: string;
+  group: string;
+  tenant: string;
+}
+
 /**
- * GrpcConfigProxy provides config operations (get/publish/remove/listen) over gRPC.
+ * GrpcConfigProxy provides config wire operations (query/publish/remove/batchListen) over gRPC.
  * Emits 'configChanged' event when the server pushes a config change notification.
  */
 export class GrpcConfigProxy extends Base {
   private _transportClient: NamingTransportClient;
   private _namespace: string;
   private _logger: any;
-  /** key: `${dataId}@@${group}@@${tenant}` → ListenContext */
-  private _listenContexts: Map<string, ListenContext>;
+  private _closed = false;
 
   constructor(options: {
     transportClient: NamingTransportClient;
@@ -82,22 +105,59 @@ export class GrpcConfigProxy extends Base {
     this._transportClient = options.transportClient;
     this._namespace = options.namespace || 'public';
     this._logger = options.logger;
-    this._listenContexts = new Map();
 
     // Register server push handler for config change notifications
-    this._transportClient.registerServerPushHandler('ConfigChangeNotifyRequest', (request: any) =>
-      this._onConfigChangeNotify(request),
+    this._transportClient.registerServerPushHandler(
+      'ConfigChangeNotifyRequest',
+      (request: any, epoch?: number) => this._onConfigChangeNotify(request, epoch),
     );
-
-    // Re-send all listen contexts on reconnect
-    this._transportClient.onReconnect(() => this._onReconnect());
   }
 
-  private _listenKey(dataId: string, group: string, tenant: string): string {
-    return `${dataId}@@${group}@@${tenant}`;
+  private currentEpoch(): number {
+    const epoch = (this._transportClient as unknown as { epoch?: unknown }).epoch;
+    return typeof epoch === 'number' ? epoch : 0;
   }
 
-  private async _onConfigChangeNotify(request: any): Promise<any> {
+  private async requestWithEpoch(
+    message: any,
+    requestType: string,
+  ): Promise<{ response: any; epoch: number }> {
+    const transport = this._transportClient as unknown as {
+      request: (body: any, type: string) => Promise<any>;
+      requestWithEpoch?: (body: any, type: string) => Promise<{ body: any; epoch: number }>;
+    };
+    const prototype = Object.getPrototypeOf(transport) as {
+      request?: (body: any, type: string) => Promise<any>;
+    } | null;
+    const requestOverridden = Boolean(
+      prototype?.request && transport.request !== prototype.request,
+    );
+    if (typeof transport.requestWithEpoch === 'function' && !requestOverridden) {
+      const served = await transport.requestWithEpoch(message, requestType);
+      return {
+        response: served.body,
+        epoch: typeof served.epoch === 'number' ? served.epoch : 0,
+      };
+    }
+    const epoch = this.currentEpoch();
+    const response = await transport.request(message, requestType);
+    return { response, epoch };
+  }
+
+  private async _onConfigChangeNotify(request: any, epoch?: number): Promise<any> {
+    const requestId = request && request.requestId;
+    const ack = {
+      __type: 'ConfigChangeNotifyResponse',
+      ...(requestId !== undefined ? { requestId } : {}),
+      resultCode: 200,
+      message: 'success',
+    };
+    if (this._closed) {
+      return ack;
+    }
+    if (epoch !== undefined && epoch !== this.currentEpoch()) {
+      return ack;
+    }
     const { dataId, group, tenant, namespace } = request;
     const resolvedTenant = tenant || namespace || this._namespace;
     this._logger.info(
@@ -106,101 +166,88 @@ export class GrpcConfigProxy extends Base {
       group,
       resolvedTenant,
     );
-    this.emit('configChanged', { dataId, group, tenant: resolvedTenant });
-    // Return an ack response
-    return { __type: 'ConfigChangeNotifyResponse', resultCode: 200, message: 'success' };
-  }
-
-  private async _onReconnect(): Promise<void> {
-    this._logger.info(
-      '[GrpcConfigProxy] Reconnected, re-sending %d listen contexts',
-      this._listenContexts.size,
-    );
-    if (this._listenContexts.size === 0) return;
     try {
-      await this._sendBatchListen(Array.from(this._listenContexts.values()), true);
-    } catch (err) {
-      this._logger.error(
-        '[GrpcConfigProxy] Failed to re-send listen contexts on reconnect: %s',
-        (err as Error).message,
-      );
+      this.emit('configChanged', {
+        dataId,
+        group,
+        tenant: resolvedTenant,
+        ...(epoch !== undefined ? { epoch } : {}),
+      });
+    } catch (error) {
+      this.emitBackgroundError(error);
     }
+    // Return an ack response
+    return ack;
   }
 
-  private async _sendBatchListen(contexts: ListenContext[], listen: boolean): Promise<void> {
-    if (contexts.length === 0) return;
-    const configListenContexts = contexts.map((ctx) => ({
-      dataId: ctx.dataId,
-      group: ctx.group,
-      tenant: ctx.tenant,
-      md5: ctx.md5,
-    }));
-    const request = {
-      listen,
-      configListenContexts,
-    };
-    try {
-      const response = await this._transportClient.request(request, 'ConfigBatchListenRequest');
-      if (response && response.resultCode === 200) {
-        return;
+  private emitBackgroundError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this._logger.warn('[GrpcConfigProxy] background error: %s', message);
+    if (this.listenerCount('error') > 0) {
+      try {
+        this.emit('error', error);
+      } catch (listenerError) {
+        this._logger.warn(
+          '[GrpcConfigProxy] error listener failed: %s',
+          listenerError instanceof Error ? listenerError.message : String(listenerError),
+        );
       }
-      const context = contexts[0];
-      throw toConfigError(
-        listen ? 'addListener' : 'removeListener',
-        context.dataId,
-        context.group,
-        context.tenant,
-        response,
-      );
-    } catch (err) {
-      this._logger.error(
-        '[GrpcConfigProxy] ConfigBatchListenRequest failed: %s',
-        (err as Error).message,
-      );
-      throw err;
     }
   }
 
   /**
-   * Get config value via gRPC ConfigQueryRequest.
+   * Query a config record via gRPC ConfigQueryRequest.
+   * Returns null when the server confirms the config is missing (errorCode 300).
    */
-  async getConfig(dataId: string, group: string, tenant?: string): Promise<string | null> {
+  async query(dataId: string, group: string, tenant?: string): Promise<ServerConfigRecord | null> {
+    return (await this.queryWithEpoch(dataId, group, tenant)).record;
+  }
+
+  /** Query a config record and return the connection epoch that served it. */
+  async queryWithEpoch(
+    dataId: string,
+    group: string,
+    tenant?: string,
+  ): Promise<{ record: ServerConfigRecord | null; epoch: number }> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
     this._logger.info(
-      '[GrpcConfigProxy] getConfig dataId=%s group=%s tenant=%s',
+      '[GrpcConfigProxy] query dataId=%s group=%s tenant=%s',
       dataId,
       group,
       resolvedTenant,
     );
-    const request = {
-      dataId,
-      group,
-      tenant: resolvedTenant,
-    };
-    const response = await this._transportClient.request(request, 'ConfigQueryRequest');
-    // 业务语义判定（对齐 Java ConfigQueryResponse）：
-    // - resultCode===200：成功，返回内容（允许空串）；
-    // - errorCode===300（CONFIG_NOT_FOUND）：服务端确认配置不存在，返回 null；
-    // - 其余（400 冲突 / 500 内部错误等）：抛出错误并保留 resultCode/errorCode/message 便于诊断。
+    const { response, epoch } = await this.requestWithEpoch(
+      { dataId, group, tenant: resolvedTenant },
+      'ConfigQueryRequest',
+    );
     if (response && response.resultCode === 200) {
-      return response.content != null ? response.content : '';
+      const content = response.content != null ? String(response.content) : '';
+      return {
+        record: {
+          content,
+          encryptedDataKey: response.encryptedDataKey || undefined,
+          type: response.contentType || undefined,
+          md5: getMD5String(content),
+        },
+        epoch,
+      };
     }
-    const errorCode = response ? response.errorCode : undefined;
-    if (errorCode === 300) {
-      return null;
+    if (response && response.errorCode === 300) {
+      return { record: null, epoch };
     }
     throw toConfigError('getConfig', dataId, group, resolvedTenant, response);
   }
 
   /**
-   * Publish config via gRPC ConfigPublishRequest.
+   * Publish a config record via gRPC ConfigPublishRequest.
+   * The config type and encrypted data key travel in additionMap; the key is
+   * sent as an empty string when absent, matching the Nacos 3.3 wire contract.
    */
   async publishSingle(
     dataId: string,
     group: string,
     tenant: string | undefined,
-    content: string,
-    type?: string,
+    record: PublishRecord,
     casMd5?: string,
   ): Promise<boolean> {
     const resolvedTenant = tenant != null ? tenant : this._namespace;
@@ -214,14 +261,17 @@ export class GrpcConfigProxy extends Base {
       dataId,
       group,
       tenant: resolvedTenant,
-      content,
+      content: record.content,
     };
-    if (type) {
-      request.type = type;
-    }
     if (casMd5) {
       request.casMd5 = casMd5;
     }
+    const additionMap: Record<string, string> = {};
+    if (record.type !== undefined && record.type !== '') {
+      additionMap.type = record.type;
+    }
+    additionMap.encryptedDataKey = record.encryptedDataKey ?? '';
+    request.additionMap = additionMap;
     const response = await this._transportClient.request(request, 'ConfigPublishRequest');
     if (response && response.resultCode === 200) {
       return true;
@@ -258,40 +308,55 @@ export class GrpcConfigProxy extends Base {
   }
 
   /**
-   * Add a config listener. Accumulates in listenContexts and sends a ConfigBatchListenRequest.
+   * Send a gRPC ConfigBatchListenRequest for the given listen contexts.
+   * Returns the configs the server reports as changed.
    */
-  async addListener(dataId: string, group: string, md5: string, tenant?: string): Promise<void> {
-    const resolvedTenant = tenant != null ? tenant : this._namespace;
-    const key = this._listenKey(dataId, group, resolvedTenant);
-    const ctx: ListenContext = { dataId, group, tenant: resolvedTenant, md5 };
-    this._listenContexts.set(key, ctx);
-    try {
-      await this._sendBatchListen([ctx], true);
-    } catch (err) {
-      this._logger.error('[GrpcConfigProxy] addListener failed: %s', (err as Error).message);
-      throw err;
-    }
+  async batchListen(contexts: ListenContext[], listen: boolean): Promise<ChangedConfig[]> {
+    return (await this.batchListenWithEpoch(contexts, listen)).changed;
   }
 
-  /**
-   * Remove a config listener. Removes from listenContexts and sends a ConfigBatchListenRequest (un-listen).
-   */
-  async removeListener(dataId: string, group: string, tenant?: string): Promise<void> {
-    const resolvedTenant = tenant != null ? tenant : this._namespace;
-    const key = this._listenKey(dataId, group, resolvedTenant);
-    const ctx = this._listenContexts.get(key);
-    if (!ctx) return;
-    this._listenContexts.delete(key);
-    try {
-      await this._sendBatchListen([ctx], false);
-    } catch (err) {
-      this._logger.error('[GrpcConfigProxy] removeListener failed: %s', (err as Error).message);
-      // Don't re-throw: already removed from local map
+  /** Send a batch listen and return the changed configs together with the serving epoch. */
+  async batchListenWithEpoch(
+    contexts: ListenContext[],
+    listen: boolean,
+  ): Promise<{ changed: ChangedConfig[]; epoch: number }> {
+    const configListenContexts = contexts.map((ctx) => ({
+      dataId: ctx.dataId,
+      group: ctx.group,
+      tenant: ctx.tenant,
+      md5: ctx.md5,
+    }));
+    const request = {
+      listen,
+      configListenContexts,
+    };
+    const { response, epoch } = await this.requestWithEpoch(request, 'ConfigBatchListenRequest');
+    if (response && response.resultCode === 200) {
+      const changedConfigs: any[] = Array.isArray(response.changedConfigs)
+        ? response.changedConfigs
+        : [];
+      return {
+        changed: changedConfigs.map((item) => ({
+          dataId: item.dataId != null ? String(item.dataId) : '',
+          group: item.group != null ? String(item.group) : '',
+          tenant: item.tenant != null ? String(item.tenant) : '',
+        })),
+        epoch,
+      };
     }
+    const context = contexts[0];
+    throw toConfigError(
+      listen ? 'addListener' : 'removeListener',
+      context ? context.dataId : '',
+      context ? context.group : '',
+      context ? context.tenant : undefined,
+      response,
+    );
   }
 
   close(): void {
+    if (this._closed) return;
+    this._closed = true;
     this._transportClient.removeServerPushHandler('ConfigChangeNotifyRequest');
-    this._listenContexts.clear();
   }
 }

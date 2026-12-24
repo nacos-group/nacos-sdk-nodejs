@@ -24,6 +24,7 @@ import type {
   ConfigListener,
   UnitOptions,
 } from './interface';
+import type { ConfigFilter } from './config_filter';
 import type { EventEmitter } from 'events';
 
 export type {
@@ -41,6 +42,7 @@ export type {
   ConfigHttpAgent,
   ConfigResponseDecoder,
 } from './interface';
+export type { ConfigFilter, ConfigFilterContext } from './config_filter';
 
 interface ConfigClientRuntime extends EventEmitter {
   options: ClientOptions;
@@ -295,6 +297,15 @@ export class NacosConfigClient extends Base implements BaseClient {
   async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
     return await this._client.removeToAllUnit(dataId, group);
+  }
+
+  /**
+   * Registers a configuration filter on the gRPC transport.
+   * Throws NacosUnsupportedError on the HTTP transport.
+   * @param {ConfigFilter} filter - filter to register
+   */
+  addConfigFilter(filter: ConfigFilter): void {
+    this._client.addConfigFilter(filter);
   }
 
   /**

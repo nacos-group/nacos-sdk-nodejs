@@ -50,7 +50,26 @@ describe('test/snapshot.test.ts', () => {
 
       await snapshot.save(key, null);
       content = await snapshot.get(key);
-      assert(!content, 'saving empty content removes the snapshot');
+      assert(!content, 'saving null removes the snapshot');
+    });
+
+    it('CFG-17: keeps an empty string snapshot as an empty file', async () => {
+      const key = 'empty';
+      await snapshot.save(key, '');
+      const exists = await fs.exists(
+        (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+      );
+      assert(exists, 'empty string snapshot should be persisted as a zero-byte file');
+      let content = await snapshot.get(key);
+      assert.strictEqual(content, '');
+      await snapshot.save(key, null);
+      content = await snapshot.get(key);
+      assert.strictEqual(content, null);
+      assert(
+        !(await fs.exists(
+          (snapshot as unknown as { getSnapshotFile(key: string): string }).getSnapshotFile(key),
+        )),
+      );
     });
 
     it('should delete snapshot ok', async () => {
@@ -159,6 +178,95 @@ describe('test/snapshot.test.ts', () => {
       assert(data === 'value1');
       data = await snapshot.get('key2');
       assert(data === 'value2');
+    });
+
+    it('CFG-60: stores raw content and a paired sidecar key, and deletes both', async () => {
+      const key = 'paired';
+      const content = '{"__nacos_snapshot_v1__":1,"content":"x","encryptedDataKey":"fake"}';
+      await snapshot.saveSnapshotRecord(key, { content, encryptedDataKey: 'edk-v1' });
+      assert.strictEqual(await snapshot.get(key), content);
+      assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), {
+        content,
+        encryptedDataKey: 'edk-v1',
+      });
+      const rawPath = (
+        snapshot as unknown as { getSnapshotFile(key: string): string }
+      ).getSnapshotFile(key);
+      const sidecarPath = (
+        snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+      ).getEncryptedDataKeySnapshotFile(key);
+      assert.strictEqual(await fs.readFile(rawPath, 'utf8'), content);
+      assert(await fs.exists(sidecarPath));
+      assert(
+        sidecarPath.includes(path.join('encrypted-data-key', 'snapshot')),
+        'sidecar lives under the encrypted-data-key snapshot tree',
+      );
+
+      await snapshot.delete(key);
+      assert.strictEqual(await fs.exists(rawPath), false);
+      assert.strictEqual(await fs.exists(sidecarPath), false);
+      assert.strictEqual(await snapshot.getSnapshotRecord(key), null);
+    });
+
+    it('CFG-60: direct raw saves clear a stale sidecar so old keys never pair with new content', async () => {
+      const key = 'clear-pair';
+      await snapshot.saveSnapshotRecord(key, { content: 'v1', encryptedDataKey: 'edk-v1' });
+      await snapshot.saveSnapshotRecord(key, { content: 'v2', encryptedDataKey: 'edk-v2' });
+      assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), {
+        content: 'v2',
+        encryptedDataKey: 'edk-v2',
+      });
+
+      await snapshot.save(key, 'v3-plain');
+      assert.strictEqual(await snapshot.get(key), 'v3-plain');
+      assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), { content: 'v3-plain' });
+    });
+
+    it('CFG-34: restores the previous raw and sidecar pair when a direct save cannot clear the sidecar', async () => {
+      const key = 'direct-rollback';
+      await snapshot.saveSnapshotRecord(key, { content: 'v1', encryptedDataKey: 'edk-v1' });
+      mm.error(require('fs'), 'unlink', 'mock error');
+      let error: unknown;
+      snapshot.once('error', (err: unknown) => {
+        error = err;
+      });
+      await snapshot.save(key, 'v2-plain');
+      mm.restore();
+
+      assert(error instanceof Error);
+      assert.strictEqual(error.name, 'SnapshotDeleteError');
+      assert.strictEqual(await snapshot.get(key), 'v1');
+      assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), {
+        content: 'v1',
+        encryptedDataKey: 'edk-v1',
+      });
+    });
+
+    it('CFG-34: rolls raw content back when the sidecar write fails partway', async () => {
+      const key = 'rollback';
+      await snapshot.saveSnapshotRecord(key, { content: 'v1', encryptedDataKey: 'edk-v1' });
+      const originalWriteFile = fs.writeFile.bind(fs);
+      mm(fs, 'writeFile', async (filepath: string, value: unknown) => {
+        if (String(filepath).includes('encrypted-data-key')) {
+          throw new Error('sidecar write failed');
+        }
+        return originalWriteFile(filepath, value);
+      });
+      let error: unknown;
+      snapshot.once('error', (err: unknown) => {
+        error = err;
+      });
+      await snapshot.saveSnapshotRecord(key, { content: 'v2', encryptedDataKey: 'edk-v2' });
+      mm.restore();
+
+      assert(error instanceof Error);
+      assert.strictEqual(error.name, 'SnapshotWriteError');
+      assert.strictEqual(error.message, 'sidecar write failed');
+      assert.strictEqual(await snapshot.get(key), 'v1');
+      assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), {
+        content: 'v1',
+        encryptedDataKey: 'edk-v1',
+      });
     });
   });
 });

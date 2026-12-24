@@ -16,6 +16,9 @@
 
 import * as assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as mm from 'mm';
 import { NacosConfigClient } from '../../../packages/client/src';
 import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
@@ -72,6 +75,10 @@ class ControlledWorker extends EventEmitter {
     }
   }
 
+  addConfigFilter(filter: unknown): void {
+    this.calls.push({ method: 'addConfigFilter', args: [filter] });
+  }
+
   async close(): Promise<void> {
     this.closeCalls++;
     this.listener = undefined;
@@ -124,11 +131,14 @@ describe('public config client', () => {
         false,
       );
       assert.equal(await client.remove('data', 'group', options), true);
+      const filter = { name: 'delegated', order: 1 };
+      client.addConfigFilter(filter);
       assert.deepEqual(worker.calls, [
         { method: 'getConfig', args: ['data', 'group', options] },
         { method: 'publishSingle', args: ['data', 'group', 'new-value', options] },
         { method: 'publishConfigCas', args: ['data', 'group', 'new-value', 'md5', options] },
         { method: 'remove', args: ['data', 'group', options] },
+        { method: 'addConfigFilter', args: [filter] },
       ]);
     } finally {
       await client.close();
@@ -268,14 +278,33 @@ describe('public config client', () => {
     }
   });
 
-  it('LC-04: resolves ready and emits the error when the server is unreachable', async () => {
+  it('LC-04: resolves ready, emits the error and serves the snapshot when the server is unreachable', async () => {
     mm(RpcClient.prototype, 'connect', async () => {
       throw new NacosConnectionError('server unreachable');
     });
-    const client = new NacosConfigClient({ serverAddr: '127.0.0.1:8848' });
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-lc04-'));
+    const client = new NacosConfigClient({ serverAddr: '127.0.0.1:8848', cacheDir });
     const errors: Error[] = [];
+    const localReads: Array<{ dataId: string; group: string; namespace: string; source: string }> =
+      [];
     client.on('error', (error: Error) => errors.push(error));
+    client.on(
+      'localRead',
+      (info: { dataId: string; group: string; namespace: string; source: string }) =>
+        localReads.push(info),
+    );
     try {
+      const dataClient = (client as any)._client;
+      const transport = dataClient._grpcTransportClient;
+      mm(transport, 'request', async () => {
+        throw new NacosConnectionError('server unreachable');
+      });
+      mm(transport, 'isConnected', () => false);
+      const key = dataClient._getSnapshotKey('snapshot-data-id', 'DEFAULT_GROUP');
+      const snapshotFile = path.join(cacheDir, 'snapshot', key);
+      await fs.mkdir(path.dirname(snapshotFile), { recursive: true });
+      await fs.writeFile(snapshotFile, 'snapshot-value');
+
       await client.ready();
       assert.equal(client.isReady, true);
       await new Promise((resolve) => setImmediate(resolve));
@@ -283,8 +312,35 @@ describe('public config client', () => {
         errors.some((error) => error instanceof NacosConnectionError),
         `expected a connection error event, got: ${errors.map((error) => error.message).join(', ')}`,
       );
+
+      assert.equal(await client.getConfig('snapshot-data-id', 'DEFAULT_GROUP'), 'snapshot-value');
+      assert.deepEqual(localReads, [
+        {
+          dataId: 'snapshot-data-id',
+          group: 'DEFAULT_GROUP',
+          namespace: 'public',
+          source: 'snapshot',
+        },
+      ]);
+
+      const deliveries: Array<string | null> = [];
+      await new Promise<void>((resolve) => {
+        client.subscribe({ dataId: 'snapshot-data-id', group: 'DEFAULT_GROUP' }, (content) => {
+          deliveries.push(content);
+          resolve();
+        });
+      });
+      assert.deepEqual(deliveries, ['snapshot-value']);
+      assert.ok(localReads.length >= 2);
+      assert.deepEqual(localReads[1], {
+        dataId: 'snapshot-data-id',
+        group: 'DEFAULT_GROUP',
+        namespace: 'public',
+        source: 'snapshot',
+      });
     } finally {
       await client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
       mm.restore();
     }
   });

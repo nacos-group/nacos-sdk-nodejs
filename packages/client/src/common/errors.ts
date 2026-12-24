@@ -10,6 +10,7 @@ export const NacosErrorCode = {
   AUTH_ERROR: 'NACOS_AUTH_ERROR',
   VALIDATION_ERROR: 'NACOS_VALIDATION_ERROR',
   UNSUPPORTED: 'NACOS_UNSUPPORTED',
+  LISTENER_BLOCKED: 'NACOS_LISTENER_BLOCKED',
 } as const;
 
 export type NacosErrorCodeValue = (typeof NacosErrorCode)[keyof typeof NacosErrorCode];

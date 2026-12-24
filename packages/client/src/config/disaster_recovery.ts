@@ -103,7 +103,8 @@ export function readConfigWithFailover(hooks: DisasterRecoveryHooks): Promise<Co
       return { content: null, source: 'server' as ConfigContentSource };
     }
 
-    // 落快照（空内容由 Snapshot.save 统一按删除处理）
+    // Persist the snapshot. Empty content is a valid value written as a zero-byte
+    // file; only a confirmed missing config clears it via clearSnapshot above.
     await snapshot.save(snapshotKey, content || '');
     return { content, source: 'server' as ConfigContentSource };
   });

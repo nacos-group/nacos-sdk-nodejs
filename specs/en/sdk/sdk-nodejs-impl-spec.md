@@ -49,9 +49,9 @@ only the same public clients, models, and types. Historical internal names are
 not retained by the 3.x bridges.
 
 Config public types are `ClientOptions`, `CommonInputOptions`, `UnitOptions`,
-`ConfigListener`, `ConfigCredentials`, `ConfigCredentialsResult`,
-`ConfigCredentialsProvider`, `ConfigHttpRequestOptions`, `ConfigHttpResponse`,
-`ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`, and
+`ConfigListener`, `ConfigFilter`, `ConfigFilterContext`, `ConfigCredentials`,
+`ConfigCredentialsResult`, `ConfigCredentialsProvider`, `ConfigHttpRequestOptions`,
+`ConfigHttpResponse`, `ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`, and
 `ConfigResponseDecoder`.
 Naming public types are `NacosNamingClientOptions`, `InstanceOptions`, `Host`,
 `Hosts`, `SubscribeInfo`, `ServiceInfoData`, `NamingLogger`,
@@ -258,7 +258,8 @@ Rules:
 - A throwing listener does not stop other listeners.
 - Logs and errors never contain passwords, tokens, or secret keys.
 
-`localRead` carries the resource identity and the source. The redo events are defined
+`localRead` carries the resource identity and the source: `{ dataId, group, namespace, source }`,
+where `source` is `failover` or `snapshot`. The redo events are defined
 by the [Naming Runtime Spec](../naming/naming-runtime-spec.md#63-events).
 
 ## 7. Differences From Java

@@ -24,6 +24,7 @@ import {
 } from '../../packages/client/src/remote/grpc_client';
 import { Payload, PayloadCodec } from '../../packages/client/src/remote/payload_codec';
 import { NacosNamingClient } from '../../packages/client/src/naming/client';
+import { NacosConfigClient } from '../../packages/client/src/config';
 
 export interface DecodedGrpcRequest {
   type: string;
@@ -206,4 +207,39 @@ export async function createPublicNamingClient(
   connection.healthCheckIdle = 100000;
   await client.ready();
   return { client, connection, network };
+}
+
+export interface PublicConfigHarness {
+  client: NacosConfigClient;
+  runtime: any;
+  connection: any;
+  network: ControlledGrpcNetwork;
+}
+
+export async function createPublicConfigClient(
+  network: ControlledGrpcNetwork,
+  logger: any,
+  options: Record<string, any> = {},
+): Promise<PublicConfigHarness> {
+  const client = new NacosConfigClient({
+    logger,
+    serverList: '127.0.0.1:8848',
+    requestTimeout: 150,
+    ...options,
+  });
+  client.on('error', () => {
+    // Background errors are asserted by the tests that care about them.
+  });
+  const runtime = (client as any)._client;
+  const connection = runtime._grpcConnection;
+  connection.options.createGrpcClient = (server: string) =>
+    network.createClient(connection.options.common, server, 'config', logger, () =>
+      connection.getAuthHeaders(),
+    );
+  // Make reconnect backoff fast in tests without changing production defaults.
+  connection.baseDelay = 10;
+  connection.maxDelay = 20;
+  connection.healthCheckIdle = 100000;
+  await client.ready();
+  return { client, runtime, connection, network };
 }
