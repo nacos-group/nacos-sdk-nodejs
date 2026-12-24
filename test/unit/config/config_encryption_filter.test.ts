@@ -168,6 +168,25 @@ async function flush(rounds = 8): Promise<void> {
   }
 }
 
+async function withFakeTimers<T>(
+  run: (timers: { active: () => unknown[] }) => Promise<T>,
+): Promise<T> {
+  const scheduled: Array<{ cleared: boolean }> = [];
+  mm(global as any, 'setTimeout', (_callback: () => void, _ms: number) => {
+    const timer = { cleared: false };
+    scheduled.push(timer);
+    return timer;
+  });
+  mm(global as any, 'clearTimeout', (timer: { cleared?: boolean } | undefined) => {
+    if (timer) timer.cleared = true;
+  });
+  try {
+    return await run({ active: () => scheduled.filter((timer) => !timer.cleared) });
+  } finally {
+    mm.restore();
+  }
+}
+
 function newFilter(
   kmsClient: IKmsClient,
   options: ConfigEncryptionFilterOptions = {},
@@ -350,7 +369,7 @@ describe('ConfigEncryptionFilter', () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms);
 
-      for (const blank of ['', ' ', '\n\t ']) {
+      for (const blank of ['', ' ', '\n\t ', '\u001c\u001f ']) {
         const published = await encryptContent(filter, 'cipher-kms-aes-128-blank', blank);
         assert.strictEqual(published.content, blank);
         assert.strictEqual(published.encryptedDataKey, undefined);
@@ -363,6 +382,21 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(kms.generateDataKeyCalls.length, 0);
       assert.strictEqual(kms.encryptCalls.length, 0);
       assert.strictEqual(kms.decryptCalls.length, 0);
+    });
+
+    it('ENC-09: follows Java StringUtils.isBlank semantics for non-breaking space and BOM content', async () => {
+      const kms = new FakeKmsClient();
+      const filter = newFilter(kms);
+      const content = ['\u00a0', '\u2007', '\ufeff'];
+
+      for (const value of content) {
+        const published = await encryptContent(filter, 'cipher-direct', value);
+        assert.strictEqual(await decryptContent(filter, 'cipher-direct', published.content), value);
+      }
+      assert.deepStrictEqual(
+        kms.encryptCalls.map((call) => call.plaintext),
+        content,
+      );
     });
   });
 
@@ -389,12 +423,29 @@ describe('ConfigEncryptionFilter', () => {
     it('ENC-03: treats a blank encryptedDataKey as missing', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms);
+      const ciphertext = Buffer.alloc(16).toString('base64');
 
-      await assert.rejects(
-        () => decryptContent(filter, 'cipher-kms-aes-256-no-edk', 'ciphertext', ''),
-        CipherDataKeyMissingError,
-      );
+      for (const blank of ['', ' ', '\u001c ']) {
+        await assert.rejects(
+          () => decryptContent(filter, 'cipher-kms-aes-256-no-edk', ciphertext, blank),
+          CipherDataKeyMissingError,
+        );
+      }
       assert.strictEqual(kms.decryptCalls.length, 0);
+    });
+
+    it('ENC-03: treats non-breaking space and BOM encryptedDataKey as non-blank', async () => {
+      const kms = new FakeKmsClient();
+      const filter = newFilter(kms);
+      const ciphertext = Buffer.alloc(16).toString('base64');
+
+      for (const key of ['\u00a0', '\ufeff']) {
+        await assert.rejects(
+          () => decryptContent(filter, 'cipher-kms-aes-128-edk', ciphertext, key),
+          (error: unknown) => !(error instanceof CipherDataKeyMissingError),
+        );
+      }
+      assert.deepStrictEqual(kms.decryptCalls, ['\u00a0', '\ufeff']);
     });
   });
 
@@ -508,6 +559,25 @@ describe('ConfigEncryptionFilter', () => {
           assert(error instanceof ConfigEncryptionError);
           assert.strictEqual(error.retryable, false);
           assert.strictEqual(error.cause, explicit);
+          return true;
+        },
+      );
+    });
+
+    it('ENC-05: converts an unprintable null-prototype provider failure using its provider code', async () => {
+      const kms = new FakeKmsClient();
+      const failure = Object.create(null) as { code: string };
+      failure.code = 'InvalidKey.NotFound';
+      kms.decryptFailures = 1;
+      kms.decryptFailure = failure;
+      const filter = newFilter(kms);
+
+      await assert.rejects(
+        () => decryptContent(filter, 'cipher-myapp', 'blob'),
+        (error: unknown) => {
+          assert(error instanceof ConfigEncryptionError);
+          assert.strictEqual(error.retryable, false);
+          assert.strictEqual(error.cause, failure);
           return true;
         },
       );
@@ -634,6 +704,19 @@ describe('ConfigEncryptionFilter', () => {
       });
       await assert.rejects(
         () => aliyun.decrypt('blob'),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /kmsClientFactory/.test(error.message),
+      );
+
+      const passwordOnly = new AliyunKmsClient({
+        accessKey: 'ak',
+        secretKey: 'sk',
+        kmsPassword: 'fake',
+      });
+      await assert.rejects(
+        () => passwordOnly.decrypt('blob'),
         (error: unknown) =>
           error instanceof ConfigEncryptionError &&
           error.retryable === false &&
@@ -1139,6 +1222,37 @@ describe('ConfigEncryptionFilter', () => {
       }
     });
 
+    it('ENC-05: stops retrying SDK parameter-missing and signature failures', async () => {
+      let calls = 0;
+      let failure: Error | null = null;
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw failure;
+        },
+      });
+
+      for (const code of [
+        'ParameterMissing',
+        'MissingParameter',
+        'SignatureNonceUsed',
+        'SignatureDoesNotMatch',
+      ] as const) {
+        calls = 0;
+        failure = providerError(code, 400);
+        const kms = new AliyunKmsClient(baseOptions);
+        await assert.rejects(
+          () => kms.decrypt('edk-permanent'),
+          (error: unknown) =>
+            error instanceof ConfigEncryptionError &&
+            error.retryable === false &&
+            error.cause === failure,
+          code,
+        );
+        assert.strictEqual(calls, 1, code);
+      }
+    });
+
     it('ENC-04: stops retrying when the call signal aborts', async () => {
       let calls = 0;
       const controller = new AbortController();
@@ -1159,6 +1273,110 @@ describe('ConfigEncryptionFilter', () => {
           /aborted/.test(error.message),
       );
       assert.strictEqual(calls, 1);
+    });
+
+    it('ENC-04: abort during retry backoff clears the delay timer and rejects immediately', async () => {
+      let calls = 0;
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw new Error('temporary outage');
+        },
+      });
+      const controller = new AbortController();
+      const kms = new AliyunKmsClient(baseOptions);
+      await withFakeTimers(async (timers) => {
+        const pending = kms.decrypt('edk-backoff', { signal: controller.signal });
+        const rejection = assert.rejects(
+          pending,
+          (error: unknown) =>
+            error instanceof ConfigEncryptionError &&
+            error.retryable === false &&
+            /aborted/.test(error.message),
+        );
+        await flush();
+        assert.strictEqual(calls, 1);
+        assert.strictEqual(timers.active().length, 1, 'expected one retry backoff timer');
+        controller.abort();
+        await flush();
+        assert.strictEqual(timers.active().length, 0, 'abort must clear the retry backoff timer');
+        await rejection;
+      });
+    });
+
+    it('ENC-04: close during retry backoff clears the delay timer and rejects immediately', async () => {
+      let calls = 0;
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw new Error('temporary outage');
+        },
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+      await withFakeTimers(async (timers) => {
+        const pending = kms.decrypt('edk-backoff-close');
+        const rejection = assert.rejects(
+          pending,
+          (error: unknown) =>
+            error instanceof ConfigEncryptionError &&
+            error.retryable === false &&
+            /closed/.test(error.message),
+        );
+        await flush();
+        assert.strictEqual(calls, 1);
+        assert.strictEqual(timers.active().length, 1, 'expected one retry backoff timer');
+        kms.close();
+        await flush();
+        assert.strictEqual(timers.active().length, 0, 'close must clear the retry backoff timer');
+        await rejection;
+      });
+    });
+
+    it('close ends a pending credential wait immediately and clears the attempt timer', async () => {
+      const fake = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'late' } }),
+      });
+      let enteredProvider!: () => void;
+      const providerStarted = new Promise<void>((resolve) => {
+        enteredProvider = resolve;
+      });
+      let releaseProvider!: (credentials: Record<string, string>) => void;
+      const providerGate = new Promise<Record<string, string>>((resolve) => {
+        releaseProvider = resolve;
+      });
+      const kms = new AliyunKmsClient({
+        alibabaCloudCredentialsProvider: async () => {
+          enteredProvider();
+          return providerGate;
+        },
+      });
+
+      await withFakeTimers(async (timers) => {
+        let settled: { error?: unknown } = {};
+        const pending = kms.decrypt('edk-wait');
+        pending.then(
+          () => {
+            settled = {};
+          },
+          (error: unknown) => {
+            settled = { error };
+          },
+        );
+        await providerStarted;
+        assert.strictEqual(timers.active().length, 1, 'expected the attempt timeout timer');
+
+        kms.close();
+        await flush();
+
+        assert.strictEqual(timers.active().length, 0, 'close must clear the pending attempt timer');
+        assert(settled.error instanceof ConfigEncryptionError);
+        assert.strictEqual(settled.error.retryable, false);
+        assert(/closed/.test(settled.error.message));
+
+        releaseProvider({ accessKeyId: 'ak-late', accessKeySecret: 'sk-late' });
+        await flush();
+        assert.strictEqual(fake.ctorConfigs.length, 0);
+      });
     });
 
     it('stops a pending call after close during async credential resolution without building or calling a client', async () => {
@@ -1327,6 +1545,20 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(encryptCalls, 0);
     });
 
+    it('reuses one SDK client across concurrent cold-start calls', async () => {
+      const fake = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+
+      const [first, second] = await Promise.all([kms.decrypt('edk-1'), kms.decrypt('edk-2')]);
+
+      assert.strictEqual(first, 'value');
+      assert.strictEqual(second, 'value');
+      assert.strictEqual(fake.ctorConfigs.length, 1);
+      kms.close();
+    });
+
     it('rebuilds the KMS client when resolved credentials change', async () => {
       const fake = installFakeKmsSdk({
         decrypt: async () => ({ body: { plaintext: 'value' } }),
@@ -1346,6 +1578,28 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(fake.ctorConfigs.length, 2);
       assert.strictEqual(fake.ctorConfigs[1].accessKeyId, 'ak-rotated');
       assert.strictEqual(fake.ctorConfigs[1].accessKeySecret, 'sk-rotated');
+    });
+
+    it('closes the replaced SDK client when resolved credentials change', async () => {
+      let closeCalls = 0;
+      const fake = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+        close: () => {
+          closeCalls += 1;
+        },
+      });
+      const options: ConfigEncryptionFilterOptions = { ...baseOptions };
+      const kms = new AliyunKmsClient(options);
+
+      await kms.decrypt('edk-1');
+      options.accessKey = 'ak-rotated';
+      options.secretKey = 'sk-rotated';
+      await kms.decrypt('edk-2');
+
+      assert.strictEqual(fake.ctorConfigs.length, 2);
+      assert.strictEqual(closeCalls, 1);
+      kms.close();
+      assert.strictEqual(closeCalls, 2);
     });
 
     it('configures per-request timeouts and forwards endpoint, region, and CA settings', async () => {
@@ -1427,6 +1681,32 @@ describe('ConfigEncryptionFilter', () => {
 
       await kms.setDeletionProtection('abc');
       assert.strictEqual(protectRequest.protectedResourceArn, 'acs:kms:::key/abc');
+      assert.strictEqual(protectRequest.enableDeletionProtection, true);
+    });
+
+    it('ENC-06: protects the default key alias when the built-in client is used', async () => {
+      let describeRequest: any;
+      let protectRequest: any;
+      installFakeKmsSdk({
+        encrypt: async () => ({ body: { ciphertextBlob: 'direct-blob' } }),
+        describeKey: async (request: any) => {
+          describeRequest = request;
+          return { body: { keyMetadata: { arn: 'acs:kms:::key/default', keyId: 'default' } } };
+        },
+        setDeletionProtection: async (request: any) => {
+          protectRequest = request;
+          return { body: {} };
+        },
+      });
+      const filter = new ConfigEncryptionFilter(baseOptions);
+
+      const published = await encryptContent(filter, 'cipher-direct', 'secret');
+      await flush();
+      filter.close();
+
+      assert.strictEqual(published.content, 'direct-blob');
+      assert.strictEqual(describeRequest.keyId, 'alias/acs/mse');
+      assert.strictEqual(protectRequest.protectedResourceArn, 'acs:kms:::key/default');
       assert.strictEqual(protectRequest.enableDeletionProtection, true);
     });
 

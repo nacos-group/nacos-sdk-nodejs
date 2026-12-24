@@ -41,11 +41,13 @@ const NON_RETRYABLE_KMS_CODE_PREFIXES = [
   'unsupported',
   'rejected',
   'malformed',
+  'signature',
 ];
 const NON_RETRYABLE_KMS_CODES = new Set([
   'accessdenied',
   'nopermission',
   'missingparameter',
+  'parametermissing',
   'signaturedoesnotmatch',
   'signaturenotmatch',
   'keynotfound',
@@ -153,6 +155,30 @@ function aesAlgorithmForKeyBytes(keyLength: number): string {
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+// Matches Java Character.isWhitespace(char) used by Nacos StringUtils.isBlank.
+function isJavaWhitespaceCodeUnit(code: number): boolean {
+  return (
+    (code >= 0x0009 && code <= 0x000d) ||
+    (code >= 0x001c && code <= 0x0020) ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x2006) ||
+    (code >= 0x2008 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function isJavaBlank(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isJavaWhitespaceCodeUnit(value.charCodeAt(i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function decodeStrictBase64(value: string, label: string): Buffer {
   if (
     typeof value !== 'string' ||
@@ -215,15 +241,34 @@ function isProviderRetryable(error: unknown): boolean {
   return true;
 }
 
+function closedKmsError(): ConfigEncryptionError {
+  return new ConfigEncryptionError('[ConfigEncryptionFilter] KMS client is closed', {
+    retryable: false,
+  });
+}
+
+function errorDetail(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  try {
+    return String(error);
+  } catch (_) {
+    return '[unprintable error]';
+  }
+}
+
 function toConfigEncryptionError(error: unknown, operation: string): ConfigEncryptionError {
   if (error instanceof ConfigEncryptionError) {
     return error;
   }
-  const detail = error instanceof Error ? error.message : String(error);
-  return new ConfigEncryptionError(`[ConfigEncryptionFilter] KMS ${operation} failed: ${detail}`, {
-    retryable: isProviderRetryable(error),
-    cause: error,
-  });
+  return new ConfigEncryptionError(
+    `[ConfigEncryptionFilter] KMS ${operation} failed: ${errorDetail(error)}`,
+    {
+      retryable: isProviderRetryable(error),
+      cause: error,
+    },
+  );
 }
 
 function pickFirstValue(source: unknown, names: string[]): unknown {
@@ -253,6 +298,7 @@ export class AliyunKmsClient implements IKmsClient {
   private timeoutMs = KMS_TIMEOUT_MS;
   private caPromise: Promise<string | undefined> | null = null;
   private closed = false;
+  private readonly closeController = new AbortController();
 
   constructor(options: ConfigEncryptionFilterOptions = {}) {
     this.options = options;
@@ -382,30 +428,34 @@ export class AliyunKmsClient implements IKmsClient {
       return;
     }
     this.closed = true;
+    this.closeController.abort();
     this.caPromise = null;
-    const client = this.client as { close?: () => unknown } | null;
+    const client = this.client;
     this.client = null;
     this.models = null;
     this.clientKey = null;
-    if (client && typeof client.close === 'function') {
-      try {
-        const result = client.close();
-        if (result && typeof (result as Promise<void>).catch === 'function') {
-          (result as Promise<void>).catch(() => {
-            // Best-effort cleanup.
-          });
-        }
-      } catch (_) {
-        // Best-effort cleanup.
+    this.closeUnderlyingClient(client);
+  }
+
+  private closeUnderlyingClient(client: unknown): void {
+    if (!client || typeof (client as { close?: unknown }).close !== 'function') {
+      return;
+    }
+    try {
+      const result = (client as { close: () => unknown }).close();
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        (result as Promise<void>).catch(() => {
+          // Best-effort cleanup.
+        });
       }
+    } catch (_) {
+      // Best-effort cleanup.
     }
   }
 
   private assertOpen(signal?: AbortSignal): void {
     if (this.closed) {
-      throw new ConfigEncryptionError('[ConfigEncryptionFilter] KMS client is closed', {
-        retryable: false,
-      });
+      throw closedKmsError();
     }
     if (signal?.aborted) {
       throw new ConfigEncryptionError('[ConfigEncryptionFilter] KMS operation was aborted', {
@@ -440,11 +490,15 @@ export class AliyunKmsClient implements IKmsClient {
     if (this.client && this.clientKey === null) {
       return this.client;
     }
-    if (this.options.kmsClientKeyContent || this.options.kmsClientKeyFilePath) {
+    if (
+      this.options.kmsClientKeyContent ||
+      this.options.kmsClientKeyFilePath ||
+      this.options.kmsPassword
+    ) {
       throw new ConfigEncryptionError(
-        '[ConfigEncryptionFilter] kmsClientKeyContent / kmsClientKeyFilePath require a ' +
-          'kmsClientFactory: the built-in client authenticates with AK/STS and cannot use a ' +
-          'ClientKey.',
+        '[ConfigEncryptionFilter] kmsClientKeyContent / kmsClientKeyFilePath / kmsPassword ' +
+          'require a kmsClientFactory: the built-in client authenticates with AK/STS and cannot ' +
+          'use a ClientKey.',
         { retryable: false },
       );
     }
@@ -499,13 +553,21 @@ export class AliyunKmsClient implements IKmsClient {
     }
     const ca = await this.resolveCa();
     this.assertOpen(signal);
+    if (this.client && this.clientKey === credentialsKey) {
+      return this.client;
+    }
     if (ca) {
       config.ca = ca;
     }
+    const nextClient = new (ClientCtor as new (config: Record<string, unknown>) => unknown)(config);
+    const previousClient = this.client;
     this.models = kmsModule;
-    this.client = new (ClientCtor as new (config: Record<string, unknown>) => unknown)(config);
+    this.client = nextClient;
     this.clientKey = credentialsKey;
-    return this.client;
+    if (previousClient) {
+      this.closeUnderlyingClient(previousClient);
+    }
+    return nextClient;
   }
 
   private resolveCa(): Promise<string | undefined> {
@@ -567,7 +629,7 @@ export class AliyunKmsClient implements IKmsClient {
           if (budget <= 0) {
             break;
           }
-          await new Promise((resolve) => setTimeout(resolve, Math.min(KMS_RETRY_DELAY_MS, budget)));
+          await this.waitRetryDelay(Math.min(KMS_RETRY_DELAY_MS, budget), signal);
           this.assertOpen(signal);
         }
       }
@@ -581,14 +643,47 @@ export class AliyunKmsClient implements IKmsClient {
     );
   }
 
+  private waitRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void> {
+    const stopSignals = [this.closeController.signal];
+    if (signal) {
+      stopSignals.push(signal);
+    }
+    if (stopSignals.some((stopSignal) => stopSignal.aborted)) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      const done = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+        }
+        for (const stopSignal of stopSignals) {
+          stopSignal.removeEventListener('abort', done);
+        }
+        resolve();
+      };
+      timer = setTimeout(done, delayMs);
+      for (const stopSignal of stopSignals) {
+        stopSignal.addEventListener('abort', done, { once: true });
+      }
+    });
+  }
+
   private async withTimeout<T>(
     operation: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<T> {
     const attempt = new AbortController();
+    const closeSignal = this.closeController.signal;
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
+    let onClose: (() => void) | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -615,6 +710,15 @@ export class AliyunKmsClient implements IKmsClient {
             signal.addEventListener('abort', onAbort, { once: true });
           }
         }
+        onClose = () => {
+          attempt.abort();
+          reject(closedKmsError());
+        };
+        if (closeSignal.aborted) {
+          onClose();
+        } else {
+          closeSignal.addEventListener('abort', onClose, { once: true });
+        }
       });
       return await Promise.race([operation(attempt.signal), timeout]);
     } finally {
@@ -623,6 +727,9 @@ export class AliyunKmsClient implements IKmsClient {
       }
       if (signal && onAbort) {
         signal.removeEventListener('abort', onAbort);
+      }
+      if (onClose) {
+        closeSignal.removeEventListener('abort', onClose);
       }
     }
   }
@@ -650,7 +757,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   async onPublish(context: ConfigFilterContext): Promise<void> {
     this.requireOpen(context.signal);
     const { dataId, content } = context;
-    if (!dataId.startsWith(CIPHER_PREFIX) || content.trim().length === 0) {
+    if (!dataId.startsWith(CIPHER_PREFIX) || isJavaBlank(content)) {
       return;
     }
     const keySpec = matchEnvelopeKeySpec(dataId);
@@ -689,7 +796,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   async onResponse(context: ConfigFilterContext): Promise<void> {
     this.requireOpen(context.signal);
     const { dataId, content } = context;
-    if (!dataId.startsWith(CIPHER_PREFIX) || content.trim().length === 0) {
+    if (!dataId.startsWith(CIPHER_PREFIX) || isJavaBlank(content)) {
       return;
     }
     const keySpec = matchEnvelopeKeySpec(dataId);
@@ -707,7 +814,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
       return;
     }
     const encryptedDataKey = context.encryptedDataKey;
-    if (typeof encryptedDataKey !== 'string' || encryptedDataKey.trim().length === 0) {
+    if (typeof encryptedDataKey !== 'string' || isJavaBlank(encryptedDataKey)) {
       throw new CipherDataKeyMissingError(dataId);
     }
     const ciphertext = decodeStrictBase64(content, 'ciphertext');
@@ -795,11 +902,6 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   private scheduleKeyProtection(): void {
     const keyId = this.keyId();
     if (this.closed || this.protectedKeyIds.has(keyId)) {
-      return;
-    }
-    const configured =
-      this.options.kmsKeyId || this.options.kmsClient || this.options.kmsClientFactory;
-    if (!configured) {
       return;
     }
     this.protectedKeyIds.add(keyId);

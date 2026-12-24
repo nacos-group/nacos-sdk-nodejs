@@ -32,8 +32,10 @@ mainly `AliyunConfigFilter` and `KmsEncryptor`.
 
 The plugin handles a record only if its `dataId` starts with `cipher-`. Any other record
 passes through unchanged. Blank content also passes through unchanged, on publish and on
-response, as in `AliyunConfigFilter`. This applies to every source: server, snapshot, and
-failover.
+response, as in `AliyunConfigFilter`. Blank uses Java `StringUtils.isBlank` semantics
+(`Character.isWhitespace` only), so non-breaking spaces and a BOM are content, not blank.
+The same blank definition decides whether an envelope `encryptedDataKey` is missing. This
+applies to every source: server, snapshot, and failover.
 
 ## 2. Formats
 
@@ -120,12 +122,15 @@ built-in client check it before starting a call, and the built-in client checks 
 each retry. Each built-in attempt has its own abort signal, which is aborted on timeout or
 external abort; an operation waiting on credentials or CA loading therefore stops before
 creating an SDK client or sending a request when the attempt ends. An abort also ends the
-caller's wait with a non-retryable error. An already-issued SDK request cannot be physically
-cancelled; its late result is ignored and the pipeline discards stale results.
+caller's wait with a non-retryable error, including a wait in retry backoff. Closing the
+client also ends a pending attempt or retry backoff wait immediately with a non-retryable
+closed error. An already-issued SDK request cannot be physically cancelled; its late result
+is ignored and the pipeline discards stale results.
 
-Deletion protection for the configured key is best-effort on publish and never fails the
-publish. A failed attempt is retried on a later publish; a successful attempt is remembered
-for that key id.
+Deletion protection for the effective key id is best-effort on publish and never fails the
+publish, including when the default `alias/acs/mse` key id is used without explicit key or
+client options. A failed attempt is retried on a later publish; a successful attempt is
+remembered for that key id.
 
 ## 5. Failure Classification
 
@@ -148,8 +153,9 @@ A failure reported by a KMS client without a boolean `retryable` property is tre
 retryable KMS operation failure, except for recognized permanent KMS service errors. The
 filter and built-in client read `code` or `Code`, including a nested `data` object.
 Permanent codes include `Invalid*`, `Forbidden*`, `Unauthorized*`, `Unsupported*`,
-`Rejected*`, and `Malformed*`, plus `AccessDenied`, `NoPermission`, `MissingParameter`,
-`Signature*`, and key not-found, disabled, or pending-state errors. Classification is based
+`Rejected*`, and `Malformed*`, plus `AccessDenied`, `NoPermission`,
+`MissingParameter`/`ParameterMissing`, `Signature*`, and key not-found, disabled, or
+pending-state errors. Classification is based
 on the code, not a blanket 4xx rule: throttling, timeout, `InternalFailure`, and
 service-unavailable errors remain retryable. An explicit boolean `retryable` on a provider
 error takes precedence. The filter converts provider failures to `ConfigEncryptionError`
@@ -165,11 +171,13 @@ the bridge packages:
   order `0`.
 - `AliyunKmsClient`: the default `IKmsClient` backed by the optional
   `@alicloud/kms20160120` package, required lazily only when a KMS call is made. It reuses
-  the SDK's Alibaba Cloud credential resolution, rebuilds its client when resolved
-  credentials or endpoint settings change, and retries each operation up to three times
-  within a 3000 ms overall deadline. Each attempt is bounded by the remaining deadline and
-  has its own abort signal, so a timed-out or aborted credential/CA wait cannot construct a
-  client or send a request after the attempt ends.
+  the SDK's Alibaba Cloud credential resolution, reuses one SDK client across concurrent
+  calls that resolve the same credentials, rebuilds its client when resolved credentials or
+  endpoint settings change, closes the replaced client best-effort, and retries each
+  operation up to three times within a 3000 ms overall deadline. Each attempt is bounded by
+  the remaining deadline and has its own abort
+  signal, so a timed-out or aborted credential/CA wait cannot construct a client or send a
+  request after the attempt ends.
 - `ConfigEncryptionError` and `CipherDataKeyMissingError`.
 - Types `IKmsClient`, `KmsCallOptions`, `KmsClientFactory`, `ConfigEncryptionFilterOptions`,
   `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`.

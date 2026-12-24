@@ -284,13 +284,13 @@ These are plugin tests. The pipeline itself is tested with stub filters in CFG-5
 | --- | --- | --- | --- | --- | --- | --- |
 | ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key, preserving leading UTF-8 BOM plaintext. | U | kms | KMS 2 | Covered |
 | ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Covered |
-| ENC-03 | Envelope record without a data key | Fails as non-retryable. | U | kms | KMS 3 | Covered |
+| ENC-03 | Envelope record without a data key | Fails as non-retryable; Java `StringUtils.isBlank` whitespace counts as missing, while non-breaking space or BOM does not. | U | kms | KMS 3 | Covered |
 | ENC-04 | KMS outage | Fails as retryable, aborts pending attempts, and recovers. | U | kms | KMS 3 | Covered |
 | ENC-05 | Malformed data key or ciphertext, or a permanent KMS cloud error | Fails as non-retryable without repeated cloud calls for the same version. | U | kms | KMS 3 | Covered |
-| ENC-06 | Publish, including CAS | Encrypts, sets the data key in envelope mode, and retries failed key protection on a later publish. | U | kms | KMS 2 | Covered |
+| ENC-06 | Publish, including CAS | Encrypts, sets the data key in envelope mode, protects the effective key id including the default alias, and retries failed key protection on a later publish. | U | kms | KMS 2 | Covered |
 | ENC-07 | Data written by Java, Go, and Python | Envelope ciphertext, including a leading UTF-8 BOM, decrypts; Node output matches the shared wire format. | W | kms | KMS 2 | Covered |
 | ENC-08 | Failover record | Decrypts with its matching data key; missing envelope key fails. | U | kms | KMS 4 | Covered |
-| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged. | U | kms | KMS 1 | Covered |
+| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged; blank follows Java `StringUtils.isBlank` semantics. | U | kms | KMS 1 | Covered |
 
 ## Naming
 
