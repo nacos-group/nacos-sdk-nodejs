@@ -42,6 +42,7 @@ interface FixtureOptions {
   transport?: ControlledConfigTransport;
   snapshot?: MemorySnapshot;
   namespace?: string;
+  onLocalRead?: (info: LocalReadInfo) => void;
 }
 
 function makePipeline(options: FixtureOptions = {}) {
@@ -59,7 +60,7 @@ function makePipeline(options: FixtureOptions = {}) {
     namespace,
     snapshotKey: (dataId, group) => `${group}/${dataId}`,
     onError: (error) => errors.push(error),
-    onLocalRead: (info) => localReads.push(info),
+    onLocalRead: options.onLocalRead ?? ((info) => localReads.push(info)),
     logger: noop,
     timers: clock,
   });
@@ -155,6 +156,46 @@ describe('ConfigPipeline subscription seeding and first delivery', () => {
       transport.autoRequests.map((request) => request.type),
       ['ConfigQueryRequest'],
     );
+  });
+
+  it('CFG-78: reports a throwing localRead observer without blocking snapshot seed delivery', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { pipeline, transport, snapshot, errors } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    await snapshot.save('g/d', 'cached');
+    const connectionError = new NacosConnectionError('down');
+    transport.autoRespond = () => {
+      throw connectionError;
+    };
+    const received: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(received, ['cached']);
+    assert.deepStrictEqual(errors, [connectionError, observerFailure]);
+  });
+
+  it('CFG-78: reports a throwing localRead observer without blocking failover seed delivery', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { pipeline, snapshot, errors } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    snapshot.setFailover('g/d', 'F');
+    const received: Array<string | null> = [];
+    pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(received, ['F']);
+    assert.deepStrictEqual(errors, [observerFailure]);
   });
 
   it('CFG-64: keeps an entry without a snapshot unknown and does not call the listener', async () => {

@@ -263,6 +263,9 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-73 | Raw config JSON that looks like snapshot metadata | Preserved unchanged through server storage and snapshot fallback, including legacy 2.6.x raw snapshot files. | U | rc | Config 5 | Covered |
 | CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content. Ownership is rechecked before and after snapshot disk I/O: a stale save or delete rolls back the previous raw and sidecar files, the snapshot is served when present, and the error is reported. `close()` during the save also rolls back and rejects. | U | rc | Config 4 | Covered |
 | CFG-75 | Captured push handler runs after `close()` | Acknowledged with its original `requestId` without emitting the public `configChanged` event; no query, state change, closed-stream write, or listener call. | U | rc | Config 6, 10 | Covered |
+| CFG-76 | Snapshot deletion fails for either file | Deleting the raw file or the sidecar restores the previous raw and sidecar pair and reports `SnapshotDeleteError`, so a failed delete leaves the stored record coherent. | U | rc | Config 5 | Covered |
+| CFG-77 | Snapshot sidecar or raw read hits a filesystem error | A missing sidecar falls back silently; any other read error such as `ELOOP` is reported as `SnapshotReadError` while the read still falls back or returns `null`. | U | rc | Config 5 | Covered |
+| CFG-78 | Public `localRead` observer throws | Observer failure is reported through `error`; `getConfig` still returns the local value and a new subscription still receives its first delivery for failover and snapshot seeds. | U | rc | Config 4, 5, 9.5 | Covered |
 
 Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
 layer is covered in CI (`config_pipeline_sync.test.ts` and
