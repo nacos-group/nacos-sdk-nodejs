@@ -53,6 +53,7 @@ interface FixtureOptions {
   namespace?: string;
   snapshotKey?: (dataId: string, group: string) => string;
   clock?: FakeClock;
+  onLocalRead?: (info: LocalReadInfo) => void;
 }
 
 function makePipeline(options: FixtureOptions = {}) {
@@ -71,7 +72,7 @@ function makePipeline(options: FixtureOptions = {}) {
     namespace,
     snapshotKey: options.snapshotKey ?? ((dataId, group) => `${group}/${dataId}`),
     onError: (error) => errors.push(error),
-    onLocalRead: (info) => localReads.push(info),
+    onLocalRead: options.onLocalRead ?? ((info) => localReads.push(info)),
     logger: noop,
     timers: clock,
   });
@@ -363,6 +364,36 @@ describe('ConfigPipeline read path', () => {
     server = new NacosConnectionError('down');
     assert.strictEqual(await pipeline.getConfig('d', 'g'), 'v1');
     assert.strictEqual(localReads[localReads.length - 1].source, 'snapshot');
+  });
+
+  it('CFG-78: stops a throwing localRead observer from failing snapshot fallback', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { transport, snapshot, errors, pipeline } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    await snapshot.save('g/d', 'cached');
+    const connectionError = new NacosConnectionError('down');
+    transport.autoRespond = () => {
+      throw connectionError;
+    };
+
+    assert.strictEqual(await pipeline.getConfig('d', 'g'), 'cached');
+    assert.deepStrictEqual(errors, [connectionError, observerFailure]);
+  });
+
+  it('CFG-78: stops a throwing localRead observer from rejecting failover reads', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { snapshot, errors, pipeline } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    snapshot.setFailover('g/d', 'F');
+
+    assert.strictEqual(await pipeline.getConfig('d', 'g'), 'F');
+    assert.deepStrictEqual(errors, [observerFailure]);
   });
 
   it('LC-06: getConfig and remove reject after close without snapshot, proxy, filter or local-read work', async () => {
