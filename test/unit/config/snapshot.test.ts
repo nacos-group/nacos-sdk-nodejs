@@ -20,6 +20,7 @@ import {
   failoverPaths,
   writeFailoverContent,
   writeFailoverDataKey,
+  writeFailoverGeneration,
   writeFailoverPair,
 } from '../../support/failover_files';
 
@@ -461,6 +462,79 @@ describe('test/snapshot.test.ts', () => {
         () => snapshot.getFailoverRecord(key),
         (error: unknown) => error instanceof Error && error.name === 'FailoverReadError',
       );
+    });
+
+    it('CFG-59: keeps a generation manifest fence when content is absent', async () => {
+      const key = 'pair-manifest-absent-content';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-A', 'EDK-A', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+        manifest: true,
+      });
+      const paths = failoverPaths(cacheDir, key);
+      await fs.unlink(paths.content);
+
+      await assert.rejects(
+        () => snapshot.getFailoverRecord(key),
+        (error: unknown) => error instanceof Error && error.name === 'FailoverReadError',
+      );
+
+      await fs.unlink(paths.generation);
+      assert.strictEqual(await snapshot.getFailoverRecord(key), null);
+    });
+
+    it('CFG-59: does not read a stale key file when content is absent without a manifest', async () => {
+      const key = 'pair-absent-content-stale-key';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-A', 'EDK-A', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+      });
+      const paths = failoverPaths(cacheDir, key);
+      await fs.unlink(paths.content);
+      const originalRead = fs.readFile;
+      let keyReads = 0;
+      mm(fs, 'readFile', function (filepath: string, ...args: unknown[]) {
+        if (filepath === paths.dataKey) {
+          keyReads += 1;
+          const error: NodeJS.ErrnoException = new Error('EACCES: stale key is unreadable');
+          error.code = 'EACCES';
+          return Promise.reject(error);
+        }
+        return originalRead.apply(fs, [filepath, ...args]);
+      });
+
+      assert.strictEqual(await snapshot.getFailoverRecord(key), null);
+      assert.strictEqual(keyReads, 0);
+    });
+
+    it('CFG-59: trims failover keys with Java whitespace semantics only', async () => {
+      const key = 'pair-java-whitespace-key';
+      const content = 'CIPHERTEXT';
+      const nbsp = '\u00a0';
+      const bom = '\ufeff';
+      await writeFailoverContent(cacheDir, key, content, 1000);
+      await writeFailoverDataKey(cacheDir, key, ` \n${nbsp}EDK${bom}`, 2000);
+      await writeFailoverGeneration(cacheDir, key, content, ` \n${nbsp}EDK${bom}`);
+
+      const preserved = await snapshot.getFailoverRecord(key);
+      assert(preserved);
+      assert.strictEqual(preserved.encryptedDataKey, `${nbsp}EDK${bom}`);
+
+      await fs.unlink(failoverPaths(cacheDir, key).generation);
+      await writeFailoverDataKey(cacheDir, key, nbsp, 2000);
+      const nbspOnly = await snapshot.getFailoverRecord(key);
+      assert(nbspOnly);
+      assert.strictEqual(nbspOnly.encryptedDataKey, nbsp);
+
+      await writeFailoverDataKey(cacheDir, key, bom, 2000);
+      const bomOnly = await snapshot.getFailoverRecord(key);
+      assert(bomOnly);
+      assert.strictEqual(bomOnly.encryptedDataKey, bom);
+
+      await writeFailoverDataKey(cacheDir, key, ' \n\t ', 2000);
+      const blank = await snapshot.getFailoverRecord(key);
+      assert(blank);
+      assert.strictEqual('encryptedDataKey' in blank, false);
     });
   });
 });

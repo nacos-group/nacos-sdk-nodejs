@@ -327,6 +327,24 @@ describe('ConfigPipeline read path', () => {
     });
   });
 
+  it('CFG-59: getConfig rejects a failover read error without snapshot or server fallback', async () => {
+    const { transport, snapshot, localReads, errors, pipeline } = makePipeline();
+    await snapshot.save('g/d', 'SNAP');
+    const readError = Object.assign(new Error('EIO: failover unreadable'), {
+      name: 'FailoverReadError',
+    });
+    snapshot.getFailoverRecord = async () => {
+      throw readError;
+    };
+
+    await assert.rejects(pipeline.getConfig('d', 'g'), (error: unknown) => error === readError);
+
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.deepStrictEqual(localReads, []);
+    assert.deepStrictEqual(errors, []);
+  });
+
   it('CFG-43: reports the content source to filters for failover, server and snapshot reads', async () => {
     const { transport, snapshot, pipeline } = makePipeline();
     const sources: Array<string | undefined> = [];

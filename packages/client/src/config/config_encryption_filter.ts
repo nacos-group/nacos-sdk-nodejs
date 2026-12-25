@@ -21,6 +21,7 @@ import { resolveAliyunCredentialsAsync } from '../auth/config_auth';
 import { Configuration } from './configuration';
 import { ClientOptions, IConfiguration } from './interface';
 import type { ConfigFilter, ConfigFilterContext } from './config_filter';
+import { isJavaBlank } from './java_whitespace';
 
 const fs = require('mz/fs');
 
@@ -154,30 +155,6 @@ function aesAlgorithmForKeyBytes(keyLength: number): string {
 }
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-
-// Matches Java Character.isWhitespace(char) used by Nacos StringUtils.isBlank.
-function isJavaWhitespaceCodeUnit(code: number): boolean {
-  return (
-    (code >= 0x0009 && code <= 0x000d) ||
-    (code >= 0x001c && code <= 0x0020) ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x2006) ||
-    (code >= 0x2008 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x205f ||
-    code === 0x3000
-  );
-}
-
-function isJavaBlank(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    if (!isJavaWhitespaceCodeUnit(value.charCodeAt(i))) {
-      return false;
-    }
-  }
-  return true;
-}
 
 function trimmedKmsOption(value: unknown): string | undefined {
   if (typeof value !== 'string') {

@@ -23,6 +23,7 @@ import {
   SnapshotRecord,
 } from './interface';
 import { encodeSnapshotRecord, decodeSnapshotRecord } from './snapshot_record';
+import { trimJavaWhitespace } from './java_whitespace';
 import * as crypto from 'crypto';
 import * as path from 'path';
 import * as assert from 'assert';
@@ -220,9 +221,15 @@ export class Snapshot extends Base implements ISnapshot {
           continue;
         }
         if (!second.content.present) {
+          if (hasGeneration) {
+            lastError = new Error(
+              `failover content for key=${key} is absent while its generation manifest is present`,
+            );
+            continue;
+          }
           return null;
         }
-        const trimmedKey = second.key.present ? second.key.content.trim() : '';
+        const trimmedKey = second.key.present ? trimJavaWhitespace(second.key.content) : '';
         const encryptedDataKey = trimmedKey.length > 0 ? trimmedKey : undefined;
         if (hasGeneration && generationAfter !== null) {
           const keyHash = encryptedDataKey ? failoverHash(encryptedDataKey) : null;
@@ -264,6 +271,9 @@ export class Snapshot extends Base implements ISnapshot {
     keyPath: string,
   ): Promise<{ content: FailoverFileState; key: FailoverFileState }> {
     const content = await this.readFailoverFileState(contentPath);
+    if (!content.present) {
+      return { content, key: { present: false, content: '', mtime: null } };
+    }
     const key = await this.readFailoverFileState(keyPath);
     return { content, key };
   }

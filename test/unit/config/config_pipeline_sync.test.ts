@@ -62,6 +62,7 @@ interface TestEntryState {
   consistentWithServer: boolean;
   usingFailover: boolean;
   failoverRecoveryPending: boolean;
+  failoverReadPending: boolean;
   failoverMtime: number | null;
   listenMd5: string | null;
   listeners: Array<{ fn: ConfigListener; deliveredMd5: string | null }>;
@@ -478,6 +479,175 @@ describe('ConfigPipeline sync, failover transitions, connection signals and time
     await respondPending(env.transport, 'ConfigQueryRequest', { resultCode: 200, content: 'v1' });
     await confirmListen(env, rawContentMd5('v1'));
     assert.deepStrictEqual(received, ['v1', 'v1']);
+  });
+
+  it('CFG-59: a failover read error fences an unknown entry from server and snapshot fallback', async () => {
+    const snapshot = new MemorySnapshot();
+    await snapshot.save('g/d', 'SNAP');
+    const originalFailover = snapshot.getFailoverRecord.bind(snapshot);
+    let failoverError: Error | null = Object.assign(new Error('EIO: failover unreadable'), {
+      name: 'FailoverReadError',
+    });
+    snapshot.getFailoverRecord = async (key) => {
+      if (failoverError && key === 'g/d') throw failoverError;
+      return originalFailover(key);
+    };
+    const env = makePipeline({ snapshot });
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    const entry = entryOf(env.pipeline);
+    assert.strictEqual(entry.failoverReadPending, true);
+    assert.strictEqual(entry.record, null);
+    assert.deepStrictEqual(received, []);
+    assert.deepStrictEqual(env.errors, [failoverError]);
+    assert.strictEqual(env.transport.requests.length, 0);
+    assert.strictEqual(env.transport.autoRequests.length, 0);
+
+    await internalOf(env.pipeline).periodicCheck();
+    await flush();
+    assert.strictEqual(entry.failoverReadPending, true);
+    assert.strictEqual(env.errors.length, 2);
+    assert.strictEqual(env.errors[1], failoverError);
+    assert.strictEqual(env.transport.requests.length, 0);
+
+    const ack = await env.transport.push({
+      dataId: 'd',
+      group: 'g',
+      tenant: 'public',
+    });
+    assert.strictEqual(ack.resultCode, 200);
+    await flush();
+    await internalOf(env.pipeline).fullSync();
+    await flush();
+    assert.strictEqual(env.transport.requests.length, 0);
+
+    env.transport.disconnect();
+    await flush();
+    env.transport.connect();
+    await flush();
+    assert.strictEqual(entry.failoverReadPending, true);
+    assert.strictEqual(env.errors.length, 3);
+    assert.strictEqual(env.transport.requests.length, 0);
+
+    snapshot.setFailover('g/d', 'F', 1);
+    failoverError = null;
+    await internalOf(env.pipeline).periodicCheck();
+    await flush();
+    assert.deepStrictEqual(received, ['F']);
+    assert.strictEqual(entry.failoverReadPending, false);
+    assert.strictEqual(entry.usingFailover, true);
+    assert.strictEqual(env.transport.requests.length, 0);
+    assert.deepStrictEqual(env.errors.slice(3), []);
+  });
+
+  it('CFG-59: a failover read error fences pending recovery while preserving the failover value', async () => {
+    const snapshot = new MemorySnapshot();
+    const env = makePipeline({ snapshot });
+    const received: Array<string | null> = [];
+    await subscribeAndConfirm(
+      env,
+      (content) => {
+        received.push(content);
+      },
+      'S',
+    );
+    snapshot.setFailover('g/d', 'F', 1);
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.deepStrictEqual(received, ['S', 'F']);
+    const entry = entryOf(env.pipeline);
+    assert.strictEqual(entry.usingFailover, true);
+
+    snapshot.removeFailover('g/d');
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    const down = new NacosConnectionError('server down');
+    await failPending(env.transport, 'ConfigQueryRequest', down);
+    assert.strictEqual(entry.failoverRecoveryPending, true);
+    assert.deepStrictEqual(received, ['S', 'F']);
+    assert.deepStrictEqual(env.errors, [down]);
+
+    const originalFailover = snapshot.getFailoverRecord.bind(snapshot);
+    const readError = Object.assign(new Error('EACCES: failover unreadable'), {
+      name: 'FailoverReadError',
+    });
+    let failRead = true;
+    snapshot.getFailoverRecord = async (key) => {
+      if (failRead && key === 'g/d') throw readError;
+      return originalFailover(key);
+    };
+    const requestsBefore = env.transport.requests.length;
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    assert.strictEqual(entry.failoverReadPending, true);
+    assert.strictEqual(env.transport.requests.length, requestsBefore);
+    assert.deepStrictEqual(received, ['S', 'F']);
+    assert.deepStrictEqual(env.errors, [down, readError]);
+
+    const ack = await env.transport.push({
+      dataId: 'd',
+      group: 'g',
+      tenant: 'public',
+    });
+    assert.strictEqual(ack.resultCode, 200);
+    await flush();
+    await internalOf(env.pipeline).fullSync();
+    await flush();
+    assert.strictEqual(env.transport.requests.length, requestsBefore);
+
+    failRead = false;
+    await tick(env.clock, CONFIG_PERIODIC_CHECK_INTERVAL_MS);
+    const recoveryIndex = pendingIndex(env.transport, 'ConfigQueryRequest');
+    env.transport.respond(recoveryIndex, { resultCode: 200, content: 'S' });
+    await flush();
+    assert.deepStrictEqual(received, ['S', 'F', 'S']);
+    await confirmListen(env, rawContentMd5('S'));
+    assert.strictEqual(entry.failoverReadPending, false);
+    assert.strictEqual(entry.failoverRecoveryPending, false);
+    assert.strictEqual(entry.consistentWithServer, true);
+  });
+
+  it('CFG-59: a failover read error does not stop other entries syncing', async () => {
+    const snapshot = new MemorySnapshot();
+    const originalFailover = snapshot.getFailoverRecord.bind(snapshot);
+    const readError = Object.assign(new Error('EIO: failover unreadable'), {
+      name: 'FailoverReadError',
+    });
+    snapshot.getFailoverRecord = async (key) => {
+      if (key === 'g/d') throw readError;
+      return originalFailover(key);
+    };
+    const env = makePipeline({ snapshot });
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe('d', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+    env.pipeline.subscribe('other', 'g', (content) => {
+      received.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(env.errors, [readError]);
+    assert.deepStrictEqual(received, []);
+    const queries = env.transport.requests.filter(
+      (request) => request.type === 'ConfigQueryRequest',
+    );
+    assert.strictEqual(queries.length, 1);
+    assert.deepStrictEqual(queries[0].message, {
+      dataId: 'other',
+      group: 'g',
+      tenant: 'public',
+    });
+    env.transport.respond(env.transport.requests.indexOf(queries[0]), {
+      resultCode: 200,
+      content: 'OTHER',
+    });
+    await flush();
+    assert.deepStrictEqual(received, ['OTHER']);
+    assert.strictEqual(entryOf(env.pipeline, 'd@@g').failoverReadPending, true);
+    assert.strictEqual(entryOf(env.pipeline, 'other@@g').failoverReadPending, false);
   });
 
   it('CFG-15: failover entries ignore periodic checks, full sync and pushes', async () => {

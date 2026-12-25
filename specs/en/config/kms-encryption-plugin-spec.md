@@ -83,7 +83,9 @@ The pipeline reads the failover record as a pair, like a snapshot:
 
 - Content: `<cacheDir>/failover/<key>`.
 - Matching `encryptedDataKey`: `<cacheDir>/encrypted-data-key/failover/<key>`, holding
-  the raw key string. Surrounding whitespace is ignored. This mirrors Java
+  the raw key string. Surrounding whitespace follows the same Java `StringUtils.isBlank`
+  semantics as the rest of the plugin: only `Character.isWhitespace` characters are
+  trimmed, so a non-breaking space or BOM remains key content. This mirrors Java
   `LocalEncryptedDataKeyProcessor`, which stores the failover data key in its own file.
 
 A missing key file is simply a record without `encryptedDataKey`. In envelope mode that
@@ -96,7 +98,10 @@ The pipeline reads both files twice per attempt, checks an optional generation m
 before and after, and retries a bounded number of times, as specified in
 [Config Pipeline Spec section 5](./config-pipeline-spec.md). A transient non-`ENOENT` read
 error is retried and then thrown as `FailoverReadError`; it is never recorded as a missing
-key. A stable pair is required before the filter sees the record. For strict pairing across
+key. When content is absent and no manifest exists, the reader returns `null` without
+reading a stale key file; while the manifest is present, absent content is rejected or
+retried instead of becoming an absent record. A stable pair is required before the filter
+sees the record. For strict pairing across
 two independent writes, a coordinated writer writes both files in either order and then
 atomically replaces `<cacheDir>/failover-generation/<key>` last. That manifest uses marker
 `__nacos_failover_generation_v1__: 1` and SHA-256 hashes of the raw content and trimmed key
@@ -105,6 +110,11 @@ pairs are never delivered; the reader retries until the files and manifest agree
 two-file layout remains compatible: completed updates during a read are detected by the
 double read, but a paused uncoordinated writer cannot be strictly fenced without the
 manifest.
+
+A subscription that encounters a failover read error reports it, keeps its last delivered
+value, and fences that entry from server/snapshot fallback, queries, listens, and pushes
+until a later read resolves or confirms absence, as specified in
+[Config Pipeline Spec section 5](./config-pipeline-spec.md). Other entries continue.
 
 ## 4. KMS Failure Policy
 

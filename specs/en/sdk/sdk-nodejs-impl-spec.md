@@ -53,7 +53,8 @@ Config public types are `ClientOptions`, `CommonInputOptions`, `UnitOptions`,
 `ConfigCredentialsResult`, `ConfigCredentialsProvider`, `ConfigHttpRequestOptions`,
 `ConfigHttpResponse`, `ConfigHttpClient`, `ConfigHttpAgentOptions`, `ConfigHttpAgent`,
 `ConfigResponseDecoder`, `ConfigEncryptionFilterOptions`, `IKmsClient`,
-`KmsClientFactory`, `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`. Config
+`KmsCallOptions`, `KmsClientFactory`, `KmsDataKey`, `KmsKeyMetadata`, and
+`KmsKeyDescription`. Config
 encryption also exports `ConfigEncryptionFilter`,
 `AliyunKmsClient`, `ConfigEncryptionError`, and `CipherDataKeyMissingError`; the rules
 are in the [KMS Encryption Plugin Spec](../config/kms-encryption-plugin-spec.md).

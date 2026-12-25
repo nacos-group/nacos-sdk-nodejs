@@ -24,12 +24,34 @@ export function failoverHash(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
+function isJavaWhitespaceCodeUnit(code: number): boolean {
+  return (
+    (code >= 0x0009 && code <= 0x000d) ||
+    (code >= 0x001c && code <= 0x0020) ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x2006) ||
+    (code >= 0x2008 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function trimJavaWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isJavaWhitespaceCodeUnit(value.charCodeAt(start))) start += 1;
+  while (end > start && isJavaWhitespaceCodeUnit(value.charCodeAt(end - 1))) end -= 1;
+  return value.slice(start, end);
+}
+
 export function encodeFailoverGeneration(content: string, encryptedDataKey?: string): string {
-  const trimmedKey = encryptedDataKey?.trim();
+  const trimmedKey = encryptedDataKey === undefined ? '' : trimJavaWhitespace(encryptedDataKey);
   return JSON.stringify({
     [FAILOVER_GENERATION_MARKER]: 1,
     contentHash: failoverHash(content),
-    encryptedDataKeyHash: trimmedKey ? failoverHash(trimmedKey) : null,
+    encryptedDataKeyHash: trimmedKey.length > 0 ? failoverHash(trimmedKey) : null,
   });
 }
 
