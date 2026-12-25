@@ -183,4 +183,97 @@ describe('public config client encryption filter wiring', () => {
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it('ENC-05, ENC-06: blank KMS provider output rejects publish and CAS before any write and keeps the previous value readable', async () => {
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-encryption-public-'));
+    mm(RpcClient.prototype, 'connect', async () => {});
+    const kms = new KmsStub();
+    const client = new NacosConfigClient({
+      serverAddr: '127.0.0.1:8848',
+      transport: 'grpc',
+      cacheDir,
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    client.on('error', () => {
+      /* failures are asserted through explicit calls */
+    });
+    try {
+      await client.ready();
+      const transport = transportOf(client);
+      const dataId = 'cipher-kms-aes-128-public-blank';
+      const group = 'DEFAULT_GROUP';
+      const store = new Map<string, { content: string; encryptedDataKey?: string }>();
+      const publishRequests: unknown[] = [];
+      mm(transport, 'request', async (message: unknown, type: string) => {
+        if (type === 'ConfigPublishRequest') {
+          const request = message as {
+            dataId?: string;
+            content?: string;
+            additionMap?: Record<string, string>;
+          };
+          publishRequests.push(request);
+          const encryptedDataKey = request.additionMap?.encryptedDataKey;
+          store.set(request.dataId ?? '', {
+            content: request.content ?? '',
+            ...(encryptedDataKey ? { encryptedDataKey } : {}),
+          });
+          return { resultCode: 200 };
+        }
+        if (type === 'ConfigQueryRequest') {
+          const request = message as { dataId?: string };
+          const record = store.get(request.dataId ?? '');
+          if (!record) {
+            return { resultCode: 500, errorCode: 300, message: 'not exist' };
+          }
+          return {
+            resultCode: 200,
+            content: record.content,
+            ...(record.encryptedDataKey ? { encryptedDataKey: record.encryptedDataKey } : {}),
+          };
+        }
+        if (type === 'ConfigBatchListenRequest') {
+          return { resultCode: 200, changedConfigs: [] };
+        }
+        throw new Error(`unexpected request ${type}`);
+      });
+      mm(transport, 'isConnected', () => true);
+      client.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+
+      assert.strictEqual(await client.publishSingle(dataId, group, 'previous=value'), true);
+      assert.strictEqual(publishRequests.length, 1);
+
+      const validKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+      kms.generateDataKeyOverride = async () => ({
+        plaintext: validKey.plaintext,
+        ciphertextBlob: ' \t\u3000',
+      });
+      const isBlankProviderError = (error: unknown) =>
+        error instanceof ConfigEncryptionError && error.retryable === false;
+
+      await assert.rejects(
+        () => client.publishSingle(dataId, group, 'overwrite=envelope'),
+        isBlankProviderError,
+      );
+      assert.strictEqual(publishRequests.length, 1);
+      assert.strictEqual(await client.getConfig(dataId, group), 'previous=value');
+
+      await assert.rejects(
+        () => client.publishConfigCas(dataId, group, 'overwrite=cas', 'expected-md5'),
+        isBlankProviderError,
+      );
+      assert.strictEqual(publishRequests.length, 1);
+      assert.strictEqual(await client.getConfig(dataId, group), 'previous=value');
+
+      kms.encryptOverride = async () => '\u3000 \n';
+      await assert.rejects(
+        () => client.publishSingle('cipher-direct-public-blank', group, 'overwrite=direct'),
+        isBlankProviderError,
+      );
+      assert.strictEqual(publishRequests.length, 1);
+      assert.strictEqual(await client.getConfig(dataId, group), 'previous=value');
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -16,6 +16,12 @@
  */
 import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { createDefaultConfiguration } from '../../support/config';
+import {
+  failoverPaths,
+  writeFailoverContent,
+  writeFailoverDataKey,
+  writeFailoverPair,
+} from '../../support/failover_files';
 
 const fs = require('mz/fs');
 const path = require('path');
@@ -322,6 +328,139 @@ describe('test/snapshot.test.ts', () => {
       assert.strictEqual(await snapshot.getFailoverRecord(key), null);
       assert.strictEqual(await snapshot.getFailover(key), null);
       assert.strictEqual(await snapshot.getFailoverMtime(key), null);
+    });
+
+    it('CFG-59: detects content and key changes even when timestamps are unchanged', async () => {
+      const key = 'pair-preserved-mtime';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-A', 'EDK-A', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+      });
+      const first = await snapshot.getFailoverRecord(key);
+      assert(first);
+      assert.strictEqual(first.content, 'CIPHERTEXT-A');
+      assert.strictEqual(first.encryptedDataKey, 'EDK-A');
+      assert.strictEqual(first.mtime, 1000);
+
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-B', 'EDK-B', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+      });
+      const contentChanged = await snapshot.getFailoverRecord(key);
+      assert(contentChanged);
+      assert.strictEqual(contentChanged.content, 'CIPHERTEXT-B');
+      assert.strictEqual(contentChanged.encryptedDataKey, 'EDK-B');
+      assert.strictEqual(contentChanged.mtime, 1000);
+      assert.notStrictEqual(contentChanged.changeToken, first.changeToken);
+
+      await writeFailoverDataKey(cacheDir, key, 'EDK-C', 2000);
+      const keyChanged = await snapshot.getFailoverRecord(key);
+      assert(keyChanged);
+      assert.strictEqual(keyChanged.content, 'CIPHERTEXT-B');
+      assert.strictEqual(keyChanged.encryptedDataKey, 'EDK-C');
+      assert.strictEqual(keyChanged.mtime, 1000);
+      assert.notStrictEqual(keyChanged.changeToken, contentChanged.changeToken);
+    });
+
+    it('CFG-59: retries transient key read errors and rejects instead of recording a missing key', async () => {
+      const key = 'pair-transient-eio';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT', 'EDK-1', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+      });
+      const paths = failoverPaths(cacheDir, key);
+      const originalRead = fs.readFile;
+      let failKeyReads = 1;
+      mm(fs, 'readFile', function (filepath: string, ...args: unknown[]) {
+        if (filepath === paths.dataKey && failKeyReads > 0) {
+          failKeyReads -= 1;
+          const error: NodeJS.ErrnoException = new Error('EIO: transient key read failure');
+          error.code = 'EIO';
+          return Promise.reject(error);
+        }
+        return originalRead.apply(fs, [filepath, ...args]);
+      });
+
+      const retried = await snapshot.getFailoverRecord(key);
+      assert(retried);
+      assert.strictEqual(retried.content, 'CIPHERTEXT');
+      assert.strictEqual(retried.encryptedDataKey, 'EDK-1');
+
+      failKeyReads = Number.MAX_SAFE_INTEGER;
+      await assert.rejects(
+        () => snapshot.getFailoverRecord(key),
+        (error: unknown) => error instanceof Error && error.name === 'FailoverReadError',
+      );
+
+      mm.restore();
+      const recovered = await snapshot.getFailoverRecord(key);
+      assert(recovered);
+      assert.strictEqual(recovered.encryptedDataKey, 'EDK-1');
+    });
+
+    it('CFG-59: retries a pair that changes across the read and rejects an unstable mixed pair', async () => {
+      const key = 'pair-changing-read';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-A', 'EDK-A', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+      });
+      const paths = failoverPaths(cacheDir, key);
+      const originalRead = fs.readFile;
+      let switched = false;
+      mm(fs, 'readFile', async function (filepath: string, ...args: unknown[]) {
+        const result = await originalRead.apply(fs, [filepath, ...args]);
+        if (filepath === paths.content && !switched) {
+          switched = true;
+          await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-B', 'EDK-B', {
+            contentMtime: 1000,
+            keyMtime: 2000,
+          });
+        }
+        return result;
+      });
+
+      const record = await snapshot.getFailoverRecord(key);
+      assert(record);
+      assert.strictEqual(record.content, 'CIPHERTEXT-B');
+      assert.strictEqual(record.encryptedDataKey, 'EDK-B');
+      mm.restore();
+
+      let flip = 0;
+      mm(fs, 'readFile', function (filepath: string, ...args: unknown[]) {
+        if (filepath === paths.content) {
+          flip += 1;
+          return Promise.resolve(`C${flip}`);
+        }
+        if (filepath === paths.dataKey) {
+          flip += 1;
+          return Promise.resolve(`K${flip}`);
+        }
+        return originalRead.apply(fs, [filepath, ...args]);
+      });
+      await assert.rejects(
+        () => snapshot.getFailoverRecord(key),
+        (error: unknown) => error instanceof Error && error.name === 'FailoverReadError',
+      );
+    });
+
+    it('CFG-59: uses an optional generation manifest as a strict pair fence', async () => {
+      const key = 'pair-generation-fence';
+      await writeFailoverPair(cacheDir, key, 'CIPHERTEXT-A', 'EDK-A', {
+        contentMtime: 1000,
+        keyMtime: 2000,
+        manifest: true,
+      });
+      const fenced = await snapshot.getFailoverRecord(key);
+      assert(fenced);
+      assert.strictEqual(fenced.content, 'CIPHERTEXT-A');
+      assert.strictEqual(fenced.encryptedDataKey, 'EDK-A');
+
+      await writeFailoverContent(cacheDir, key, 'CIPHERTEXT-B', 1000);
+      await writeFailoverDataKey(cacheDir, key, 'EDK-B', 2000);
+      await assert.rejects(
+        () => snapshot.getFailoverRecord(key),
+        (error: unknown) => error instanceof Error && error.name === 'FailoverReadError',
+      );
     });
   });
 });

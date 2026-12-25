@@ -739,7 +739,11 @@ function verifyMissingEncryptionDependency(projectDir) {
     assert.equal(filter.name, 'config-encryption');
     assert.equal(filter.order, 0);
     filter.close();
-    const kms = new config.AliyunKmsClient({ accessKey: 'ak-package', secretKey: 'sk-package' });
+    const kms = new config.AliyunKmsClient({
+      accessKey: 'ak-package',
+      secretKey: 'sk-package',
+      kmsRegionId: 'cn-hangzhou',
+    });
     const encryption = new config.ConfigEncryptionFilter({ kmsClient: kms });
     const ctx = {
       dataId: 'cipher-direct-package',

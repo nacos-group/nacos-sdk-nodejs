@@ -49,7 +49,13 @@ So a missing `encryptedDataKey` is a fault only in envelope mode. In direct mode
 expected.
 
 On publish, the plugin encrypts the content, and in envelope mode sets `encryptedDataKey`.
-The pipeline sends both unchanged.
+The pipeline sends both unchanged. Provider output is validated with the same Java blank
+semantics before the publish context is updated: an envelope `GenerateDataKey` result with
+a blank `ciphertextBlob`, or a direct `Encrypt` result that is blank, fails as a
+non-retryable `ConfigEncryptionError`. The built-in `AliyunKmsClient` applies the same
+check to its SDK responses. Blank user input still passes through unchanged, as described
+in section 1. Publish and CAS therefore fail before any server write and the previous
+configuration remains readable.
 
 In envelope mode:
 
@@ -81,10 +87,24 @@ The pipeline reads the failover record as a pair, like a snapshot:
   `LocalEncryptedDataKeyProcessor`, which stores the failover data key in its own file.
 
 A missing key file is simply a record without `encryptedDataKey`. In envelope mode that
-is an error; in direct mode it is expected. A change to either the failover content file
-or its data key file is a failover change for subscriptions, so adding or fixing the key
-starts a fresh decryption attempt without touching the content file. Removing only the
-key file is also a change: an envelope record then fails with a missing key.
+is an error; in direct mode it is expected. A change to the actual content or the trimmed
+optional data key, including adding, fixing, or removing the key file, is a failover change
+for subscriptions, even when both files keep their previous mtimes. Adding or fixing the key
+therefore starts a fresh decryption attempt without touching the content file.
+
+The pipeline reads both files twice per attempt, checks an optional generation manifest
+before and after, and retries a bounded number of times, as specified in
+[Config Pipeline Spec section 5](./config-pipeline-spec.md). A transient non-`ENOENT` read
+error is retried and then thrown as `FailoverReadError`; it is never recorded as a missing
+key. A stable pair is required before the filter sees the record. For strict pairing across
+two independent writes, a coordinated writer writes both files in either order and then
+atomically replaces `<cacheDir>/failover-generation/<key>` last. That manifest uses marker
+`__nacos_failover_generation_v1__: 1` and SHA-256 hashes of the raw content and trimmed key
+(`null` when absent or blank). While the manifest is present, partial updates and mismatched
+pairs are never delivered; the reader retries until the files and manifest agree. The legacy
+two-file layout remains compatible: completed updates during a read are detected by the
+double read, but a paused uncoordinated writer cannot be strictly fenced without the
+manifest.
 
 ## 4. KMS Failure Policy
 
@@ -144,8 +164,9 @@ error that carries the same `retryable` property. The pipeline uses
 | --- | --- |
 | Envelope record without `encryptedDataKey` | `false` |
 | Malformed `encryptedDataKey` or ciphertext | `false` |
+| Blank provider EDK (`GenerateDataKey.ciphertextBlob`) or blank direct `Encrypt` result | `false` |
 | Permanent KMS service error: invalid input, authentication, permission, unsupported operation, or a missing, disabled, or pending key | `false` |
-| Missing credentials or KMS client configuration | `false` |
+| Missing credentials or KMS client configuration, including neither an endpoint nor an explicit/fallback region for the built-in client | `false` |
 | KMS unavailable, throttled, or timed out | `true` |
 | KMS internal or service-unavailable failure | `true` |
 
@@ -171,13 +192,18 @@ the bridge packages:
   order `0`.
 - `AliyunKmsClient`: the default `IKmsClient` backed by the optional
   `@alicloud/kms20160120` package, required lazily only when a KMS call is made. It reuses
-  the SDK's Alibaba Cloud credential resolution, reuses one SDK client across concurrent
+  the SDK's Alibaba Cloud credential resolution. After credentials resolve, it requires a
+  trimmed `kmsEndpoint` or a trimmed `kmsRegionId`/resolved `signatureRegionId`; if neither
+  is available it fails once with a non-retryable `ConfigEncryptionError` before loading or
+  constructing the SDK client. Region-only and endpoint-only configurations are both valid.
+  It reuses one SDK client across concurrent
   calls that resolve the same credentials, rebuilds its client when resolved credentials or
   endpoint settings change, closes the replaced client best-effort, and retries each
   operation up to three times within a 3000 ms overall deadline. Each attempt is bounded by
   the remaining deadline and has its own abort
   signal, so a timed-out or aborted credential/CA wait cannot construct a client or send a
-  request after the attempt ends.
+  request after the attempt ends. Plain configs and injected `kmsClient`/`kmsClientFactory`
+  clients do not require region or endpoint settings.
 - `ConfigEncryptionError` and `CipherDataKeyMissingError`.
 - Types `IKmsClient`, `KmsCallOptions`, `KmsClientFactory`, `ConfigEncryptionFilterOptions`,
   `KmsDataKey`, `KmsKeyMetadata`, and `KmsKeyDescription`.

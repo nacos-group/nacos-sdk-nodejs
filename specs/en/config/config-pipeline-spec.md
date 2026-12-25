@@ -156,9 +156,32 @@ Differences from Java:
 - Failover content is read as a paired record too: the content file at
   `<cacheDir>/failover/<key>`, and an optional raw `encryptedDataKey` file at
   `<cacheDir>/encrypted-data-key/failover/<key>`, mirroring Java's failover data key
-  file. A missing key file means the record has no data key. The failover change value
-  includes both files' mtimes, so adding, changing, or removing the key file is a
-  failover change even when the content file is unchanged.
+  file. A missing key file means the record has no data key. The failover change token
+  is derived from the actual content and the trimmed optional data key, including key-file
+  presence, not from timestamps or mtimes. Adding, changing, removing, or fixing the key
+  file is therefore a failover change even when content and mtimes are unchanged.
+- A failover pair is read twice per attempt, with an optional generation manifest read
+  before and after. The reader retries a bounded number of times and accepts only a
+  stable pair whose manifest, if present, is unchanged and matches the content and key
+  hashes. A content or key change between reads, a changed manifest, or a manifest hash
+  mismatch is retried; if the pair does not stabilize, the read throws
+  `FailoverReadError` and returns no mixed version.
+- A non-`ENOENT` failover read error is retried and, if persistent, throws
+  `FailoverReadError` instead of treating the key as absent. An absent content file
+  (`ENOENT` or a non-file path) still returns `null`. `getConfig` rejects on a failover
+  read error and does not fall back to snapshot or server. A periodic/full-sync check
+  reports the error for that entry, preserves its delivered state, and retries the read
+  on the next check; other entries continue to be checked.
+- For strict pairing across two independent writes, a coordinated writer may publish an
+  optional generation manifest at `<cacheDir>/failover-generation/<key>`. The manifest is
+  a JSON object with marker `__nacos_failover_generation_v1__: 1`, `contentHash` (SHA-256
+  of the raw content UTF-8), and `encryptedDataKeyHash` (SHA-256 of the trimmed key UTF-8
+  or `null` when absent or blank). The writer writes both files in either order and
+  atomically replaces the manifest last. While the manifest is present, a paused partial
+  update or a mismatched pair is rejected or retried until the files and manifest agree.
+  The legacy two-file layout without a manifest remains compatible: a double read catches
+  updates that complete during the read, but cannot strictly fence a paused uncoordinated
+  writer that leaves a stable mixed pair between writes.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -174,7 +197,7 @@ defines what Config does with those signals.
 | Disconnect | Mark every entry not consistent with the server, clear its listen md5, and invalidate in-flight listen and query results from the old connection. |
 | Connect | Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover, with their current `md5`, unless the transport is disconnected. |
 | Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
-| Periodic check, every 5 seconds | Check failover files. Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
+| Periodic check, every 5 seconds | Check failover files. A failover read failure reports the error for that entry and preserves its delivered state; the next check retries the read. Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
 | Full sync, every 3 minutes | Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
 | `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch or after `close()`; it has no pipeline effect and is not forwarded as a public `configChanged` event. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
 | `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |

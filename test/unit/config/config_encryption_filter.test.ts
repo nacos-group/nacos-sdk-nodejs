@@ -769,6 +769,33 @@ describe('ConfigEncryptionFilter', () => {
       );
     });
 
+    it('ENC-05, ENC-06: rejects Java-blank KMS GenerateDataKey and Encrypt outputs without writing', async () => {
+      for (const blank of [' ', '\t\n', '\u001c', '\u3000']) {
+        const kms = new FakeKmsClient();
+        const valid = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+        kms.generateDataKey = async () => ({
+          plaintext: valid.plaintext,
+          ciphertextBlob: blank,
+        });
+        const envelope = publishContext('cipher-kms-aes-128-blank-edk', 'secret');
+        await assert.rejects(
+          () => newFilter(kms).onPublish!(envelope),
+          (error: unknown) => error instanceof ConfigEncryptionError && error.retryable === false,
+        );
+        assert.strictEqual(envelope.content, 'secret');
+        assert.strictEqual('encryptedDataKey' in envelope, false);
+
+        const directKms = new FakeKmsClient();
+        directKms.encrypt = async () => blank;
+        const direct = publishContext('cipher-blank-ciphertext', 'secret');
+        await assert.rejects(
+          () => newFilter(directKms).onPublish!(direct),
+          (error: unknown) => error instanceof ConfigEncryptionError && error.retryable === false,
+        );
+        assert.strictEqual(direct.content, 'secret');
+      }
+    });
+
     it('ENC-06: protects the configured key best-effort on publish and never fails the publish', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms, { kmsKeyId: 'alias/my-key' });
@@ -1110,6 +1137,39 @@ describe('ConfigEncryptionFilter', () => {
           /@alicloud\/kms20160120/.test(error.message),
       );
       assert.strictEqual(loads, 1);
+    });
+
+    it('ENC-05, ENC-06: rejects Java-blank KMS SDK Encrypt and GenerateDataKey outputs once without retry', async () => {
+      let encryptCalls = 0;
+      let generateCalls = 0;
+      installFakeKmsSdk({
+        encrypt: async () => {
+          encryptCalls += 1;
+          return { body: { ciphertextBlob: ' \t\u3000' } };
+        },
+        generateDataKey: async () => {
+          generateCalls += 1;
+          return {
+            body: {
+              plaintext: Buffer.alloc(16, 1).toString('base64'),
+              ciphertextBlob: '\n\u3000 ',
+            },
+          };
+        },
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+
+      await assert.rejects(
+        () => kms.encrypt('secret'),
+        (error: unknown) => error instanceof ConfigEncryptionError && error.retryable === false,
+      );
+      assert.strictEqual(encryptCalls, 1);
+
+      await assert.rejects(
+        () => kms.generateDataKey('alias/custom', 'AES_128'),
+        (error: unknown) => error instanceof ConfigEncryptionError && error.retryable === false,
+      );
+      assert.strictEqual(generateCalls, 1);
     });
 
     it('rejects missing credentials as a non-retryable configuration failure', async () => {
@@ -1624,6 +1684,123 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(config.type, 'access_key');
       assert(typeof config.readTimeout === 'number' && config.readTimeout > 0);
       assert(typeof config.connectTimeout === 'number' && config.connectTimeout > 0);
+    });
+
+    it('rejects missing KMS region and endpoint once as non-retryable after credential resolution', async () => {
+      let calls = 0;
+      const fake = installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          return { body: { plaintext: 'value' } };
+        },
+      });
+      const kms = new AliyunKmsClient({ accessKey: 'ak-test', secretKey: 'sk-test' });
+
+      await assert.rejects(
+        () => kms.decrypt('edk-x'),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          /kmsRegionId/.test(error.message) &&
+          /kmsEndpoint/.test(error.message),
+      );
+      assert.strictEqual(fake.ctorConfigs.length, 0);
+      assert.strictEqual(calls, 0);
+    });
+
+    it('accepts region-only, endpoint-only, and resolved signature-region KMS configuration', async () => {
+      const fakeRegion = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+      });
+      const regionOnly = new AliyunKmsClient({
+        accessKey: 'ak-test',
+        secretKey: 'sk-test',
+        kmsRegionId: ' cn-hangzhou ',
+      });
+      assert.strictEqual(await regionOnly.decrypt('edk-x'), 'value');
+      assert.strictEqual(fakeRegion.ctorConfigs[0].regionId, 'cn-hangzhou');
+      assert.strictEqual('endpoint' in fakeRegion.ctorConfigs[0], false);
+      mm.restore();
+
+      const fakeEndpoint = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+      });
+      const endpointOnly = new AliyunKmsClient({
+        accessKey: 'ak-test',
+        secretKey: 'sk-test',
+        kmsEndpoint: ' kms.cn-shanghai.aliyuncs.com ',
+      });
+      assert.strictEqual(await endpointOnly.decrypt('edk-x'), 'value');
+      assert.strictEqual(fakeEndpoint.ctorConfigs[0].endpoint, 'kms.cn-shanghai.aliyuncs.com');
+      assert.strictEqual('regionId' in fakeEndpoint.ctorConfigs[0], false);
+      mm.restore();
+
+      const fakeFallback = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+      });
+      const signatureFallback = new AliyunKmsClient({
+        accessKey: 'ak-test',
+        secretKey: 'sk-test',
+        signatureRegionId: 'cn-shenzhen',
+      });
+      assert.strictEqual(await signatureFallback.decrypt('edk-x'), 'value');
+      assert.strictEqual(fakeFallback.ctorConfigs[0].regionId, 'cn-shenzhen');
+      mm.restore();
+
+      const fakeProvider = installFakeKmsSdk({
+        decrypt: async () => ({ body: { plaintext: 'value' } }),
+      });
+      const providerFallback = new AliyunKmsClient({
+        aliyunCredentialsProvider: async () => ({
+          accessKeyId: 'ak-provider',
+          accessKeySecret: 'sk-provider',
+          signatureRegionId: 'cn-chengdu',
+        }),
+      });
+      assert.strictEqual(await providerFallback.decrypt('edk-x'), 'value');
+      assert.strictEqual(fakeProvider.ctorConfigs[0].accessKeyId, 'ak-provider');
+      assert.strictEqual(fakeProvider.ctorConfigs[0].regionId, 'cn-chengdu');
+    });
+
+    it('keeps plain configs and injected KMS clients/factories independent of KMS region and endpoint', async () => {
+      const builtInPlain = new ConfigEncryptionFilter({
+        accessKey: 'ak-test',
+        secretKey: 'sk-test',
+      });
+      const published = publishContext('plain-data', 'plain-value');
+      const responded = responseContext('plain-data', 'plain-value');
+      await builtInPlain.onPublish!(published);
+      await builtInPlain.onResponse!(responded);
+      assert.strictEqual(published.content, 'plain-value');
+      assert.strictEqual(responded.content, 'plain-value');
+
+      const injectedKms = new FakeKmsClient();
+      const injected = new ConfigEncryptionFilter({ kmsClient: injectedKms });
+      const { plaintext, ciphertextBlob } = await injectedKms.generateDataKey(
+        'alias/acs/mse',
+        'AES_128',
+      );
+      const ciphertext = aesEcbEncrypt('injected-value', plaintext, 'aes-128-ecb');
+      assert.strictEqual(
+        await decryptContent(injected, 'cipher-kms-aes-128-injected', ciphertext, ciphertextBlob),
+        'injected-value',
+      );
+
+      let factoryCalls = 0;
+      const factoryKms = new FakeKmsClient();
+      const fromFactory = new ConfigEncryptionFilter({
+        kmsClientFactory: () => {
+          factoryCalls += 1;
+          return factoryKms;
+        },
+      });
+      const encrypted = await encryptContent(fromFactory, 'cipher-factory', 'factory-value');
+      assert.strictEqual(encrypted.content, 'direct-1');
+      assert.strictEqual(
+        await decryptContent(fromFactory, 'cipher-factory', encrypted.content),
+        'factory-value',
+      );
+      assert.strictEqual(factoryCalls, 1);
     });
 
     it('reads kmsCaFilePath when inline CA content is absent and names the option on failure', async () => {

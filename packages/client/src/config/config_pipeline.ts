@@ -1270,40 +1270,45 @@ export class ConfigPipeline {
       if (!this._isActive(entry)) continue;
       let committed = false;
       let cleared = false;
-      await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
-        if (!this._isActive(entry)) return;
-        const record = await this._snapshot.getFailoverRecord(entry.snapshotKey);
-        if (!this._isActive(entry)) return;
-        if (record !== null) {
-          if (entry.usingFailover && entry.failoverChangeToken === record.changeToken) return;
-          await this._queue.run(entry.key, async () => {
-            if (!this._isActive(entry)) return;
-            // Re-read inside the serialized critical section so overlapping checks
-            // cannot commit the same failover transition twice or commit a stale token.
-            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
-            if (current === null) return;
-            if (entry.usingFailover && entry.failoverChangeToken === current.changeToken) return;
-            entry.usingFailover = true;
-            entry.failoverMtime = current.mtime;
-            entry.failoverChangeToken = current.changeToken;
-            this._commitRecord(entry, this._failoverRecord(current), false);
-            committed = true;
-          });
-        } else if (entry.usingFailover) {
-          await this._queue.run(entry.key, async () => {
-            if (!this._isActive(entry) || !entry.usingFailover) return;
-            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
-            if (current !== null) return;
-            entry.usingFailover = false;
-            entry.failoverRecoveryPending = true;
-            entry.failoverMtime = null;
-            entry.failoverChangeToken = null;
-            entry.consistentWithServer = false;
-            entry.listenMd5 = null;
-            cleared = true;
-          });
-        }
-      });
+      try {
+        await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
+          if (!this._isActive(entry)) return;
+          const record = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+          if (!this._isActive(entry)) return;
+          if (record !== null) {
+            if (entry.usingFailover && entry.failoverChangeToken === record.changeToken) return;
+            await this._queue.run(entry.key, async () => {
+              if (!this._isActive(entry)) return;
+              // Re-read inside the serialized critical section so overlapping checks
+              // cannot commit the same failover transition twice or commit a stale token.
+              const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+              if (current === null) return;
+              if (entry.usingFailover && entry.failoverChangeToken === current.changeToken) return;
+              entry.usingFailover = true;
+              entry.failoverMtime = current.mtime;
+              entry.failoverChangeToken = current.changeToken;
+              this._commitRecord(entry, this._failoverRecord(current), false);
+              committed = true;
+            });
+          } else if (entry.usingFailover) {
+            await this._queue.run(entry.key, async () => {
+              if (!this._isActive(entry) || !entry.usingFailover) return;
+              const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+              if (current !== null) return;
+              entry.usingFailover = false;
+              entry.failoverRecoveryPending = true;
+              entry.failoverMtime = null;
+              entry.failoverChangeToken = null;
+              entry.consistentWithServer = false;
+              entry.listenMd5 = null;
+              cleared = true;
+            });
+          }
+        });
+      } catch (err) {
+        if (!this._closed) this._reportError(err);
+        continue;
+      }
       if (committed) this._scheduleDelivery(entry);
       if (cleared) {
         queried.add(entry);

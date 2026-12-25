@@ -179,6 +179,14 @@ function isJavaBlank(value: string): boolean {
   return true;
 }
 
+function trimmedKmsOption(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function decodeStrictBase64(value: string, label: string): Buffer {
   if (
     typeof value !== 'string' ||
@@ -320,7 +328,7 @@ export class AliyunKmsClient implements IKmsClient {
         const response = await client.encrypt(request);
         this.assertOpen(attemptSignal);
         const ciphertextBlob = response?.body?.ciphertextBlob;
-        if (typeof ciphertextBlob !== 'string' || ciphertextBlob.length === 0) {
+        if (typeof ciphertextBlob !== 'string' || isJavaBlank(ciphertextBlob)) {
           throw new ConfigEncryptionError(
             '[ConfigEncryptionFilter] KMS Encrypt returned an empty ciphertext',
             { retryable: false },
@@ -352,7 +360,7 @@ export class AliyunKmsClient implements IKmsClient {
           typeof body.plaintext !== 'string' ||
           body.plaintext.length === 0 ||
           typeof body.ciphertextBlob !== 'string' ||
-          body.ciphertextBlob.length === 0
+          isJavaBlank(body.ciphertextBlob)
         ) {
           throw new ConfigEncryptionError(
             '[ConfigEncryptionFilter] KMS GenerateDataKey returned an empty data key',
@@ -511,6 +519,16 @@ export class AliyunKmsClient implements IKmsClient {
         { retryable: false },
       );
     }
+    const endpoint = trimmedKmsOption(this.options.kmsEndpoint);
+    const regionId =
+      trimmedKmsOption(this.options.kmsRegionId) ?? trimmedKmsOption(credentials.signatureRegionId);
+    if (!endpoint && !regionId) {
+      throw new ConfigEncryptionError(
+        '[ConfigEncryptionFilter] missing KMS region and endpoint for the built-in client; ' +
+          'configure kmsRegionId (or a resolved signatureRegionId) or kmsEndpoint.',
+        { retryable: false },
+      );
+    }
     let kmsModule: Record<string, any>;
     try {
       kmsModule = require('@alicloud/kms20160120');
@@ -523,8 +541,6 @@ export class AliyunKmsClient implements IKmsClient {
       );
     }
     const ClientCtor = kmsModule.default || kmsModule;
-    const endpoint = this.options.kmsEndpoint;
-    const regionId = this.options.kmsRegionId || credentials.signatureRegionId;
     const credentialsKey = [
       credentials.accessKeyId,
       credentials.accessKeySecret,
@@ -768,7 +784,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
       if (
         typeof dataKey.plaintext !== 'string' ||
         typeof dataKey.ciphertextBlob !== 'string' ||
-        dataKey.ciphertextBlob.length === 0
+        isJavaBlank(dataKey.ciphertextBlob)
       ) {
         throw new ConfigEncryptionError(
           '[ConfigEncryptionFilter] KMS GenerateDataKey returned an incomplete data key',
@@ -782,7 +798,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
       const ciphertext = await this.callKms('Encrypt', () =>
         this.getKmsClient().encrypt(content, this.keyId(), { signal: context.signal }),
       );
-      if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
+      if (typeof ciphertext !== 'string' || isJavaBlank(ciphertext)) {
         throw new ConfigEncryptionError(
           '[ConfigEncryptionFilter] KMS Encrypt returned an empty ciphertext',
           { retryable: false },

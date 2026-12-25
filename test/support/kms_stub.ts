@@ -28,14 +28,22 @@ export class KmsStub implements IKmsClient {
   closeCalls = 0;
   decryptFailures = 0;
   decryptFailure: unknown = null;
+  decryptFailuresByCiphertext = new Map<string, number>();
+  decryptFailureByCiphertext = new Map<string, unknown>();
   generateDataKeyFailures = 0;
   generateDataKeyFailure: unknown = null;
+  generateDataKeyOverride:
+    ((keyId: string, keySpec: string) => KmsDataKey | Promise<KmsDataKey>) | null = null;
+  encryptOverride: ((plaintext: string, keyId?: string) => string | Promise<string>) | null = null;
 
   async generateDataKey(keyId: string, keySpec: string): Promise<KmsDataKey> {
     this.generateDataKeyCalls.push({ keyId, keySpec });
     if (this.generateDataKeyFailures > 0) {
       this.generateDataKeyFailures -= 1;
       throw this.generateDataKeyFailure ?? new Error('KMS unavailable');
+    }
+    if (this.generateDataKeyOverride) {
+      return await this.generateDataKeyOverride(keyId, keySpec);
     }
     const byteLength = keySpec === 'AES_256' ? 32 : 16;
     const plaintext = Buffer.alloc(byteLength, this.generateDataKeyCalls.length).toString('base64');
@@ -46,6 +54,9 @@ export class KmsStub implements IKmsClient {
 
   async encrypt(plaintext: string, keyId?: string): Promise<string> {
     this.encryptCalls.push({ plaintext, keyId });
+    if (this.encryptOverride) {
+      return await this.encryptOverride(plaintext, keyId);
+    }
     const ciphertextBlob = `direct-${this.encryptCalls.length}`;
     this.keys.set(ciphertextBlob, plaintext);
     return ciphertextBlob;
@@ -60,6 +71,15 @@ export class KmsStub implements IKmsClient {
     if (this.decryptFailures > 0) {
       this.decryptFailures -= 1;
       throw this.decryptFailure ?? new Error('KMS unavailable');
+    }
+    const scopedFailures = this.decryptFailuresByCiphertext.get(ciphertextBlob) ?? 0;
+    if (scopedFailures > 0) {
+      this.decryptFailuresByCiphertext.set(ciphertextBlob, scopedFailures - 1);
+      throw (
+        this.decryptFailureByCiphertext.get(ciphertextBlob) ??
+        this.decryptFailure ??
+        new Error('KMS unavailable')
+      );
     }
     const plaintext = this.keys.get(ciphertextBlob);
     if (plaintext === undefined) {

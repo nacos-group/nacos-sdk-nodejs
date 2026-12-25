@@ -193,8 +193,8 @@ const options = {
   accessKey: 'AccessKeyId',
   secretKey: 'AccessKeySecret',
   // kmsKeyId: 'alias/acs/mse', // default
-  // kmsRegionId: 'cn-hangzhou',
-  // kmsEndpoint: 'kms.cn-hangzhou.aliyuncs.com',
+  kmsRegionId: 'cn-hangzhou',
+  // kmsEndpoint: 'kms.cn-hangzhou.aliyuncs.com', // alternative to kmsRegionId
 };
 
 const configClient = new NacosConfigClient(options);
@@ -206,13 +206,13 @@ const plaintext = await configClient.getConfig('cipher-kms-aes-256-app', 'DEFAUL
 console.log(plaintext);
 ```
 
-`ConfigEncryptionFilter` reuses the shared Aliyun RAM credential options (`accessKey`/`secretKey`, STS, ECS role, credentials URI, or `aliyunCredentialsProvider`). The built-in `AliyunKmsClient` loads `@alicloud/kms20160120` lazily on the first KMS call; install that package when using the built-in client.
+`ConfigEncryptionFilter` reuses the shared Aliyun RAM credential options (`accessKey`/`secretKey`, STS, ECS role, credentials URI, or `aliyunCredentialsProvider`). The built-in `AliyunKmsClient` loads `@alicloud/kms20160120` lazily on the first KMS call; install that package when using the built-in client. It requires at least one of `kmsRegionId` (or a resolved `signatureRegionId` fallback) and `kmsEndpoint`; configure `kmsEndpoint` instead of `kmsRegionId` when using a custom or instance endpoint. If neither is available, the built-in client fails once with a non-retryable configuration error before loading the KMS SDK. Plain configs and custom `kmsClient`/`kmsClientFactory` clients do not require these options.
 
 - `cipher-kms-aes-128-*` and `cipher-kms-aes-256-*` use KMS `GenerateDataKey` and AES/ECB/PKCS5Padding. Publish sends the ciphertext and `encryptedDataKey`; reads require and decrypt the data key.
 - Other `cipher-*` records pass content directly to KMS `Encrypt` and `Decrypt`, without an `encryptedDataKey`.
-- Non-`cipher-*` records and blank content pass through unchanged. The default key id is `alias/acs/mse`.
+- Non-`cipher-*` records and blank content pass through unchanged. The default key id is `alias/acs/mse`. A blank provider EDK or direct ciphertext is rejected as non-retryable before any publish or CAS write.
 
-The filter keeps no local data-key cache and has no plaintext fallback. Every envelope read calls KMS `Decrypt`; a KMS failure rejects `getConfig` and leaves listener deliveries at their previous version. Transient failures are retried with the pipeline's normal backoff and can recover without a server update. Failover records are read from `<cacheDir>/failover/<key>` and, for envelope records, `<cacheDir>/encrypted-data-key/failover/<key>`; there is no failover plaintext bypass.
+The filter keeps no local data-key cache and has no plaintext fallback. Every envelope read calls KMS `Decrypt`; a KMS failure rejects `getConfig` and leaves listener deliveries at their previous version. Transient failures are retried with the pipeline's normal backoff and can recover without a server update. Failover records are read from `<cacheDir>/failover/<key>` and, for envelope records, `<cacheDir>/encrypted-data-key/failover/<key>`; there is no failover plaintext bypass. Failover change detection uses the actual content and trimmed data key, so a key-only correction or replacement with preserved timestamps is still observed. Pair reads are retried a bounded number of times; a transient failover read error preserves the last delivered value and is retried on the next check. A coordinated writer can add an optional generation manifest at `<cacheDir>/failover-generation/<key>` (JSON marker `__nacos_failover_generation_v1__`, SHA-256 hashes of content and trimmed EDK), written atomically after both files, to fence strict pairing. Without a manifest, updates that complete during a read are retried, but an uncoordinated writer that pauses between the two file writes cannot be strictly fenced.
 
 Limitations:
 
