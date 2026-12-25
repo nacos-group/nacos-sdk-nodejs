@@ -153,6 +153,43 @@ Differences from Java:
   example to a newer query, a disconnect, or `close()`. The previous raw and sidecar pair is
   captured before the mutation and restored before the result is dropped, so a stale query
   never leaves a changed snapshot behind.
+- Failover content is read as a paired record too: the content file at
+  `<cacheDir>/failover/<key>`, and an optional raw `encryptedDataKey` file at
+  `<cacheDir>/encrypted-data-key/failover/<key>`, mirroring Java's failover data key
+  file. A missing key file means the record has no data key. Surrounding key whitespace
+  follows Java `Character.isWhitespace` semantics, so non-breaking spaces and a BOM are
+  key content rather than blank. The failover change token is derived from the actual
+  content and the trimmed optional data key, including key-file presence, not from
+  timestamps or mtimes. Adding, changing, removing, or fixing the key file is therefore a
+  failover change even when content and mtimes are unchanged.
+- A failover pair is read twice per attempt, with an optional generation manifest read
+  before and after. When content is absent and no manifest exists, the reader returns
+  `null` without reading a stale key file. The reader retries a bounded number of times
+  and accepts only a stable pair whose manifest, if present, is unchanged and matches the
+  content and key hashes. While a manifest is present, absent content, a content or key
+  change between reads, a changed manifest, or a manifest hash mismatch is retried and
+  never treated as an absent failover; if the pair does not stabilize, the read throws
+  `FailoverReadError` and returns no mixed version.
+- A non-`ENOENT` failover read error is retried and, if persistent, throws
+  `FailoverReadError` instead of treating the key as absent. An absent content file
+  (`ENOENT` or a non-file path) still returns `null` unless a manifest is present.
+  `getConfig` rejects on a failover read error and does not fall back to snapshot or
+  server. For a subscription, a failover read error reports the error for that entry,
+  preserves its delivered state, and fences it from server and snapshot fallback,
+  direct queries, listens, and pushes until a later stable read resolves to a record or
+  confirms absence. A periodic check and a reconnect retry the pending read; a full-sync
+  check leaves the entry unchanged while the read is pending; other entries continue to
+  sync normally.
+- For strict pairing across two independent writes, a coordinated writer may publish an
+  optional generation manifest at `<cacheDir>/failover-generation/<key>`. The manifest is
+  a JSON object with marker `__nacos_failover_generation_v1__: 1`, `contentHash` (SHA-256
+  of the raw content UTF-8), and `encryptedDataKeyHash` (SHA-256 of the trimmed key UTF-8
+  or `null` when absent or blank). The writer writes both files in either order and
+  atomically replaces the manifest last. While the manifest is present, a paused partial
+  update or a mismatched pair is rejected or retried until the files and manifest agree.
+  The legacy two-file layout without a manifest remains compatible: a double read catches
+  updates that complete during the read, but cannot strictly fence a paused uncoordinated
+  writer that leaves a stable mixed pair between writes.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -166,10 +203,10 @@ defines what Config does with those signals.
 | Trigger | Action |
 | --- | --- |
 | Disconnect | Mark every entry not consistent with the server, clear its listen md5, and invalidate in-flight listen and query results from the old connection. |
-| Connect | Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover, with their current `md5`, unless the transport is disconnected. |
-| Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
-| Periodic check, every 5 seconds | Check failover files. Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
-| Full sync, every 3 minutes | Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
+| Connect | Retry pending failover reads first. Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover or fenced by a pending failover read, with their current `md5`, unless the transport is disconnected. |
+| Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly, unless a pending failover read fences the entry. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
+| Periodic check, every 5 seconds | Check failover files. A failover read failure reports the error for that entry, preserves its delivered state, and fences it from server fallback and sync; the next check retries the read until it resolves to a record or absence. Query other entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
+| Full sync, every 3 minutes | Leave entries fenced by a pending failover read unchanged. Query other entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
 | `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch or after `close()`; it has no pipeline effect and is not forwarded as a public `configChanged` event. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
 | `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |
 | Listen request fails | Leave entries not consistent when the failure is still current. The periodic check retries. |
@@ -383,6 +420,7 @@ record is then delivered by the Delivery Rule.
 | Situation when the entry is created | Effective record | Filter | First callback | `localRead` |
 | --- | --- | --- | --- | --- |
 | Failover file exists | Failover content | Runs | Once, with the failover content | Emitted |
+| Failover read fails | Unknown; fenced from snapshot and server fallback until a later read resolves | Does not run | Not called; the failure goes to `error` | Not emitted |
 | No failover, server returns a value or an empty string | The server value | Runs | Once, with that value | Not emitted |
 | No failover, server confirms the config is missing | `null` | Does not run | Once, with `null` | Not emitted |
 | No failover, network fails, snapshot present | The snapshot | Runs | Once, with the snapshot | Emitted |
@@ -444,9 +482,10 @@ any encryption plugin, its formats, or its provider. It gives every encryption f
 guarantees:
 
 - **One record.** Content and an optional `encryptedDataKey` travel and persist together, from
-  every source. A reader never pairs them across versions, as section 5 requires. The raw
-  snapshot file stores content only; the sidecar carries the content and data key pair, so
-  raw content is never parsed as metadata.
+  every source, including a failover content file and its separate data key file. A reader
+  never pairs them across versions, as section 5 requires. The raw snapshot file stores
+  content only; the sidecar carries the content and data key pair, so raw content is never
+  parsed as metadata.
 - **Raw state.** Listen md5 values and snapshots use the raw content.
 - **Opaque metadata.** The pipeline never infers plaintext, chooses an algorithm, rejects a
   record, or skips filters because of the source, the `dataId`, or a missing
@@ -483,7 +522,8 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Removing one listener during a retry | Others still recover. | 9.3, 10 |
 | Removing the last listener, or `close()`, during a retry | Timers are cleared and late results are silent. | 10 |
 | Unsubscribe and subscribe again during a filter call | The new subscription gets the value exactly once. | 3, 10 |
-| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, and the pipeline rejects none of them by itself. | 11 |
+| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, including a failover record with its data key file, and the pipeline rejects none of them by itself. | 11 |
+| Failover read fails for an entry | The error is reported, its delivered state is preserved, and it is not replaced by snapshot or server data or processed by queries, listens, or pushes until a later read resolves; other entries continue. | 5, 6 |
 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair, and deleting or directly saving raw content keeps the pair consistent. | 5, 11 |
 | Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
 | Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |

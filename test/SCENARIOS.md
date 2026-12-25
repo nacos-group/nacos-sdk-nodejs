@@ -42,7 +42,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-03 | Naming, server unreachable | `ready()` rejects. | U | beta | Impl 3.1 | Pending |
 | LC-04 | Config, server unreachable | `error` is emitted, `ready()` resolves, and the snapshot is served to `getConfig` and to a new listener. | U | beta | Impl 3.1 | Covered |
 | LC-05 | `close()` twice | The second call has no effect. | U | beta | Impl 3 | Pending |
-| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. Config Pipeline `getConfig`, `remove`, `publishSingle` and `publishConfigCas` reject with `NacosConnectionError` after close, and pending calls reject on close without proxy, snapshot, filter or listener work. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
+| LC-06 | Calls after `close()` | Requests reject and no listener is called. Persistent registration and deregistration reject before route selection whether the HTTP fallback already exists or was never created; discovery reads reject without returning an empty view; no request, HTTP proxy, record, listener, or redo timer is created after close. Pending unary calls reject on shutdown without consuming a late success. Config Pipeline `getConfig`, `remove`, `publishSingle` and `publishConfigCas` reject with `NacosConnectionError` after close, and pending calls reject on close without proxy, snapshot, filter or listener work. A shutdown signal stops synchronously before cleanup awaits: persistent gRPC retries and pending or next-server HTTP sends (including after credential signing) are blocked once close starts, while requests already handed to the network may complete. Closing the KMS encryption filter during async provider setup builds no KMS client and sends no KMS request. The HTTP endpoint refresh timer is cancelled. | U | beta | Impl 3 | Covered |
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
@@ -247,7 +247,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-56 | Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | U | rc | Config 9.3 | Covered |
 | CFG-57 | Callback never settles, with a schedulable event loop | Not called again while the pending Promise is unsettled. One `NACOS_LISTENER_BLOCKED` error after 60 seconds. Others are unaffected. Synchronously blocking application code is not covered by this guarantee. | U | rc | Config 9.4 | Covered |
 | CFG-58 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | U | rc | Config 9.4 | Covered |
-| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. The combined failover-recovery test also uses a stub filter to verify the expected delivered value and deletion. | U | rc | Config 11 | Covered |
+| CFG-59 | Stub filter, records with and without `encryptedDataKey`, from each source | Each reaches the filter unchanged. The pipeline rejects none by itself. The combined failover-recovery test also uses a stub filter to verify the expected delivered value and deletion. Failover pairing compares actual content and Java-whitespace-trimmed key changes even with unchanged mtimes (preserving non-breaking spaces and BOM as key content), retries bounded unstable or transient-read pairs, accepts the optional generation manifest fence, rejects absent content while the manifest is present, and skips a stale key read when content is absent without a manifest. A persistent non-`ENOENT` or fence read error surfaces as `FailoverReadError`: `getConfig` rejects without fallback, while a subscription preserves its delivered state, fences that entry from snapshot/server fallback, queries, listens, and pushes until a later read resolves or confirms absence, retries on periodic checks and reconnect, and leaves other entries syncing. | U | rc | Config 11 | Covered |
 | CFG-60 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair from raw plus sidecar storage; deleting removes both, and a direct raw save clears any stale sidecar. | U | rc | Config 11 | Covered |
 | CFG-61 | Stub filter fails asynchronously, from each source | No listener progress advances. | U | rc | Config 11 | Covered |
 | CFG-62 | New listener, failover file exists | The failover content is effective, filters run, the listener receives it once, and `localRead` is emitted once. | U | rc | Config 9.5 | Covered |
@@ -271,8 +271,9 @@ not part of default CI. `CFG-52` has a dedicated test in
 `config_pipeline_delivery.test.ts` verifying that a confirmed deletion delivers `null` to
 listeners without running filters. `CFG-59` has a dedicated test in the same file verifying
 that server and snapshot records, with and without `encryptedDataKey`, and failover records
-reach the stub filter unchanged; failover files carry content only, so they reach the filter
-with no data key. `CFG-11` and `CFG-68` are `Covered` because their unit tests and the
+reach the stub filter unchanged. Failover records are read as a content file plus its
+`encrypted-data-key` sidecar, so they reach the filter with or without a data key. `CFG-11`
+and `CFG-68` are `Covered` because their unit tests and the
 real-server cases in `test/integration/grpc/config_pipeline.test.ts` run in CI.
 
 ## Encryption
@@ -281,15 +282,15 @@ These are plugin tests. The pipeline itself is tested with stub filters in CFG-5
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key. | U | kms | KMS 2 | Pending |
-| ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Pending |
-| ENC-03 | Envelope record without a data key | Fails as non-retryable. | U | kms | KMS 3 | Pending |
-| ENC-04 | KMS outage | Fails as retryable, and recovers. | U | kms | KMS 3 | Pending |
-| ENC-05 | Malformed data key or ciphertext | Fails as non-retryable. | U | kms | KMS 3 | Pending |
-| ENC-06 | Publish, including CAS | Encrypts, and sets the data key in envelope mode. | U | kms | KMS 2 | Pending |
-| ENC-07 | Data written by Java, Go, and Python | Decrypts, and the reverse. | W | kms | KMS 2 | Pending |
-| ENC-08 | Failover record | Handled as the plugin spec decides. | U | kms | KMS 4 | Pending |
-| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged. | U | kms | KMS 1 | Pending |
+| ENC-01 | Envelope `cipher-kms-aes-128-` and `cipher-kms-aes-256-` | Encrypts and decrypts with a data key, preserving leading UTF-8 BOM plaintext. | U | kms | KMS 2 | Covered |
+| ENC-02 | Direct `cipher-` | Decrypts with no data key. | U | kms | KMS 2 | Covered |
+| ENC-03 | Envelope record without a data key | Fails as non-retryable; Java `StringUtils.isBlank` whitespace counts as missing, while non-breaking space or BOM does not. | U | kms | KMS 3 | Covered |
+| ENC-04 | KMS outage | Fails as retryable, aborts pending attempts, and recovers. | U | kms | KMS 3 | Covered |
+| ENC-05 | Malformed data key or ciphertext, blank provider output, missing KMS region/endpoint, or a permanent KMS cloud error | Fails as non-retryable without repeated cloud calls for the same version. A blank provider EDK or direct `Encrypt` result is rejected with Java blank semantics; a built-in client with neither an endpoint nor an explicit/fallback region fails once before loading KMS. | U | kms | KMS 3 | Covered |
+| ENC-06 | Publish, including CAS | Encrypts, sets the data key in envelope mode, protects the effective key id including the default alias, and retries failed key protection on a later publish. Blank provider output rejects before any publish/CAS write and the previous config remains readable; region-only, endpoint-only, resolved signature-region and provider-region settings work, while plain config and injected clients need neither. | U | kms | KMS 2 | Covered |
+| ENC-07 | Data written by Java, Go, and Python | Envelope ciphertext, including a leading UTF-8 BOM, decrypts; Node output matches the shared wire format. | W | kms | KMS 2 | Covered |
+| ENC-08 | Failover record | Decrypts with its matching data key; missing envelope key fails. Actual content or trimmed key changes with unchanged mtimes are detected, a key-only correction is delivered once, transient read errors preserve and retry, a delivered B cancels a stale A retry, and coordinated updates in either write order or paused mixed pairs never reach the filter. | U | kms | KMS 4 | Covered |
+| ENC-09 | Not a `cipher-` record, or blank content | Passes through unchanged; blank follows Java `StringUtils.isBlank` semantics. | U | kms | KMS 1 | Covered |
 
 ## Naming
 
@@ -432,4 +433,4 @@ raw content. First delivery and deletion on gRPC are verified by the `CFG-50`, `
 | PKG-05 | Node.js outside the declared range | The declared `engines` range covers the supported versions, and an `engine-strict` fixture rejects installing on an older Node. Default-install behavior is unchanged. | P | beta | Impl 2 | Covered |
 | PKG-06 | `@nacos-group/sdk-proto` | Is a regular pinned dependency, and a missing codec fails at load. | P | beta | Impl 2 | Covered |
 | PKG-07 | Bridges `nacos`, `nacos-naming`, `nacos-config` | Re-export `@nacos-group/client`. | P | rc | Impl 2 | Covered |
-| PKG-08 | No encryption plugin installed | The client loads and the pipeline works. | P | rc | Config 11 | Pending |
+| PKG-08 | No encryption plugin installed | The client loads and the pipeline works. | P | rc | Config 11 | Covered |

@@ -16,12 +16,15 @@
  */
 import {
   ClientOptionKeys,
+  FailoverRecord,
   IConfiguration,
   ISnapshot,
   SnapShotData,
   SnapshotRecord,
 } from './interface';
 import { encodeSnapshotRecord, decodeSnapshotRecord } from './snapshot_record';
+import { trimJavaWhitespace } from './java_whitespace';
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as assert from 'assert';
 
@@ -50,6 +53,33 @@ interface RawBackup {
   known: boolean;
   exists: boolean;
   content?: string;
+}
+
+const FAILOVER_READ_ATTEMPTS = 3;
+const FAILOVER_GENERATION_MARKER = '__nacos_failover_generation_v1__';
+
+interface FailoverFileState {
+  present: boolean;
+  content: string;
+  mtime: number | null;
+}
+
+interface FailoverGeneration {
+  contentHash: string;
+  encryptedDataKeyHash: string | null;
+}
+
+function failoverHash(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function toFailoverReadError(error: unknown, key: string): Error {
+  const wrapped =
+    error instanceof Error
+      ? error
+      : new Error(`failed to read failover record for key=${key}: ${String(error)}`);
+  wrapped.name = 'FailoverReadError';
+  return wrapped;
 }
 
 export class Snapshot extends Base implements ISnapshot {
@@ -161,6 +191,151 @@ export class Snapshot extends Base implements ISnapshot {
       // 文件不存在属于正常情况，不上报错误
     }
     return null;
+  }
+
+  async getFailoverRecord(key: string): Promise<FailoverRecord | null> {
+    const contentPath = this.getFailoverFile(key);
+    const keyPath = this.getEncryptedDataKeyFailoverFile(key);
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < FAILOVER_READ_ATTEMPTS; attempt += 1) {
+      try {
+        const generationBefore = await this.readFailoverGeneration(key);
+        const first = await this.readFailoverPair(contentPath, keyPath);
+        const second = await this.readFailoverPair(contentPath, keyPath);
+        const generationAfter = await this.readFailoverGeneration(key);
+        if (
+          !this.sameFailoverFile(first.content, second.content) ||
+          !this.sameFailoverFile(first.key, second.key)
+        ) {
+          lastError = new Error(`failover record for key=${key} changed between reads`);
+          continue;
+        }
+        const hasGeneration = generationBefore !== null || generationAfter !== null;
+        if (
+          hasGeneration &&
+          (generationBefore === null ||
+            generationAfter === null ||
+            !this.sameFailoverGeneration(generationBefore, generationAfter))
+        ) {
+          lastError = new Error(`failover generation for key=${key} changed between reads`);
+          continue;
+        }
+        if (!second.content.present) {
+          if (hasGeneration) {
+            lastError = new Error(
+              `failover content for key=${key} is absent while its generation manifest is present`,
+            );
+            continue;
+          }
+          return null;
+        }
+        const trimmedKey = second.key.present ? trimJavaWhitespace(second.key.content) : '';
+        const encryptedDataKey = trimmedKey.length > 0 ? trimmedKey : undefined;
+        if (hasGeneration && generationAfter !== null) {
+          const keyHash = encryptedDataKey ? failoverHash(encryptedDataKey) : null;
+          if (
+            generationAfter.contentHash !== failoverHash(second.content.content) ||
+            generationAfter.encryptedDataKeyHash !== keyHash
+          ) {
+            lastError = new Error(
+              `failover record for key=${key} does not match its generation manifest`,
+            );
+            continue;
+          }
+        }
+        const record: FailoverRecord = {
+          content: second.content.content,
+          mtime: second.content.mtime ?? 0,
+          changeToken: this.buildFailoverChangeToken(
+            second.content.content,
+            second.key.present,
+            encryptedDataKey,
+          ),
+        };
+        if (encryptedDataKey !== undefined) {
+          record.encryptedDataKey = encryptedDataKey;
+        }
+        return record;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw toFailoverReadError(
+      lastError ?? new Error(`failed to read a stable failover record for key=${key}`),
+      key,
+    );
+  }
+
+  private async readFailoverPair(
+    contentPath: string,
+    keyPath: string,
+  ): Promise<{ content: FailoverFileState; key: FailoverFileState }> {
+    const content = await this.readFailoverFileState(contentPath);
+    if (!content.present) {
+      return { content, key: { present: false, content: '', mtime: null } };
+    }
+    const key = await this.readFailoverFileState(keyPath);
+    return { content, key };
+  }
+
+  private async readFailoverFileState(filepath: string): Promise<FailoverFileState> {
+    try {
+      const stat = await fs.stat(filepath);
+      if (!stat.isFile()) {
+        return { present: false, content: '', mtime: null };
+      }
+      const content = await fs.readFile(filepath, 'utf8');
+      return { present: true, content, mtime: stat.mtimeMs };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return { present: false, content: '', mtime: null };
+      }
+      throw err;
+    }
+  }
+
+  private async readFailoverGeneration(key: string): Promise<FailoverGeneration | null> {
+    const state = await this.readFailoverFileState(this.getFailoverGenerationFile(key));
+    if (!state.present) {
+      return null;
+    }
+    const parsed = JSON.parse(state.content) as Record<string, unknown> | null;
+    if (
+      !parsed ||
+      parsed[FAILOVER_GENERATION_MARKER] !== 1 ||
+      typeof parsed.contentHash !== 'string' ||
+      (parsed.encryptedDataKeyHash !== null && typeof parsed.encryptedDataKeyHash !== 'string')
+    ) {
+      throw new Error(`invalid failover generation manifest for key=${key}`);
+    }
+    return {
+      contentHash: parsed.contentHash,
+      encryptedDataKeyHash: parsed.encryptedDataKeyHash as string | null,
+    };
+  }
+
+  private sameFailoverFile(left: FailoverFileState, right: FailoverFileState): boolean {
+    return left.present === right.present && (!left.present || left.content === right.content);
+  }
+
+  private sameFailoverGeneration(left: FailoverGeneration, right: FailoverGeneration): boolean {
+    return (
+      left.contentHash === right.contentHash &&
+      left.encryptedDataKeyHash === right.encryptedDataKeyHash
+    );
+  }
+
+  private buildFailoverChangeToken(
+    content: string,
+    keyPresent: boolean,
+    encryptedDataKey?: string,
+  ): string {
+    const keyToken = keyPresent
+      ? encryptedDataKey
+        ? `key:${failoverHash(encryptedDataKey)}`
+        : 'key:blank'
+      : 'key:absent';
+    return `v1:${failoverHash(content)}:${keyToken}`;
   }
 
   async delete(key: string): Promise<void> {
@@ -289,5 +464,13 @@ export class Snapshot extends Base implements ISnapshot {
 
   private getFailoverFile(key: string): string {
     return path.join(this.cacheDir, 'failover', key);
+  }
+
+  private getEncryptedDataKeyFailoverFile(key: string): string {
+    return path.join(this.cacheDir, 'encrypted-data-key', 'failover', key);
+  }
+
+  private getFailoverGenerationFile(key: string): string {
+    return path.join(this.cacheDir, 'failover-generation', key);
   }
 }

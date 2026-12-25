@@ -20,7 +20,7 @@ import { NamingTransportClient } from '../remote/rpc_transport_client';
 import { ConfigFilter, ConfigFilterChain, isNonRetryableFilterError } from './config_filter';
 import { ConfigContentSource, withSnapshotLock } from './disaster_recovery';
 import { ChangedConfig, GrpcConfigProxy, ServerConfigRecord } from './grpc_config_proxy';
-import { ConfigListener, ISnapshot } from './interface';
+import { ConfigListener, FailoverRecord, ISnapshot } from './interface';
 import { KeyedAsyncQueue } from './keyed_queue';
 import { getMD5String } from './utils';
 
@@ -71,6 +71,7 @@ export interface ConfigPipelineOptions {
 interface ListenerState {
   readonly fn: ConfigListener;
   deliveredMd5: string | null;
+  deliveredKey: string | null;
   inProgress: boolean;
   blockedTimer: NodeJS.Timeout | null;
   removed: boolean;
@@ -95,7 +96,7 @@ interface RawConfigRecord {
 /** Result selected while holding the snapshot lock for `getConfig`. */
 type ConfigReadSelection =
   | { kind: 'missing' }
-  | { kind: 'failover'; content: string }
+  | { kind: 'failover'; content: string; encryptedDataKey?: string }
   | { kind: 'snapshot'; content: string; encryptedDataKey?: string; error: unknown }
   | { kind: 'server'; content: string; encryptedDataKey?: string };
 
@@ -111,7 +112,10 @@ interface ConfigEntry {
   consistentWithServer: boolean;
   usingFailover: boolean;
   failoverRecoveryPending: boolean;
+  failoverReadPending: boolean;
   failoverMtime: number | null;
+  failoverChangeToken: string | null;
+  deliveryKey: string | null;
   listenMd5: string | null;
   listeners: ListenerState[];
   querySeq: number;
@@ -126,6 +130,10 @@ interface ConfigEntry {
 /** MD5 of a raw content value; a missing config maps to an empty string. */
 export function rawContentMd5(content: string | null): string {
   return content === null ? '' : getMD5String(content);
+}
+
+function deliveryKeyFor(md5: string, encryptedDataKey?: string): string {
+  return encryptedDataKey ? `${md5}:${getMD5String(`edk:${encryptedDataKey}`)}` : md5;
 }
 
 /** Normalizes push tenant values so '' and 'public' identify the same namespace. */
@@ -212,6 +220,7 @@ export class ConfigPipeline {
     const listenerState: ListenerState = {
       fn: listener,
       deliveredMd5: null,
+      deliveredKey: null,
       inProgress: false,
       blockedTimer: null,
       removed: false,
@@ -232,7 +241,10 @@ export class ConfigPipeline {
       consistentWithServer: false,
       usingFailover: false,
       failoverRecoveryPending: false,
+      failoverReadPending: false,
       failoverMtime: null,
+      failoverChangeToken: null,
+      deliveryKey: null,
       listenMd5: null,
       listeners: [listenerState],
       querySeq: 0,
@@ -315,7 +327,10 @@ export class ConfigPipeline {
     }
 
     const record = entry.record;
-    if (record !== null && !entry.listeners.some((state) => state.deliveredMd5 !== record.md5)) {
+    if (
+      record !== null &&
+      !entry.listeners.some((state) => state.deliveredKey !== entry.deliveryKey)
+    ) {
       if (entry.retryTimer) {
         this._timers.clearTimeout(entry.retryTimer);
         entry.retryTimer = null;
@@ -331,10 +346,14 @@ export class ConfigPipeline {
     try {
       selection = await withSnapshotLock(this._snapshot, key, async () => {
         this._assertOpen();
-        const failover = await this._snapshot.getFailover(key);
+        const failover = await this._snapshot.getFailoverRecord(key);
         this._assertOpen();
         if (failover !== null) {
-          return { kind: 'failover', content: failover };
+          return {
+            kind: 'failover',
+            content: failover.content,
+            encryptedDataKey: failover.encryptedDataKey,
+          };
         }
 
         const previous = await this._snapshot.getSnapshotRecord(key);
@@ -411,6 +430,7 @@ export class ConfigPipeline {
         group,
         source: 'failover',
         content: selection.content,
+        encryptedDataKey: selection.encryptedDataKey,
       });
     }
     if (selection.kind === 'snapshot') {
@@ -565,6 +585,7 @@ export class ConfigPipeline {
       !this._closed &&
       this._isActive(entry) &&
       !entry.usingFailover &&
+      !entry.failoverReadPending &&
       entry.querySeq === seq &&
       this._currentEpoch() === epoch
     );
@@ -589,6 +610,15 @@ export class ConfigPipeline {
     };
   }
 
+  private _failoverRecord(record: FailoverRecord): RawConfigRecord {
+    return {
+      content: record.content,
+      encryptedDataKey: record.encryptedDataKey,
+      md5: rawContentMd5(record.content),
+      source: 'failover',
+    };
+  }
+
   private _commitRecord(
     entry: ConfigEntry,
     record: RawConfigRecord,
@@ -597,7 +627,11 @@ export class ConfigPipeline {
     if (record.source === 'server' || record.source === 'failover') {
       entry.failoverRecoveryPending = false;
     }
+    if (record.source === 'failover') {
+      entry.failoverReadPending = false;
+    }
     entry.record = record;
+    entry.deliveryKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     entry.version += 1;
     entry.listenMd5 = null;
     entry.consistentWithServer = consistentWithServer;
@@ -622,21 +656,22 @@ export class ConfigPipeline {
     try {
       await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
         if (!this._isActive(entry)) return;
-        const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
+        let failover: FailoverRecord | null;
+        try {
+          failover = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+        } catch (err) {
+          await this._markFailoverReadPending(entry, err);
+          return;
+        }
         if (!this._isActive(entry)) return;
-        if (mtime !== null) {
-          const content = await this._snapshot.getFailover(entry.snapshotKey);
-          if (!this._isActive(entry) || content === null) return;
+        if (failover !== null) {
           let committed = false;
           await this._queue.run(entry.key, async () => {
             if (!this._isActive(entry)) return;
             entry.usingFailover = true;
-            entry.failoverMtime = mtime;
-            this._commitRecord(
-              entry,
-              { content, md5: rawContentMd5(content), source: 'failover' },
-              false,
-            );
+            entry.failoverMtime = failover.mtime;
+            entry.failoverChangeToken = failover.changeToken;
+            this._commitRecord(entry, this._failoverRecord(failover), false);
             this._emitLocalRead(entry.dataId, entry.group, 'failover');
             committed = true;
           });
@@ -770,7 +805,7 @@ export class ConfigPipeline {
     if (record === null) return false;
     return entry.listeners.some(
       (listener) =>
-        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
+        !listener.removed && !listener.inProgress && listener.deliveredKey !== entry.deliveryKey,
     );
   }
 
@@ -796,7 +831,7 @@ export class ConfigPipeline {
         !listener.removed && !listener.inProgress && listener.deliveredMd5 !== record.md5,
     );
     for (const listener of due) {
-      this._invokeListener(entry, listener, null, record.md5);
+      this._invokeListener(entry, listener, null, record.md5, entry.deliveryKey ?? '');
     }
   }
 
@@ -855,12 +890,13 @@ export class ConfigPipeline {
     }
     entry.attempt = null;
     const durableMd5 = record.md5;
+    const durableKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     const due = entry.listeners.filter(
       (listener) =>
-        !listener.removed && !listener.inProgress && listener.deliveredMd5 !== durableMd5,
+        !listener.removed && !listener.inProgress && listener.deliveredKey !== durableKey,
     );
     for (const listener of due) {
-      this._invokeListener(entry, listener, transformed, durableMd5);
+      this._invokeListener(entry, listener, transformed, durableMd5, durableKey);
     }
   }
 
@@ -869,6 +905,7 @@ export class ConfigPipeline {
     listener: ListenerState,
     content: string | null,
     deliveredMd5: string,
+    deliveredKey: string,
   ): void {
     // A synchronous earlier callback can unsubscribe or close; recheck before any state change.
     if (
@@ -909,6 +946,7 @@ export class ConfigPipeline {
       if (isStale()) return;
       listener.inProgress = false;
       listener.deliveredMd5 = deliveredMd5;
+      listener.deliveredKey = deliveredKey;
       queueMicrotask(() => {
         if (!this._closed) this._scheduleDelivery(entry);
       });
@@ -953,6 +991,7 @@ export class ConfigPipeline {
           !this._isActive(entry) ||
           entry.usingFailover ||
           entry.failoverRecoveryPending ||
+          entry.failoverReadPending ||
           entry.record === null
         ) {
           return;
@@ -973,6 +1012,7 @@ export class ConfigPipeline {
             !this._isActive(entry) ||
             entry.usingFailover ||
             entry.failoverRecoveryPending ||
+            entry.failoverReadPending ||
             entry.record?.md5 !== desired ||
             entry.syncSeq !== syncSeq
           ) {
@@ -995,6 +1035,7 @@ export class ConfigPipeline {
             !this._isActive(entry) ||
             entry.usingFailover ||
             entry.failoverRecoveryPending ||
+            entry.failoverReadPending ||
             entry.record?.md5 !== desired ||
             entry.syncSeq !== syncSeq
           ) {
@@ -1022,7 +1063,14 @@ export class ConfigPipeline {
   }
 
   private async _queryEntry(entry: ConfigEntry): Promise<void> {
-    if (this._closed || !this._isActive(entry) || entry.usingFailover) return;
+    if (
+      this._closed ||
+      !this._isActive(entry) ||
+      entry.usingFailover ||
+      entry.failoverReadPending
+    ) {
+      return;
+    }
     const startEpoch = this._currentEpoch();
     entry.syncSeq += 1;
     const seq = ++entry.querySeq;
@@ -1052,7 +1100,9 @@ export class ConfigPipeline {
   private _handleChangedConfigs(changed: ChangedConfig[]): void {
     for (const item of changed) {
       const entry = this._entries.get(this._entryKey(item.dataId, item.group));
-      if (!entry || !this._isActive(entry) || entry.usingFailover) continue;
+      if (!entry || !this._isActive(entry) || entry.usingFailover || entry.failoverReadPending) {
+        continue;
+      }
       this._startQuery(entry);
     }
   }
@@ -1068,10 +1118,16 @@ export class ConfigPipeline {
   private async _onConnected(): Promise<void> {
     if (this._closed) return;
     const epoch = this._currentEpoch();
+    for (const entry of Array.from(this._entries.values())) {
+      if (this._closed || this._currentEpoch() !== epoch) return;
+      if (!this._isActive(entry) || !entry.failoverReadPending) continue;
+      await this._checkFailoverEntry(entry);
+    }
+    if (this._closed || this._currentEpoch() !== epoch) return;
     const queryEntries: ConfigEntry[] = [];
     const listenEntries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
-      if (!this._isActive(entry) || entry.usingFailover) continue;
+      if (!this._isActive(entry) || entry.usingFailover || entry.failoverReadPending) continue;
       if (entry.record === null || entry.failoverRecoveryPending) {
         queryEntries.push(entry);
       } else {
@@ -1098,7 +1154,8 @@ export class ConfigPipeline {
     if (evt.epoch !== undefined && evt.epoch !== this._currentEpoch()) return;
     const entry = this._entries.get(this._entryKey(evt.dataId, evt.group));
     if (!entry || !this._isActive(entry)) return;
-    if (entry.usingFailover) return; // Pushes are ignored while failover is active (§6).
+    // Pushes are ignored while failover is active or its read is unresolved (§6).
+    if (entry.usingFailover || entry.failoverReadPending) return;
     const pushedTenant = normalizeTenant(evt.tenant);
     if (pushedTenant !== normalizeTenant(entry.tenant)) return;
     entry.consistentWithServer = false;
@@ -1112,6 +1169,7 @@ export class ConfigPipeline {
         !this._isActive(entry) ||
         entry.usingFailover ||
         entry.failoverRecoveryPending ||
+        entry.failoverReadPending ||
         entry.record === null
       ) {
         continue;
@@ -1129,6 +1187,7 @@ export class ConfigPipeline {
               this._isActive(entry) &&
               !entry.usingFailover &&
               !entry.failoverRecoveryPending &&
+              !entry.failoverReadPending &&
               entry.record?.md5 === md5,
           )
           .map(({ entry, md5 }) => ({ entry, md5, syncSeq: entry.syncSeq }));
@@ -1156,6 +1215,7 @@ export class ConfigPipeline {
               !this._isActive(entry) ||
               entry.usingFailover ||
               entry.failoverRecoveryPending ||
+              entry.failoverReadPending ||
               entry.record?.md5 !== md5 ||
               entry.syncSeq !== syncSeq
             ) {
@@ -1173,6 +1233,7 @@ export class ConfigPipeline {
             !this._isActive(entry) ||
             entry.usingFailover ||
             entry.failoverRecoveryPending ||
+            entry.failoverReadPending ||
             entry.record?.md5 !== md5 ||
             entry.syncSeq !== syncSeq
           ) {
@@ -1199,7 +1260,14 @@ export class ConfigPipeline {
     const listenEntries: ConfigEntry[] = [];
     const directQueries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
-      if (!this._isActive(entry) || entry.usingFailover || queried.has(entry)) continue;
+      if (
+        !this._isActive(entry) ||
+        entry.usingFailover ||
+        entry.failoverReadPending ||
+        queried.has(entry)
+      ) {
+        continue;
+      }
       if (entry.record === null || entry.failoverRecoveryPending) {
         directQueries.push(entry);
       } else if (!entry.consistentWithServer || entry.listenMd5 !== entry.record.md5) {
@@ -1221,7 +1289,7 @@ export class ConfigPipeline {
     const listenEntries: ConfigEntry[] = [];
     const directQueries: ConfigEntry[] = [];
     for (const entry of this._entries.values()) {
-      if (!this._isActive(entry) || entry.usingFailover) continue;
+      if (!this._isActive(entry) || entry.usingFailover || entry.failoverReadPending) continue;
       if (entry.record === null || entry.failoverRecoveryPending) {
         directQueries.push(entry);
       } else {
@@ -1242,53 +1310,98 @@ export class ConfigPipeline {
     for (const entry of Array.from(this._entries.values())) {
       if (this._closed) break;
       if (!this._isActive(entry)) continue;
-      let committed = false;
-      let cleared = false;
-      await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
-        if (!this._isActive(entry)) return;
-        const mtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
-        if (!this._isActive(entry)) return;
-        if (mtime !== null) {
-          if (entry.usingFailover && entry.failoverMtime === mtime) return;
-          await this._queue.run(entry.key, async () => {
-            if (!this._isActive(entry)) return;
-            // Re-read inside the serialized critical section so overlapping checks
-            // cannot commit the same failover transition twice or commit a stale mtime.
-            const currentMtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
-            if (currentMtime === null) return;
-            if (entry.usingFailover && entry.failoverMtime === currentMtime) return;
-            const content = await this._snapshot.getFailover(entry.snapshotKey);
-            if (!this._isActive(entry) || content === null) return;
-            entry.usingFailover = true;
-            entry.failoverMtime = currentMtime;
-            this._commitRecord(
-              entry,
-              { content, md5: rawContentMd5(content), source: 'failover' },
-              false,
-            );
-            committed = true;
-          });
-        } else if (entry.usingFailover) {
-          await this._queue.run(entry.key, async () => {
-            if (!this._isActive(entry) || !entry.usingFailover) return;
-            const currentMtime = await this._snapshot.getFailoverMtime(entry.snapshotKey);
-            if (currentMtime !== null) return;
-            entry.usingFailover = false;
-            entry.failoverRecoveryPending = true;
-            entry.failoverMtime = null;
-            entry.consistentWithServer = false;
-            entry.listenMd5 = null;
-            cleared = true;
-          });
-        }
-      });
-      if (committed) this._scheduleDelivery(entry);
+      const { cleared } = await this._checkFailoverEntry(entry);
       if (cleared) {
         queried.add(entry);
         this._startQuery(entry);
       }
     }
     return queried;
+  }
+
+  private async _checkFailoverEntry(
+    entry: ConfigEntry,
+  ): Promise<{ committed: boolean; cleared: boolean }> {
+    let committed = false;
+    let cleared = false;
+    try {
+      await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
+        if (!this._isActive(entry)) return;
+        const record = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+        if (!this._isActive(entry)) return;
+        if (record !== null) {
+          if (
+            entry.usingFailover &&
+            entry.failoverChangeToken === record.changeToken &&
+            !entry.failoverReadPending
+          ) {
+            return;
+          }
+          await this._queue.run(entry.key, async () => {
+            if (!this._isActive(entry)) return;
+            if (
+              entry.usingFailover &&
+              entry.failoverChangeToken === record.changeToken &&
+              !entry.failoverReadPending
+            ) {
+              return;
+            }
+            // Re-read inside the serialized critical section so overlapping checks
+            // cannot commit the same failover transition twice or commit a stale token.
+            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+            if (current === null) return;
+            if (entry.usingFailover && entry.failoverChangeToken === current.changeToken) {
+              entry.failoverReadPending = false;
+              return;
+            }
+            entry.usingFailover = true;
+            entry.failoverMtime = current.mtime;
+            entry.failoverChangeToken = current.changeToken;
+            entry.failoverReadPending = false;
+            this._commitRecord(entry, this._failoverRecord(current), false);
+            committed = true;
+          });
+        } else if (entry.usingFailover) {
+          await this._queue.run(entry.key, async () => {
+            if (!this._isActive(entry) || !entry.usingFailover) return;
+            const current = await this._snapshot.getFailoverRecord(entry.snapshotKey);
+            if (current !== null) return;
+            entry.usingFailover = false;
+            entry.failoverReadPending = false;
+            entry.failoverRecoveryPending = true;
+            entry.failoverMtime = null;
+            entry.failoverChangeToken = null;
+            entry.consistentWithServer = false;
+            entry.listenMd5 = null;
+            cleared = true;
+          });
+        } else if (entry.failoverReadPending) {
+          await this._queue.run(entry.key, async () => {
+            if (!this._isActive(entry)) return;
+            entry.failoverReadPending = false;
+          });
+        }
+      });
+    } catch (err) {
+      await this._markFailoverReadPending(entry, err);
+    }
+    if (committed) this._scheduleDelivery(entry);
+    return { committed, cleared };
+  }
+
+  private async _markFailoverReadPending(entry: ConfigEntry, err: unknown): Promise<void> {
+    if (this._closed) return;
+    await this._queue.run(entry.key, async () => {
+      if (!this._isActive(entry)) return;
+      if (!entry.failoverReadPending) {
+        entry.failoverReadPending = true;
+        entry.consistentWithServer = false;
+        entry.listenMd5 = null;
+        entry.querySeq += 1;
+        entry.syncSeq += 1;
+      }
+      this._reportError(err);
+    });
   }
 
   private _ensureTimersOnEntryAdded(): void {

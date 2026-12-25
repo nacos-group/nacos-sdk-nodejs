@@ -52,7 +52,7 @@ differences in language implementation specs. These specs are that record.
 | [Architecture Spec](./en/design/architecture-spec.md) | Layers, module boundaries, and mapping to Java responsibilities. | Draft |
 | [Code Style Spec](./en/design/code-style-spec.md) | Language, formatting, and code rules. | Draft |
 | [Config Pipeline Spec](./en/config/config-pipeline-spec.md) | Fetch, cache, transform, and delivery boundaries; filter contract. | Draft |
-| [KMS Encryption Plugin Spec](./en/config/kms-encryption-plugin-spec.md) | Aliyun KMS formats, data key rules, and failure classification. | Draft, completed with the KMS PR |
+| [KMS Encryption Plugin Spec](./en/config/kms-encryption-plugin-spec.md) | Aliyun KMS formats, data key rules, and failure classification. | Draft |
 | [Naming Runtime Spec](./en/naming/naming-runtime-spec.md) | Registration, subscription, service cache, and redo. | Draft |
 | [Node.js Runtime Spec](./en/client/nodejs-runtime-spec.md) | Addressing, connection, ability negotiation, and auth. | Draft |
 | [Test Design Spec](./en/testing/test-design-spec.md) | Test layers, scenario matrix, and release gates. | Draft |

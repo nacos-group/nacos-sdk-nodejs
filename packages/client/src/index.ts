@@ -9,8 +9,15 @@ export {
   NacosUnsupportedError,
 } from './common/errors';
 export type { NacosErrorOptions, NacosServerErrorOptions } from './common/errors';
-export { NacosConfigClient } from './config';
+export {
+  AliyunKmsClient,
+  CipherDataKeyMissingError,
+  ConfigEncryptionError,
+  ConfigEncryptionFilter,
+  NacosConfigClient,
+} from './config';
 export type {
+  ConfigEncryptionFilterOptions,
   ClientOptions,
   CommonInputOptions,
   UnitOptions,
@@ -26,6 +33,12 @@ export type {
   ConfigResponseDecoder,
   ConfigFilter,
   ConfigFilterContext,
+  IKmsClient,
+  KmsCallOptions,
+  KmsClientFactory,
+  KmsDataKey,
+  KmsKeyDescription,
+  KmsKeyMetadata,
 } from './config';
 export { NacosNamingClient, Instance, ServiceInfo } from './naming';
 export type {
