@@ -578,4 +578,98 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
 
     assert.strictEqual(delegate['registry'].get(grouped), undefined);
   });
+
+  it('[NAM-73] strips a matching group prefix from the nested instance service name', async () => {
+    const nested = new Instance({
+      ip: '10.0.0.1',
+      port: 8848,
+      serviceName: grouped,
+    });
+    const registration = delegate.registerInstance(plain, nested);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'InstanceRequest');
+    assert.strictEqual(transport.requests[0].message.instance.serviceName, plain);
+    transport.respond(0, ok());
+    await registration;
+    assert.strictEqual(nested.serviceName, grouped, 'the caller instance is not mutated');
+  });
+
+  it('[NAM-73] rejects a nested instance service name whose group prefix does not match', async () => {
+    transport.autoRespond = () => ok();
+    const mismatched = (ip: string, groupName = 'OTHER_GROUP') =>
+      new Instance({
+        ip,
+        port: 8848,
+        serviceName: `${groupName}@@${plain}`,
+      });
+    const invalid = [
+      () => delegate.registerInstance(plain, mismatched('10.0.0.1')),
+      () => delegate.deregisterInstance(plain, mismatched('10.0.0.1')),
+      () => delegate.batchRegisterInstance(plain, [mismatched('10.0.0.1')]),
+      () => delegate.batchDeregisterInstance(plain, [mismatched('10.0.0.1')]),
+      () => delegate.registerInstance(plain, mismatched('10.0.0.1', 'unit.life')),
+    ];
+    for (const run of invalid) {
+      await assert.rejects(
+        () => run(),
+        (error: Error) => {
+          assert(error instanceof NacosValidationError);
+          assert.match(error.message, /wrong group name prefix of instance service name/);
+          assert.match(error.message, /it should be: DEFAULT_GROUP/);
+          return true;
+        },
+      );
+    }
+    assert.strictEqual(transport.requests.length, 0);
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+    assert.strictEqual(httpCalls.length, 0);
+  });
+
+  it('[NAM-73] sends the plain service name when the last instance is deregistered', async () => {
+    const first = delegate.registerInstance(plain, instance('10.0.0.1'));
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, ok());
+    await first;
+
+    const removal = delegate.deregisterInstance(
+      plain,
+      new Instance({ ip: '10.0.0.1', port: 8848, serviceName: grouped }),
+    );
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].type, 'InstanceRequest');
+    assert.strictEqual(transport.requests[1].message.type, 'deregisterInstance');
+    assert.strictEqual(transport.requests[1].message.instance.serviceName, plain);
+    transport.respond(1, ok());
+    await removal;
+  });
+
+  it('[NAM-73] strips matching prefixes from batch register and deregister instances', async () => {
+    const nested = (ip: string) => new Instance({ ip, port: 8848, serviceName: grouped });
+    const registration = delegate.batchRegisterInstance(plain, [
+      nested('10.0.0.1'),
+      nested('10.0.0.2'),
+    ]);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[0].message.instances.map((item: any) => item.serviceName),
+      [plain, plain],
+    );
+    transport.respond(0, ok());
+    await registration;
+
+    const deregistration = delegate.batchDeregisterInstance(plain, [nested('10.0.0.1')]);
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[1].message.instances.map((item: any) => item.ip),
+      ['10.0.0.2'],
+    );
+    assert.deepStrictEqual(
+      transport.requests[1].message.instances.map((item: any) => item.serviceName),
+      [plain],
+    );
+    transport.respond(1, ok());
+    await deregistration;
+  });
 });

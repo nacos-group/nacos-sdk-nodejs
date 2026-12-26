@@ -19,7 +19,10 @@ import * as assert from 'assert';
 import { NamingClientProxyDelegate } from '../../../packages/client/src/naming/register_proxy_delegate';
 import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
 import { SERVER_PERSISTENT_INSTANCE_BY_GRPC } from '../../../packages/client/src/naming/const';
-import { NacosConnectionError } from '../../../packages/client/src/common/errors';
+import {
+  NacosConnectionError,
+  NacosValidationError,
+} from '../../../packages/client/src/common/errors';
 import { ControlledNamingTransport } from '../../support/naming_controlled_transport';
 
 const logger = { info() {}, debug() {}, warn() {}, error() {} };
@@ -45,21 +48,25 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
   let transport: ControlledNamingTransport;
   let delegate: NamingClientProxyDelegate;
   let httpCalls: string[];
+  let httpInstances: any[];
   let httpProxyCreated: number;
   let httpReadyCalls: number;
 
   beforeEach(() => {
     transport = new ControlledNamingTransport();
     httpCalls = [];
+    httpInstances = [];
     httpProxyCreated = 0;
     httpReadyCalls = 0;
     const httpProxy = {
-      registerService: async () => {
+      registerService: async (serviceName: string, groupName: string, instance: any) => {
         httpCalls.push('register');
+        httpInstances.push({ serviceName, groupName, instance });
         return 'ok';
       },
-      deregisterService: async () => {
+      deregisterService: async (serviceName: string, instance: any) => {
         httpCalls.push('deregister');
+        httpInstances.push({ serviceName, instance });
         return 'ok';
       },
       ready: async () => {
@@ -288,5 +295,57 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     assert.deepStrictEqual(delegate['subscriptions'].all(), []);
     assert.strictEqual((delegate.redoService as any).timer, null);
     assert.strictEqual((transport as any).events.listenerCount('change'), 0);
+  });
+
+  it('[NAM-73] strips a matching prefix from the persistent HTTP fallback instance', async () => {
+    const grouped = `DEFAULT_GROUP@@${plain}`;
+    const nested = { ...persistent, serviceName: grouped };
+    await delegate.registerInstance(plain, nested);
+    assert.deepStrictEqual(httpCalls, ['register']);
+    assert.strictEqual(httpInstances[0].serviceName, grouped);
+    assert.strictEqual(httpInstances[0].groupName, 'DEFAULT_GROUP');
+    assert.strictEqual(httpInstances[0].instance.serviceName, plain);
+    assert.strictEqual(nested.serviceName, grouped, 'the caller instance is not mutated');
+
+    await delegate.deregisterInstance(plain, nested);
+    assert.deepStrictEqual(httpCalls, ['register', 'deregister']);
+    assert.strictEqual(httpInstances[1].instance.serviceName, plain);
+  });
+
+  it('[NAM-73] strips a matching prefix from the persistent gRPC instance', async () => {
+    const grouped = `DEFAULT_GROUP@@${plain}`;
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    const call = delegate.registerInstance(plain, { ...persistent, serviceName: grouped });
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'PersistentInstanceRequest');
+    assert.strictEqual(transport.requests[0].message.serviceName, plain);
+    assert.strictEqual(transport.requests[0].message.instance.serviceName, plain);
+    transport.respond(0, ok());
+    await call;
+  });
+
+  it('[NAM-73] rejects a mismatched prefix before choosing the persistent route', async () => {
+    const mismatched = { ...persistent, serviceName: `OTHER_GROUP@@${plain}` };
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    transport.autoRespond = () => ok();
+    await assert.rejects(
+      () => delegate.registerInstance(plain, mismatched),
+      (error: Error) => {
+        assert(error instanceof NacosValidationError);
+        assert.match(error.message, /wrong group name prefix of instance service name/);
+        return true;
+      },
+    );
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(httpProxyCreated, 0);
+
+    transport.setAbility(PERSISTENT_ABILITY, false);
+    await assert.rejects(
+      () => delegate.deregisterInstance(plain, mismatched),
+      NacosValidationError,
+    );
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(httpProxyCreated, 0);
+    assert.deepStrictEqual(httpCalls, []);
   });
 });
