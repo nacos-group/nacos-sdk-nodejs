@@ -18,6 +18,7 @@ import { getMD5String } from '../../../packages/client/src/config/utils';
 import {
   buildConfigAuthHeaders,
   calculateV4SigningKey,
+  getConfigSignResource,
   resolveAliyunCredentials,
   resolveAliyunCredentialsAsync,
 } from '../../../packages/client/src/auth/config_auth';
@@ -62,6 +63,27 @@ describe('test/utils.test.ts', function () {
     assert(headers['Spas-AccessKey'] === 'accessKey');
     assert(headers.timeStamp === '1234567890');
     assert(headers['Spas-Signature'] === signature);
+  });
+
+  it('AUTH-14 / WIRE-04: signs an empty config resource with the timestamp only', function () {
+    const credentials = resolveAliyunCredentials(
+      createDefaultConfiguration({
+        accessKey: 'test-ak',
+        secretKey: 'test-sk',
+      }),
+    );
+
+    assert.strictEqual(getConfigSignResource(undefined), '');
+    assert.strictEqual(getConfigSignResource({}), '');
+    assert.strictEqual(getConfigSignResource({ tenant: '', group: '' }), '');
+    assert.strictEqual(getConfigSignResource({ group: 'group' }), 'group');
+    assert.strictEqual(getConfigSignResource({ tenant: 'tenant' }), 'tenant');
+    assert.strictEqual(getConfigSignResource({ tenant: 'tenant', group: 'group' }), 'tenant+group');
+
+    const headers = buildConfigAuthHeaders({}, credentials, '1700000000000');
+    assert.strictEqual(headers['Spas-AccessKey'], 'test-ak');
+    assert.strictEqual(headers.timeStamp, '1700000000000');
+    assert.strictEqual(headers['Spas-Signature'], '9mbMOZMGEzvGKRT/hImOm7J4T/U=');
   });
 
   it('should resolve aliyun config auth headers with static sts credentials', function () {
