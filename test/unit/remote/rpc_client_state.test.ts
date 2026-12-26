@@ -196,6 +196,42 @@ describe('test/unit/remote/rpc_client_state.test.ts', () => {
     rpc.close();
   });
 
+  it('prefers a ConnectReset target named by serverIp and serverPort', async () => {
+    const { rpc, created } = createRpc({
+      servers: ['a:9848', 'b:9848'],
+      reconnectBaseDelay: 10,
+    });
+    await rpc.connect();
+    const nextConnected = waitForEvent(rpc, 'connected');
+
+    created[0].transport.emit('connectReset', { serverIp: 'b', serverPort: '9848' });
+    await nextConnected;
+
+    assert.deepStrictEqual(
+      created.map((item) => item.server),
+      ['a:9848', 'b:9848'],
+    );
+    rpc.close();
+  });
+
+  it('prefers a ConnectReset target by host and port for a bare listed server', async () => {
+    const { rpc, created } = createRpc({
+      servers: ['a', 'b'],
+      reconnectBaseDelay: 10,
+    });
+    await rpc.connect();
+    const nextConnected = waitForEvent(rpc, 'connected');
+
+    created[0].transport.emit('connectReset', { serverIp: 'b', serverPort: '8848' });
+    await nextConnected;
+
+    assert.deepStrictEqual(
+      created.map((item) => item.server),
+      ['a', 'b'],
+    );
+    rpc.close();
+  });
+
   it('enters UNHEALTHY after the health check retries fail', async () => {
     const { rpc, created } = createRpc({
       reconnectBaseDelay: 5000,

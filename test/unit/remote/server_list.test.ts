@@ -42,6 +42,16 @@ describe('test/unit/remote/server_list.test.ts', () => {
     assert.strictEqual(provider.getCurrent(), 'b:8848');
   });
 
+  it('prefers a listed server by matching host and port', () => {
+    const common = normalizeCommonOptions({ serverAddr: 'a,b' });
+    const provider = new ServerListProvider({ common, logger });
+
+    assert.strictEqual(provider.prefer('b:8848'), true);
+    assert.strictEqual(provider.getCurrent(), 'b');
+    assert.strictEqual(provider.prefer('b:9848'), false);
+    assert.strictEqual(provider.getCurrent(), 'b');
+  });
+
   it('applies grpcPortOffset and contextPath normalization', () => {
     const common = normalizeCommonOptions({
       serverAddr: 'a:8848',
