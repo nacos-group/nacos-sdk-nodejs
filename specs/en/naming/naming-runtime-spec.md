@@ -45,6 +45,16 @@ That is why discovery with default parameters returns nothing.
 Local validation runs before any intent is recorded. A rejected argument creates no redo
 record and sends no request.
 
+An instance may carry its own `serviceName` in the grouped compatibility form used by Java
+callers. When it is a non-empty string containing `@@`, the group before the first separator
+must equal the `groupName` argument. A match strips that prefix, so the plain name is stored,
+sent, and replayed; a mismatch rejects with `NacosValidationError` before any intent is
+recorded or request is sent. This follows `NamingUtils.isServiceNameCompatibilityMode` and
+`NacosNamingService.checkAndStripGroupNamePrefix` and applies to `registerInstance`,
+`deregisterInstance`, `batchRegisterInstance`, and `batchDeregisterInstance`, including
+persistent instances and the HTTP fallback. Instance validation of `ip`, `port`, and batch
+`ephemeral` runs first.
+
 ### 2.1 Routing
 
 The `ephemeral` flag of the instance selects the route, for registration and deregistration
@@ -441,6 +451,8 @@ The Test Design Spec turns these into scenarios.
 | Persistent instance | The server shows `ephemeral=false`. It survives `close()`. | 2.1 |
 | Persistent instance, ability absent | Goes over HTTP. | 2.1 |
 | Invalid arguments | No intent is recorded and no request is sent. | 2 |
+| Nested instance `serviceName` with a matching group prefix | The prefix is stripped, and the plain instance name is stored and sent. | 2 |
+| Nested instance `serviceName` with a wrong group prefix | Rejects before any intent is recorded or request is sent. | 2 |
 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | 2.3, 6.2 |
 | Register fails, connection down | The call rejects, and redo registers it after reconnect. | 2.3 |
 | Foreground retry after `301` | The call retries within the request budget. If it still fails, the intent stays. | Runtime 3.2, 3.5; 2.3 |
