@@ -83,7 +83,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-07 | `endpoint` refresh | A removed current server triggers reconnect. A failed refresh keeps the list. | U | beta | Runtime 2 | Covered |
 | CON-08 | `endpoint` and `serverAddr` set | `endpoint` wins. | U | beta | Runtime 2 | Covered |
 | CON-09 | Reconnect delay | Rotates servers, doubles to 60 seconds, and resets on success. | U | beta | Runtime 3.2 | Partial |
-| CON-10 | `ConnectResetRequest` | It is acknowledged, and a listed target is tried first. | U | beta | Runtime 3.2 | Covered |
+| CON-10 | `ConnectResetRequest` | It is acknowledged, and a listed target named by `serverIp`/`serverPort` is tried first. | U | beta | Runtime 3.2 | Covered |
 | CON-11 | Error `301` | On the current connection, triggers reconnect, selects the next server, and retries the request within the budget. A late 301 from an old transport or epoch cannot close its healthy replacement or change its authentication/activity state. If the call still fails, Naming intent remains. | U | beta | Runtime 3.2, 3.5 | Partial |
 | CON-12 | Half-open connection | The health check fails and the client reconnects. | U | beta | Runtime 3.3 | Covered |
 | CON-13 | Request during an outage | Waits until `requestTimeout`, then `NacosConnectionError`. | U | beta | Runtime 3.5 | Pending |
