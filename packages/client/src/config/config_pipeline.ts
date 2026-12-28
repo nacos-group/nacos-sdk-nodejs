@@ -67,6 +67,14 @@ export interface ConfigPipelineOptions {
   timers?: ConfigPipelineTimers;
 }
 
+/** Transformed content retained only for a listener whose callback failed for the current version. */
+interface RetryDelivery {
+  readonly version: number;
+  readonly content: string;
+  readonly deliveredMd5: string;
+  readonly deliveredKey: string;
+}
+
 /** Per-listener delivery progress and lifecycle state. */
 interface ListenerState {
   readonly fn: ConfigListener;
@@ -75,6 +83,7 @@ interface ListenerState {
   inProgress: boolean;
   blockedTimer: NodeJS.Timeout | null;
   removed: boolean;
+  retryPayload: RetryDelivery | null;
 }
 
 /** One in-flight filter transform for a committed entry version. */
@@ -224,6 +233,7 @@ export class ConfigPipeline {
       inProgress: false,
       blockedTimer: null,
       removed: false,
+      retryPayload: null,
     };
     if (existing) {
       existing.listeners.push(listenerState);
@@ -633,6 +643,9 @@ export class ConfigPipeline {
     entry.record = record;
     entry.deliveryKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     entry.version += 1;
+    for (const listener of entry.listeners) {
+      listener.retryPayload = null;
+    }
     entry.listenMd5 = null;
     entry.consistentWithServer = consistentWithServer;
     entry.syncSeq += 1;
@@ -800,12 +813,24 @@ export class ConfigPipeline {
     }
   }
 
-  private _hasCallableDueListener(entry: ConfigEntry): boolean {
-    const record = entry.record;
-    if (record === null) return false;
-    return entry.listeners.some(
+  private _dueListeners(entry: ConfigEntry): ListenerState[] {
+    return entry.listeners.filter(
       (listener) =>
         !listener.removed && !listener.inProgress && listener.deliveredKey !== entry.deliveryKey,
+    );
+  }
+
+  private _hasCallableDueListener(entry: ConfigEntry): boolean {
+    return entry.record !== null && this._dueListeners(entry).length > 0;
+  }
+
+  private _hasPendingRetry(entry: ConfigEntry): boolean {
+    return entry.listeners.some(
+      (listener) =>
+        !listener.removed &&
+        !listener.inProgress &&
+        listener.deliveredKey !== entry.deliveryKey &&
+        listener.retryPayload?.version === entry.version,
     );
   }
 
@@ -814,13 +839,28 @@ export class ConfigPipeline {
     const record = entry.record;
     if (record === null) return;
     if (entry.retryTimer !== null) return; // retry timer owns pending work
-    if (entry.nonRetryableVersion === entry.version) return;
     if (entry.attempt && entry.attempt.version === entry.version) return;
-    if (!this._hasCallableDueListener(entry)) return;
+    const due = this._dueListeners(entry);
+    if (due.length === 0) return;
     if (record.content === null) {
       this._deliverDeletion(entry);
       return;
     }
+    const pendingRetries = due.filter(
+      (listener) => listener.retryPayload?.version === entry.version,
+    );
+    const needsTransform = due.some((listener) => listener.retryPayload?.version !== entry.version);
+    for (const listener of pendingRetries) {
+      const payload = listener.retryPayload!;
+      this._invokeListener(
+        entry,
+        listener,
+        payload.content,
+        payload.deliveredMd5,
+        payload.deliveredKey,
+      );
+    }
+    if (!needsTransform || entry.nonRetryableVersion === entry.version) return;
     this._startAttempt(entry);
   }
 
@@ -903,7 +943,10 @@ export class ConfigPipeline {
     const durableKey = deliveryKeyFor(record.md5, record.encryptedDataKey);
     const due = entry.listeners.filter(
       (listener) =>
-        !listener.removed && !listener.inProgress && listener.deliveredKey !== durableKey,
+        !listener.removed &&
+        !listener.inProgress &&
+        listener.deliveredKey !== durableKey &&
+        listener.retryPayload?.version !== version,
     );
     for (const listener of due) {
       this._invokeListener(entry, listener, transformed, durableMd5, durableKey);
@@ -927,6 +970,7 @@ export class ConfigPipeline {
     ) {
       return;
     }
+    const invokedVersion = entry.version;
     listener.inProgress = true;
     listener.blockedTimer = this._timers.setTimeout(() => {
       listener.blockedTimer = null;
@@ -955,6 +999,7 @@ export class ConfigPipeline {
       clearBlocked();
       if (isStale()) return;
       listener.inProgress = false;
+      listener.retryPayload = null;
       listener.deliveredMd5 = deliveredMd5;
       listener.deliveredKey = deliveredKey;
       queueMicrotask(() => {
@@ -965,6 +1010,20 @@ export class ConfigPipeline {
       clearBlocked();
       if (isStale()) return;
       listener.inProgress = false;
+      if (
+        content !== null &&
+        entry.version === invokedVersion &&
+        entry.deliveryKey === deliveredKey
+      ) {
+        listener.retryPayload = {
+          version: invokedVersion,
+          content,
+          deliveredMd5,
+          deliveredKey,
+        };
+      } else {
+        listener.retryPayload = null;
+      }
       this._reportError(err);
       this._armRetry(entry);
     };
@@ -982,7 +1041,8 @@ export class ConfigPipeline {
 
   private _armRetry(entry: ConfigEntry): void {
     if (this._closed || !this._isActive(entry) || entry.failoverReadPending) return;
-    if (entry.retryTimer !== null || entry.nonRetryableVersion === entry.version) return;
+    if (entry.retryTimer !== null) return;
+    if (entry.nonRetryableVersion === entry.version && !this._hasPendingRetry(entry)) return;
     if (!this._hasCallableDueListener(entry)) return;
     const delay = entry.retryDelayMs;
     entry.retryTimer = this._timers.setTimeout(() => {

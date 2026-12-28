@@ -459,6 +459,70 @@ describe('ConfigEncryptionFilter pipeline integration', () => {
     assert.deepStrictEqual(received, []);
   });
 
+  it('ENC-04: listener callback retries do not call KMS again while new listeners still decrypt', async () => {
+    const env = makePipeline();
+    const kms = new KmsStub();
+    const dataKey = await kms.generateDataKey('alias/acs/mse', 'AES_128');
+    const ciphertext = aesEcbEncryptBase64('retry-secret', dataKey.plaintext, 'aes-128-ecb');
+    env.transport.autoRespond = autoServer(() => ({
+      content: ciphertext,
+      encryptedDataKey: dataKey.ciphertextBlob,
+    }));
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const listenerError = new Error('listener rejected');
+    let failuresRemaining = 2;
+    const flakyCalls: Array<string | null> = [];
+    const flakyDelivered: Array<string | null> = [];
+    const flaky = (content: string | null) => {
+      flakyCalls.push(content);
+      if (failuresRemaining > 0) {
+        failuresRemaining -= 1;
+        return Promise.reject(listenerError);
+      }
+      flakyDelivered.push(content);
+    };
+    const healthyCalls: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', flaky);
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      healthyCalls.push(content);
+    });
+    await flush();
+
+    assert.deepStrictEqual(flakyCalls, ['retry-secret']);
+    assert.deepStrictEqual(flakyDelivered, []);
+    assert.deepStrictEqual(healthyCalls, ['retry-secret']);
+    assert.deepStrictEqual(env.errors, [listenerError]);
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 1);
+
+    await env.clock.advance(CONFIG_RETRY_INITIAL_DELAY_MS);
+    await flush();
+    assert.deepStrictEqual(flakyCalls, ['retry-secret', 'retry-secret']);
+    assert.deepStrictEqual(flakyDelivered, []);
+    assert.deepStrictEqual(healthyCalls, ['retry-secret']);
+    assert.deepStrictEqual(env.errors, [listenerError, listenerError]);
+    assert.strictEqual(kms.decryptCalls.length, 1);
+
+    await env.clock.advance(2 * CONFIG_RETRY_INITIAL_DELAY_MS);
+    await flush();
+    assert.deepStrictEqual(flakyCalls, ['retry-secret', 'retry-secret', 'retry-secret']);
+    assert.deepStrictEqual(flakyDelivered, ['retry-secret']);
+    assert.deepStrictEqual(healthyCalls, ['retry-secret']);
+    assert.deepStrictEqual(env.errors, [listenerError, listenerError]);
+    assert.strictEqual(kms.decryptCalls.length, 1);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 1);
+
+    const lateCalls: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, 'g', (content) => {
+      lateCalls.push(content);
+    });
+    await flush();
+    assert.deepStrictEqual(lateCalls, ['retry-secret']);
+    assert.deepStrictEqual(healthyCalls, ['retry-secret']);
+    assert.strictEqual(kms.decryptCalls.length, 2);
+    assert.strictEqual(countRequests(env.transport, 'ConfigQueryRequest'), 1);
+  });
+
   it('ENC-04: close invalidates a pending KMS decrypt and closes the KMS client', async () => {
     const env = makePipeline();
     const kms = new KmsStub();

@@ -140,6 +140,10 @@ When decryption fails:
   newer server value, a changed failover record, or a failover data key file change.
 - A newer record version, removing the last listener, or `close()` invalidates stale
   delivery attempts. Late results from an invalidated attempt are not delivered.
+- A failed application callback is not a decryption failure. Its retry reuses the
+  transformed value retained for that listener and `version`, so repeated callback failures
+  do not call KMS `Decrypt` again. A different listener that has not received the current
+  version, or a changed record version, still decrypts normally.
 - Previously delivered application values remain in use; the SDK does not revoke them.
   Non-encrypted config and deletion or empty-content semantics are unchanged.
 

@@ -259,7 +259,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     assert.deepStrictEqual(firstCalls, ['v1', 'v1']);
     assert.deepStrictEqual(firstDelivered, ['v1']);
     assert.deepStrictEqual(secondCalls, ['v1']);
-    assert.deepStrictEqual(filterContents, ['v1', 'v1']);
+    assert.deepStrictEqual(filterContents, ['v1']);
     assert.deepStrictEqual(errors, [syncError]);
     assert.strictEqual(firstState.deliveredMd5, rawContentMd5('v1'));
     assert.deepStrictEqual(activeDueTimes(clock), []);
@@ -268,6 +268,14 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
   it('CFG-35: retries a rejected listener at 1000ms and leaves the delivered one alone', async () => {
     const { pipeline, transport, clock, errors } = makePipeline();
     transport.autoRespond = autoServer(() => ({ content: 'v1' }));
+    let filterCalls = 0;
+    pipeline.addConfigFilter({
+      name: 'pass',
+      order: 1,
+      onResponse: () => {
+        filterCalls += 1;
+      },
+    });
     const rejection = new Error('async reject');
     let firstRejected = false;
     const firstCalls: Array<string | null> = [];
@@ -297,12 +305,14 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     await clock.advance(999);
     await flush();
     assert.deepStrictEqual(firstCalls, ['v1']);
+    assert.strictEqual(filterCalls, 1);
 
     await clock.advance(1);
     await flush();
     assert.deepStrictEqual(firstCalls, ['v1', 'v1']);
     assert.deepStrictEqual(firstDelivered, ['v1']);
     assert.deepStrictEqual(secondCalls, ['v1']);
+    assert.strictEqual(filterCalls, 1);
     assert.deepStrictEqual(errors, [rejection]);
     assert.deepStrictEqual(activeDueTimes(clock), []);
   });
@@ -345,7 +355,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     assert.deepStrictEqual(activeDueTimes(clock), []);
   });
 
-  it('CFG-36: (b) retries the filter and only the rejected listener', async () => {
+  it('CFG-36: (b) retries only the rejected listener without rerunning the filter', async () => {
     const { pipeline, transport, clock, errors } = makePipeline();
     transport.autoRespond = autoServer(() => ({ content: 'v1' }));
     let filterCalls = 0;
@@ -389,7 +399,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
 
     await clock.advance(1000);
     await flush();
-    assert.strictEqual(filterCalls, 2);
+    assert.strictEqual(filterCalls, 1);
     assert.deepStrictEqual(firstCalls, ['v1', 'v1']);
     assert.deepStrictEqual(firstDelivered, ['v1']);
     assert.deepStrictEqual(secondCalls, ['v1']);
@@ -586,7 +596,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
 
     await clock.advance(1000);
     await flush();
-    assert.strictEqual(filterCalls, 2);
+    assert.strictEqual(filterCalls, 1);
     assert.deepStrictEqual(firstCalls, ['v1']);
     assert.deepStrictEqual(secondCalls, ['v1', 'v1']);
     assert.deepStrictEqual(secondDelivered, ['v1']);
@@ -844,7 +854,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     // Scheduling timestamps cover intervals 1s, 2s, 4s, 8s, 16s, 32s, 60s, 60s.
     assert.deepStrictEqual(dues, [1000, 3000, 7000, 15000, 31000, 63000, 123000, 183000]);
     assert.strictEqual(listenerCalls.length, 8);
-    assert.strictEqual(filterCalls, 8);
+    assert.strictEqual(filterCalls, 1);
     assert.strictEqual(clock.now, 123000);
     assert.deepStrictEqual(activeDueTimes(clock), [183000]);
     assert.strictEqual(errors.length, 8);
@@ -853,7 +863,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     await commitViaQuery(pipeline, entryOf(pipeline));
     // The pending 60s retry is replaced by a fresh 1s retry for the new version.
     assert.strictEqual(listenerCalls[listenerCalls.length - 1], 'v2');
-    assert.strictEqual(filterCalls, 9);
+    assert.strictEqual(filterCalls, 2);
     assert.deepStrictEqual(activeDueTimes(clock), [124000]);
     assert.strictEqual(clock.now, 123000);
 
@@ -861,7 +871,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     await flush();
     assert.strictEqual(listenerCalls.length, 10);
     assert.strictEqual(listenerCalls[9], 'v2');
-    assert.strictEqual(filterCalls, 10);
+    assert.strictEqual(filterCalls, 2);
     assert.deepStrictEqual(activeDueTimes(clock), [126000]);
     assert.strictEqual(errors.length, 10);
   });
@@ -869,6 +879,14 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
   it('CFG-56: a listener that always fails stays capped at 60s while the other is not recalled', async () => {
     const { pipeline, transport, clock, errors } = makePipeline();
     transport.autoRespond = autoServer(() => ({ content: 'v1' }));
+    let filterCalls = 0;
+    pipeline.addConfigFilter({
+      name: 'pass',
+      order: 1,
+      onResponse: () => {
+        filterCalls += 1;
+      },
+    });
     const failingCalls: Array<string | null> = [];
     pipeline.subscribe('d', 'g', (content) => {
       failingCalls.push(content);
@@ -880,6 +898,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     });
     await flush();
     assert.deepStrictEqual(healthyCalls, ['v1']);
+    assert.strictEqual(filterCalls, 1);
     assert.deepStrictEqual(activeDueTimes(clock), [1000]);
 
     const dues = [1000];
@@ -892,6 +911,7 @@ describe('ConfigPipeline delivery outcomes, retries and blocked callbacks', () =
     }
     assert.deepStrictEqual(dues, [1000, 3000, 7000, 15000, 31000, 63000, 123000, 183000, 243000]);
     assert.strictEqual(failingCalls.length, 9);
+    assert.strictEqual(filterCalls, 1);
     assert.deepStrictEqual(healthyCalls, ['v1']);
     assert.deepStrictEqual(activeDueTimes(clock), [243000]);
     assert.strictEqual(errors.length, 9);

@@ -47,15 +47,20 @@ Failover file ─────────┘
 | Fetch | Server queries, change pushes, listen requests, and probes. | Run filters, or call listeners. |
 | Cache | The current raw record per key, its source, and the snapshot and failover files. | Hold transformed content. |
 | Transform | Running the filter chain on a raw record. | Change cache state, or decide what to retry. |
-| Deliver | Per-listener progress, retries, and callbacks. | Query the server, or change the raw record. |
+| Deliver | Per-listener progress, retries, failed-callback retry payloads, and callbacks. | Query the server, change the raw record, or persist transformed content. |
 
 Two rules hold across the stages:
 
 - **Everything before Transform uses raw content.** Raw content is what the server stores,
   with its `encryptedDataKey` if there is one. Listen md5 values, snapshot files, and change
   detection all use raw content.
-- **Transformed content is never stored.** It exists only while one read or one
-  delivery attempt runs. It is not written to disk or kept on the cache entry.
+- **Transformed content is not cached or persisted.** It exists only while one read or
+  one delivery attempt runs. It is not written to disk, stored in the raw record, or
+  exposed by snapshots or failover files. A listener whose callback fails for the current
+  `version` retains the transformed value only as delivery retry state until that callback
+  succeeds, the listener is removed, the `version` changes, or the client closes. Retrying
+  that callback reuses the retained value without running filters again; a listener that
+  has not received the current version still goes through a new attempt.
 
 ## 3. State Per Key
 
@@ -363,7 +368,7 @@ being rebuilt.
 | Outcome | `deliveredMd5` | Next step |
 | --- | --- | --- |
 | Callback returned, or its `Promise` fulfilled | Set to the delivered `md5` | None |
-| Callback threw, or its `Promise` rejected | Unchanged | Goes to `error`. The listener stays due and is retried. |
+| Callback threw, or its `Promise` rejected | Unchanged | Goes to `error`. The listener stays due and is retried with the same transformed value for this `version` without running filters again. |
 | Retryable filter failure | Unchanged | Goes to `error`. Retried for the same `version`. |
 | Non-retryable filter failure | Unchanged | Goes to `error`. Retried only when `version` changes. |
 | Dropped as out of date | Unchanged | The current `version` has its own attempt. |
@@ -387,12 +392,21 @@ scheduled. It exists while any listener is due and has no callback in progress, 
 callback or filter failure.
 
 - The delay starts at 1 second, doubles, and is capped at 60 seconds.
-- A retry runs a new attempt for the current `version`, and calls only the listeners that
-  are due at that moment, including listeners added since the failure.
+- A retry calls the listeners that are due at that moment. A listener whose callback failed
+  for the current `version` reuses the transformed value retained from that failed
+  delivery, so the filter does not run again for it. Any due listener without such a
+  retained value, such as one added since the failure or one whose filter attempt failed,
+  needs a new attempt for the current `version`. When both kinds are due, the retained
+  callbacks are retried and one new attempt runs for the rest.
+- A callback failure alone never starts a new filter attempt, so a callback that keeps
+  failing cannot cause repeated filter or KMS `Decrypt` calls.
 - New content, deletion, and failover transitions commit a new `version`. That replaces the
-  pending work and resets the delay. Nothing older is retried.
-- Removing one listener leaves the retry in place for the others.
-- Removing the last listener, or calling `close()`, cancels it.
+  pending work, discards retained callback payloads, and resets the delay. Nothing older is
+  retried.
+- Removing one listener leaves the retry in place for the others, and discards that
+  listener's retained callback payload.
+- Removing the last listener, or calling `close()`, cancels it and discards retained
+  payloads.
 
 Java has no separate retry. Its listen loop calls `checkListenerMd5` about every 5 seconds,
 and that calls every listener that is still due. Node.js reaches the same success point, but
@@ -538,14 +552,15 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Snapshot save or delete from a superseded query, disconnect, or close | Restores the previous raw and sidecar pair before dropping the result. | 5, 6 |
 | Public `configChanged` observer throws | Observer failure is reported through `error`; the push is still acknowledged and delivered. | 6 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
-| Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
-| Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. | 9.2, 9.3 |
+| Two listeners, one rejects once, no new publish | The failed one receives the value on a retry without the filter running again. The other is not called again. | 9.2, 9.3 |
+| Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. The callback retry after recovery does not run the filter again. | 9.2, 9.3 |
+| Filter succeeds, then one listener rejects; another listener joins before the retry | The failed listener's retry reuses its transformed value, while the new listener runs a new attempt. | 9.3 |
 | Same, newer value before the retry | The failed listener receives only the newer value. | 9.1, 9.3 |
 | Same, config deleted before the retry | The failed listener receives `null`. | 9.3, 9.6 |
 | Same, failover appears before the retry | The failed listener receives `F`. | 7, 9.3 |
 | Same, failed listener removed before the retry | It is not called again, and the other listener is unaffected. | 9.3, 10 |
 | Same, `close()` before the retry | No callback. Timers are cleared. | 10 |
-| Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | 9.3 |
+| Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again, and callback retries do not run the filter again. | 9.3 |
 | Callback never settles | Not called again while pending. One `error` after 60 seconds. Others are unaffected. | 9.4 |
 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | 9.4, 10 |
 | Disconnect, config changes, reconnect | The listener receives the change. | 6 |
