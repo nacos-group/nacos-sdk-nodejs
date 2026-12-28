@@ -83,4 +83,34 @@ describe('test/naming/service_info.test.js', () => {
     assert(!data.isAllIPs);
     assert(!data.groupName);
   });
+
+  it('NAM-73: includes groupName in getKey and round-trips fromKey', () => {
+    const grouped = new ServiceInfo({ name: 'xxx', groupName: 'DEFAULT_GROUP' });
+    assert.strictEqual(grouped.getKey(), 'DEFAULT_GROUP@@xxx');
+    assert.strictEqual(grouped.toString(), 'DEFAULT_GROUP@@xxx');
+
+    const groupedWithClusters = new ServiceInfo({
+      name: 'xxx',
+      groupName: 'DEFAULT_GROUP',
+      clusters: 'clusters',
+    });
+    assert.strictEqual(groupedWithClusters.getKey(), 'DEFAULT_GROUP@@xxx@@clusters');
+
+    const alreadyGrouped = new ServiceInfo({
+      name: 'OTHER@@xxx',
+      groupName: 'DEFAULT_GROUP',
+      clusters: 'clusters',
+    });
+    assert.strictEqual(alreadyGrouped.getKey(), 'OTHER@@xxx@@clusters');
+
+    const ungrouped = new ServiceInfo({ name: 'xxx', groupName: '', clusters: 'clusters' });
+    assert.strictEqual(ungrouped.getKey(), 'xxx@@clusters');
+    assert.strictEqual(ServiceInfo.getKey('xxx', 'clusters'), 'xxx@@clusters');
+
+    assert.strictEqual(ServiceInfo.fromKey('DEFAULT_GROUP@@xxx').getKey(), 'DEFAULT_GROUP@@xxx');
+    assert.strictEqual(
+      ServiceInfo.fromKey('DEFAULT_GROUP@@xxx@@clusters').getKey(),
+      'DEFAULT_GROUP@@xxx@@clusters',
+    );
+  });
 });
