@@ -18,6 +18,7 @@
 import type { SnapshotRecord } from './interface';
 
 const SIDECAR_MARKER = '__nacos_snapshot_sidecar_v1__';
+const BROKEN_SIDECAR_MARKER = '__nacos_snapshot_sidecar_broken_v1__';
 
 /**
  * Encode the paired sidecar record. The sidecar lives in its own directory, so
@@ -32,6 +33,29 @@ export function encodeSnapshotRecord(record: SnapshotRecord): string {
     payload.encryptedDataKey = record.encryptedDataKey;
   }
   return JSON.stringify(payload);
+}
+
+/**
+ * A rollback that could not restore the previous pair writes this marker over
+ * the sidecar. Readers must reject the incomplete pair instead of falling back
+ * to a raw file as a legacy snapshot.
+ */
+export function encodeBrokenSnapshotPairMarker(): string {
+  return JSON.stringify({ [BROKEN_SIDECAR_MARKER]: 1 });
+}
+
+export function isBrokenSnapshotPairMarker(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    return (
+      !!parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      parsed[BROKEN_SIDECAR_MARKER] === 1
+    );
+  } catch (_) {
+    return false;
+  }
 }
 
 /** Decode a sidecar record; returns null for unrelated or malformed content. */

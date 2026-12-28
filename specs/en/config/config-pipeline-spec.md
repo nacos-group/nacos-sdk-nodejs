@@ -147,9 +147,18 @@ Differences from Java:
 - A reader must never pair content with the `encryptedDataKey` of another version.
   The sidecar is written atomically and is authoritative for the pair. If an update fails
   partway, the previous raw and sidecar files are restored and stay usable; if a direct raw
-  save cannot clear the old sidecar, the previous raw content is restored as well. A deletion
-  that fails for either file restores the previous raw and sidecar pair and reports
-  `SnapshotDeleteError`, so the stored record stays coherent.
+  save cannot clear the old sidecar, the previous raw content is restored as well.
+- A deletion backs up both files before changing either one. If either backup cannot be
+  read, the deletion is aborted before any file is removed and reported as
+  `SnapshotDeleteError`. Otherwise the files are removed one at a time, stopping at the
+  first failure and restoring only the files already removed. A successful rollback leaves
+  the previous raw and sidecar pair readable, including to a later offline reader.
+- If restoring a changed file fails during a failed save or deletion, the pair is left
+  unusable by writing an explicit broken-pair marker to the sidecar path and reporting the
+  rollback failure as `SnapshotWriteError` or `SnapshotDeleteError` with the `key`. A
+  reader of such a pair reports `SnapshotReadError` and returns `null`; a surviving raw file
+  is never treated as a legacy snapshot. If writing the marker also fails, that failure is
+  reported as well.
 - A missing snapshot or sidecar file is treated as absent without an error. A snapshot write
   failure or a filesystem error other than absence while reading a snapshot or sidecar goes
   to the `error` event as `SnapshotWriteError` or `SnapshotReadError`; it does not fail the
@@ -500,7 +509,8 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Push captured before `close()` runs afterward | Acknowledged with its `requestId` without emitting `configChanged`; no query, state change, listener call, or write to a closed stream. | 6, 10 |
 | Snapshot save or delete from a superseded query, disconnect, or close | Restores the previous raw and sidecar pair before dropping the result. | 5, 6 |
 | Snapshot sidecar or raw file read hits a filesystem error | A missing file falls back silently; any other error is reported as `SnapshotReadError`, and the read still falls back or returns `null`. | 5 |
-| Snapshot deletion fails for either file | Restores the previous raw and sidecar pair and reports `SnapshotDeleteError`. | 5 |
+| Snapshot deletion fails for either file | Restores only the files already removed and reports `SnapshotDeleteError`. A failed backup read aborts before any change. | 5 |
+| Snapshot rollback cannot restore a removed or updated file | Writes a broken-pair marker, reports the rollback failure, and readers return `null` with `SnapshotReadError` instead of falling back to the raw file. | 5 |
 | Public `localRead` observer throws | Observer failure is reported through `error`; `getConfig` still returns the local value and a new subscription still receives its first delivery. | 4, 5, 9.5 |
 | Public `configChanged` observer throws | Observer failure is reported through `error`; the push is still acknowledged and delivered. | 6 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
