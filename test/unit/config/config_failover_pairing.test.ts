@@ -125,12 +125,51 @@ function recordingEncryptionFilter(kms: KmsStub): {
   return { filter, seen };
 }
 
-async function waitFor(condition: () => boolean, message: string): Promise<void> {
-  for (let i = 0; i < 1000; i += 1) {
-    if (condition()) return;
-    await new Promise((resolve) => setImmediate(resolve));
+async function waitFor(
+  condition: () => boolean,
+  message: string,
+  timeoutMs = 10000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= deadline) {
+      assert.fail(`timed out waiting for ${message}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  assert.fail(`timed out waiting for ${message}`);
+}
+
+function respondWithServerContent(
+  env: PipelineEnv,
+  record: { content: string; encryptedDataKey: string },
+): void {
+  env.transport.autoRespond = (_message, type) => {
+    if (type === 'ConfigBatchListenRequest') {
+      return { resultCode: 200, changedConfigs: [] };
+    }
+    if (type === 'ConfigQueryRequest') {
+      return {
+        resultCode: 200,
+        content: record.content,
+        encryptedDataKey: record.encryptedDataKey,
+      };
+    }
+    throw new Error(`unexpected request in failover test: ${type}`);
+  };
+}
+
+function installKeyReadFailure(keyPath: string): { fail: boolean } {
+  const originalRead = mzFs.readFile;
+  const state = { fail: true };
+  mm(mzFs, 'readFile', (filepath: string, ...args: unknown[]) => {
+    if (state.fail && filepath === keyPath) {
+      const error: NodeJS.ErrnoException = new Error('EIO: transient key read failure');
+      error.code = 'EIO';
+      return Promise.reject(error);
+    }
+    return originalRead.apply(mzFs, [filepath, ...args]);
+  });
+  return state;
 }
 
 async function makeEncryptedPair(
@@ -306,6 +345,258 @@ describe('ConfigPipeline failover record safety', () => {
     await periodicCheck(env.pipeline);
     await flush();
     assert.deepStrictEqual(received, ['failover-a']);
+  });
+
+  it('ENC-08: suspends a waiting retry during a key read failure and delivers B once', async () => {
+    const env = await makePipeline();
+    const kms = new KmsStub();
+    const a = await makeEncryptedPair(kms, 'failover-a');
+    const b = await makeEncryptedPair(kms, 'failover-b');
+    const s = await makeEncryptedPair(kms, 'server-s');
+    respondWithServerContent(env, s);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, GROUP, (content) => {
+      received.push(content);
+    });
+    await waitFor(() => received.length === 1, 'initial server delivery');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, a.content, a.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    kms.decryptFailuresByCiphertext.set(a.encryptedDataKey, 100);
+    await periodicCheck(env.pipeline);
+    await waitFor(() => env.errors.length === 1, 'failover decrypt failure');
+    assert.deepStrictEqual(received, ['server-s']);
+    assert(env.errors[0] instanceof ConfigEncryptionError);
+    assert.strictEqual((env.errors[0] as ConfigEncryptionError).retryable, true);
+    const aCallsBefore = kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length;
+    assert.strictEqual(aCallsBefore, 1);
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, b.content, b.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    const paths = failoverPaths(env.cacheDir, SNAPSHOT_KEY);
+    const keyRead = installKeyReadFailure(paths.dataKey);
+    await periodicCheck(env.pipeline);
+    assert.deepStrictEqual(received, ['server-s']);
+    assert.strictEqual(
+      env.errors.filter((err) => err instanceof Error && err.name === 'FailoverReadError').length,
+      1,
+    );
+
+    kms.decryptFailuresByCiphertext.delete(a.encryptedDataKey);
+    await env.clock.advance(3000);
+    await flush();
+    assert.deepStrictEqual(received, ['server-s'], 'the pending read suspends the A retry');
+    assert.strictEqual(
+      kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length,
+      aCallsBefore,
+    );
+
+    keyRead.fail = false;
+    await periodicCheck(env.pipeline);
+    await waitFor(() => received.length === 2, 'replacement B delivery');
+    assert.deepStrictEqual(received, ['server-s', 'failover-b']);
+
+    await periodicCheck(env.pipeline);
+    await env.clock.advance(3000);
+    await flush();
+    assert.deepStrictEqual(received, ['server-s', 'failover-b']);
+    assert.strictEqual(
+      kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length,
+      aCallsBefore,
+    );
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === b.encryptedDataKey).length, 1);
+  });
+
+  it('ENC-08: drops an in-flight decrypt result when the failover read becomes pending', async () => {
+    const env = await makePipeline();
+    const kms = new KmsStub();
+    const a = await makeEncryptedPair(kms, 'failover-a');
+    const b = await makeEncryptedPair(kms, 'failover-b');
+    const s = await makeEncryptedPair(kms, 'server-s');
+    respondWithServerContent(env, s);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, GROUP, (content) => {
+      received.push(content);
+    });
+    await waitFor(() => received.length === 1, 'initial server delivery');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    let releaseDecrypt!: () => void;
+    const decryptGate = new Promise<void>((resolve) => {
+      releaseDecrypt = resolve;
+    });
+    kms.decryptGate = decryptGate;
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, a.content, a.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    await periodicCheck(env.pipeline);
+    await waitFor(() => kms.decryptCalls.includes(a.encryptedDataKey), 'A decrypt start');
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, b.content, b.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    const paths = failoverPaths(env.cacheDir, SNAPSHOT_KEY);
+    const keyRead = installKeyReadFailure(paths.dataKey);
+    await periodicCheck(env.pipeline);
+    assert.deepStrictEqual(received, ['server-s']);
+    assert.strictEqual(
+      env.errors.filter((err) => err instanceof Error && err.name === 'FailoverReadError').length,
+      1,
+    );
+
+    kms.decryptGate = null;
+    releaseDecrypt();
+    await flush(20);
+    assert.deepStrictEqual(received, ['server-s'], 'the in-flight A result was invalidated');
+
+    keyRead.fail = false;
+    await periodicCheck(env.pipeline);
+    await waitFor(() => received.length === 2, 'replacement B delivery');
+    assert.deepStrictEqual(received, ['server-s', 'failover-b']);
+    await periodicCheck(env.pipeline);
+    await flush(20);
+    assert.deepStrictEqual(received, ['server-s', 'failover-b']);
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length, 1);
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === b.encryptedDataKey).length, 1);
+  });
+
+  it('ENC-08: resumes a waiting delivery when the same failover version becomes readable', async () => {
+    const env = await makePipeline();
+    const kms = new KmsStub();
+    const a = await makeEncryptedPair(kms, 'failover-a');
+    const s = await makeEncryptedPair(kms, 'server-s');
+    respondWithServerContent(env, s);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, GROUP, (content) => {
+      received.push(content);
+    });
+    await waitFor(() => received.length === 1, 'initial server delivery');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, a.content, a.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    kms.decryptFailuresByCiphertext.set(a.encryptedDataKey, 100);
+    await periodicCheck(env.pipeline);
+    await waitFor(() => env.errors.length === 1, 'failover decrypt failure');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    const paths = failoverPaths(env.cacheDir, SNAPSHOT_KEY);
+    const keyRead = installKeyReadFailure(paths.dataKey);
+    await periodicCheck(env.pipeline);
+    assert.strictEqual(
+      env.errors.filter((err) => err instanceof Error && err.name === 'FailoverReadError').length,
+      1,
+    );
+    assert.deepStrictEqual(received, ['server-s']);
+
+    kms.decryptFailuresByCiphertext.delete(a.encryptedDataKey);
+    keyRead.fail = false;
+    await periodicCheck(env.pipeline);
+    await waitFor(() => received.length === 2, 'same-version recovery delivery');
+    assert.deepStrictEqual(received, ['server-s', 'failover-a']);
+
+    await periodicCheck(env.pipeline);
+    await env.clock.advance(3000);
+    await flush();
+    assert.deepStrictEqual(received, ['server-s', 'failover-a']);
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length, 2);
+  });
+
+  it('ENC-08: stops pending failover delivery after unsubscribe while waiting', async () => {
+    const env = await makePipeline();
+    const kms = new KmsStub();
+    const a = await makeEncryptedPair(kms, 'failover-a');
+    const s = await makeEncryptedPair(kms, 'server-s');
+    respondWithServerContent(env, s);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    const listener = (content: string | null) => {
+      received.push(content);
+    };
+    env.pipeline.subscribe(DATA_ID, GROUP, listener);
+    await waitFor(() => received.length === 1, 'initial server delivery');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, a.content, a.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    kms.decryptFailuresByCiphertext.set(a.encryptedDataKey, 100);
+    await periodicCheck(env.pipeline);
+    await waitFor(() => env.errors.length === 1, 'failover decrypt failure');
+
+    const paths = failoverPaths(env.cacheDir, SNAPSHOT_KEY);
+    const keyRead = installKeyReadFailure(paths.dataKey);
+    await periodicCheck(env.pipeline);
+    assert.strictEqual(
+      env.errors.filter((err) => err instanceof Error && err.name === 'FailoverReadError').length,
+      1,
+    );
+
+    kms.decryptFailuresByCiphertext.delete(a.encryptedDataKey);
+    env.pipeline.unSubscribe(DATA_ID, GROUP, listener);
+    keyRead.fail = false;
+    await periodicCheck(env.pipeline);
+    await env.clock.advance(3000);
+    await flush();
+    assert.deepStrictEqual(received, ['server-s']);
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length, 1);
+  });
+
+  it('ENC-08: stops pending failover delivery after close while waiting', async () => {
+    const env = await makePipeline();
+    const kms = new KmsStub();
+    const a = await makeEncryptedPair(kms, 'failover-a');
+    const s = await makeEncryptedPair(kms, 'server-s');
+    respondWithServerContent(env, s);
+    env.pipeline.addConfigFilter(new ConfigEncryptionFilter({ kmsClient: kms }));
+    const received: Array<string | null> = [];
+    env.pipeline.subscribe(DATA_ID, GROUP, (content) => {
+      received.push(content);
+    });
+    await waitFor(() => received.length === 1, 'initial server delivery');
+    assert.deepStrictEqual(received, ['server-s']);
+
+    await writeFailoverPair(env.cacheDir, SNAPSHOT_KEY, a.content, a.encryptedDataKey, {
+      contentMtime: 1000,
+      keyMtime: 2000,
+    });
+    kms.decryptFailuresByCiphertext.set(a.encryptedDataKey, 100);
+    await periodicCheck(env.pipeline);
+    await waitFor(() => env.errors.length === 1, 'failover decrypt failure');
+
+    const paths = failoverPaths(env.cacheDir, SNAPSHOT_KEY);
+    const keyRead = installKeyReadFailure(paths.dataKey);
+    await periodicCheck(env.pipeline);
+    assert.strictEqual(
+      env.errors.filter((err) => err instanceof Error && err.name === 'FailoverReadError').length,
+      1,
+    );
+
+    kms.decryptFailuresByCiphertext.delete(a.encryptedDataKey);
+    env.pipeline.close();
+    keyRead.fail = false;
+    await periodicCheck(env.pipeline);
+    await env.clock.advance(3000);
+    await flush();
+    assert.deepStrictEqual(received, ['server-s']);
+    assert.strictEqual(kms.decryptCalls.filter((call) => call === a.encryptedDataKey).length, 1);
+    assert(
+      env.clock.timers.every((timer) => timer.cleared),
+      'close clears pending timers',
+    );
   });
 
   for (const order of UPDATE_ORDERS) {

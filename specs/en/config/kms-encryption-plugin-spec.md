@@ -50,12 +50,12 @@ expected.
 
 On publish, the plugin encrypts the content, and in envelope mode sets `encryptedDataKey`.
 The pipeline sends both unchanged. Provider output is validated with the same Java blank
-semantics before the publish context is updated: an envelope `GenerateDataKey` result with
-a blank `ciphertextBlob`, or a direct `Encrypt` result that is blank, fails as a
-non-retryable `ConfigEncryptionError`. The built-in `AliyunKmsClient` applies the same
-check to its SDK responses. Blank user input still passes through unchanged, as described
-in section 1. Publish and CAS therefore fail before any server write and the previous
-configuration remains readable.
+semantics before the publish context is updated: an envelope `GenerateDataKey` result that
+is not an object, or whose `ciphertextBlob` is blank, or a direct `Encrypt` result that is
+blank, fails as a non-retryable `ConfigEncryptionError`. The built-in `AliyunKmsClient`
+applies the same check to its SDK responses. Blank user input still passes through
+unchanged, as described in section 1. Publish and CAS therefore fail before any server
+write and the previous configuration remains readable.
 
 In envelope mode:
 
@@ -113,8 +113,12 @@ manifest.
 
 A subscription that encounters a failover read error reports it, keeps its last delivered
 value, and fences that entry from server/snapshot fallback, queries, listens, and pushes
-until a later read resolves or confirms absence, as specified in
-[Config Pipeline Spec section 5](./config-pipeline-spec.md). Other entries continue.
+until a later read resolves or confirms absence. While the read is pending, new deliveries
+are suspended, the retry timer is canceled, and in-flight filter attempts are aborted and
+invalidated without losing each listener's successful progress; if the same failover
+version becomes readable again without a new push, outstanding delivery resumes. Unsubscribing
+or closing while pending stops delivery and clears timers. Other entries continue. See
+[Config Pipeline Spec section 5](./config-pipeline-spec.md).
 
 ## 4. KMS Failure Policy
 
@@ -160,7 +164,10 @@ is ignored and the pipeline discards stale results.
 Deletion protection for the effective key id is best-effort on publish and never fails the
 publish, including when the default `alias/acs/mse` key id is used without explicit key or
 client options. A failed attempt is retried on a later publish; a successful attempt is
-remembered for that key id.
+remembered for that key id. The built-in client treats a `DescribeKey` response without a
+usable non-blank ARN as a failed attempt, so the key id is not remembered and a later
+publish retries; a custom client that does not implement the optional method remains a
+no-op.
 
 ## 5. Failure Classification
 
@@ -174,7 +181,8 @@ error that carries the same `retryable` property. The pipeline uses
 | --- | --- |
 | Envelope record without `encryptedDataKey` | `false` |
 | Malformed `encryptedDataKey` or ciphertext | `false` |
-| Blank provider EDK (`GenerateDataKey.ciphertextBlob`) or blank direct `Encrypt` result | `false` |
+| Non-object `GenerateDataKey` result, blank provider EDK (`GenerateDataKey.ciphertextBlob`), or blank direct `Encrypt` result | `false` |
+| Invalid `kmsClientFactory` result without callable `encrypt`, `generateDataKey`, and `decrypt` methods | `false` |
 | Permanent KMS service error: invalid input, authentication, permission, unsupported operation, or a missing, disabled, or pending key | `false` |
 | Missing credentials or KMS client configuration, including neither an endpoint nor an explicit/fallback region for the built-in client | `false` |
 | KMS unavailable, throttled, or timed out | `true` |
@@ -182,7 +190,11 @@ error that carries the same `retryable` property. The pipeline uses
 
 A failure reported by a KMS client without a boolean `retryable` property is treated as a
 retryable KMS operation failure, except for recognized permanent KMS service errors. The
-filter and built-in client read `code` or `Code`, including a nested `data` object.
+filter and built-in client read `code` or `Code`, including a nested `data` object,
+scanning all candidates and using the first non-blank string; blank and non-string
+candidates are ignored. An invalid `kmsClientFactory` result is rejected once with a
+non-retryable `ConfigEncryptionError` naming `kmsClientFactory`, and the failure is
+remembered instead of re-invoking the factory.
 Permanent codes include `Invalid*`, `Forbidden*`, `Unauthorized*`, `Unsupported*`,
 `Rejected*`, and `Malformed*`, plus `AccessDenied`, `NoPermission`,
 `MissingParameter`/`ParameterMissing`, `Signature*`, and key not-found, disabled, or
@@ -205,7 +217,10 @@ the bridge packages:
   the SDK's Alibaba Cloud credential resolution. After credentials resolve, it requires a
   trimmed `kmsEndpoint` or a trimmed `kmsRegionId`/resolved `signatureRegionId`; if neither
   is available it fails once with a non-retryable `ConfigEncryptionError` before loading or
-  constructing the SDK client. Region-only and endpoint-only configurations are both valid.
+  constructing the SDK client. Config, environment, and dynamic-provider
+  `signatureRegionId` values are normalized as non-blank strings, so blank,
+  whitespace-only, or non-string values do not shadow a valid static or environment
+  fallback. Region-only and endpoint-only configurations are both valid.
   It reuses one SDK client across concurrent
   calls that resolve the same credentials, rebuilds its client when resolved credentials or
   endpoint settings change, closes the replaced client best-effort, and retries each
@@ -225,10 +240,13 @@ client options with `kmsClient`, `kmsClientFactory`, `kmsKeyId`, `kmsEndpoint`,
 factory; the built-in client uses RAM credentials and rejects them without a factory.
 
 The KMS client is resolved in this order: an injected `kmsClient`, then
-`kmsClientFactory(options)`, then `AliyunKmsClient`. The `IKmsClient` surface is `encrypt`,
-`generateDataKey`, `decrypt`, and optional `describeKey`, `setDeletionProtection`, and
-`close`. The three main calls accept an optional trailing `{ signal?: AbortSignal }`
-argument; existing one- and two-argument implementations remain compatible.
+`kmsClientFactory(options)`, then `AliyunKmsClient`. A factory result is validated once to
+be an object with callable `encrypt`, `generateDataKey`, and `decrypt` methods; an invalid
+result is rejected non-retryably and remembered so the factory is not called again. The
+`IKmsClient` surface is `encrypt`, `generateDataKey`, `decrypt`, and optional
+`describeKey`, `setDeletionProtection`, and `close`. The three main calls accept an
+optional trailing `{ signal?: AbortSignal }` argument; existing one- and two-argument
+implementations remain compatible.
 
 ## 7. HTTP
 

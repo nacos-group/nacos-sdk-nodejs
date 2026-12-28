@@ -51,6 +51,18 @@ function firstNotEmpty(values: any[]): any {
   return undefined;
 }
 
+function firstNonBlankString(values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
 function getRawProperty(configuration: IConfiguration, key: string): any {
   const properties = configuration.get();
   return properties ? properties[key] : undefined;
@@ -77,7 +89,7 @@ export function resolveAliyunCredentials(configuration: IConfiguration): AliyunC
       configuration.get(ClientOptionKeys.ALIBABA_CLOUD_SECURITY_TOKEN),
       hasLegacyCredentials ? undefined : process.env.ALIBABA_CLOUD_SECURITY_TOKEN,
     ]),
-    signatureRegionId: firstNotEmpty([
+    signatureRegionId: firstNonBlankString([
       signatureRegionId,
       hasLegacyCredentials ? undefined : process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID,
     ]),
@@ -98,7 +110,7 @@ function normalizeAliyunCredentials(data: any, signatureRegionId?: string): Aliy
       credentials.secretKey,
     ]),
     securityToken: firstNotEmpty([credentials.SecurityToken, credentials.securityToken]),
-    signatureRegionId: firstNotEmpty([credentials.signatureRegionId, signatureRegionId]),
+    signatureRegionId: firstNonBlankString([credentials.signatureRegionId, signatureRegionId]),
     expiration: firstNotEmpty([credentials.Expiration, credentials.expiration]),
   };
 }
@@ -236,7 +248,7 @@ async function resolveDynamicAliyunCredentials(
   if (provider) {
     const providerCredentials = (await resolveFromProvider(provider, configuration)) || {};
     return Object.assign({}, baseCredentials, providerCredentials, {
-      signatureRegionId: firstNotEmpty([
+      signatureRegionId: firstNonBlankString([
         providerCredentials.signatureRegionId,
         baseCredentials.signatureRegionId,
       ]),
@@ -250,7 +262,7 @@ async function resolveDynamicAliyunCredentials(
   if (securityCredentials) {
     const credentials = normalizeAliyunCredentials(securityCredentials);
     return Object.assign({}, baseCredentials, credentials, {
-      signatureRegionId: firstNotEmpty([
+      signatureRegionId: firstNonBlankString([
         credentials.signatureRegionId,
         baseCredentials.signatureRegionId,
       ]),
@@ -264,7 +276,7 @@ async function resolveDynamicAliyunCredentials(
   if (credentialsUri) {
     const credentials = await fetchCredentials(configuration, credentialsUri);
     return Object.assign({}, baseCredentials, credentials, {
-      signatureRegionId: firstNotEmpty([
+      signatureRegionId: firstNonBlankString([
         credentials.signatureRegionId,
         baseCredentials.signatureRegionId,
       ]),
@@ -283,7 +295,7 @@ async function resolveDynamicAliyunCredentials(
   if (securityCredentialsUrl) {
     const credentials = await fetchCredentials(configuration, securityCredentialsUrl);
     return Object.assign({}, baseCredentials, credentials, {
-      signatureRegionId: firstNotEmpty([
+      signatureRegionId: firstNonBlankString([
         credentials.signatureRegionId,
         baseCredentials.signatureRegionId,
       ]),

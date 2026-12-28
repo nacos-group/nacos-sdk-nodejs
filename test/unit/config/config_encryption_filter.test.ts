@@ -613,6 +613,31 @@ describe('ConfigEncryptionFilter', () => {
       );
     });
 
+    it('ENC-05: skips blank and non-string code candidates before classifying a permanent error', async () => {
+      const cases: Array<Record<string, unknown>> = [
+        { code: '   ', Code: 'InvalidCiphertext' },
+        { code: 400, Code: 'InvalidCiphertext' },
+        { code: '   ', data: { code: 'InvalidCiphertext' } },
+        { code: 400, Code: '', data: { Code: 'InvalidCiphertext' } },
+      ];
+      for (const fields of cases) {
+        const kms = new FakeKmsClient();
+        const failure = Object.assign(new Error('provider failure'), fields);
+        kms.decryptFailures = 1;
+        kms.decryptFailure = failure;
+
+        await assert.rejects(
+          () => decryptContent(newFilter(kms), 'cipher-myapp', 'blob'),
+          (error: unknown) => {
+            assert(error instanceof ConfigEncryptionError);
+            assert.strictEqual(error.retryable, false);
+            assert.strictEqual(error.cause, failure);
+            return true;
+          },
+        );
+      }
+    });
+
     it('ENC-05: classifies malformed ciphertext as non-retryable without calling KMS', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms);
@@ -796,6 +821,27 @@ describe('ConfigEncryptionFilter', () => {
       }
     });
 
+    it('ENC-06: classifies null and undefined GenerateDataKey results as non-retryable', async () => {
+      const kms = new FakeKmsClient();
+      const filter = newFilter(kms);
+
+      for (const malformed of [null, undefined]) {
+        kms.generateDataKey = async () => malformed as any;
+        const envelope = publishContext('cipher-kms-aes-128-malformed-edk', 'secret');
+        await assert.rejects(
+          () => filter.onPublish!(envelope),
+          (error: unknown) => {
+            assert(error instanceof ConfigEncryptionError);
+            assert.strictEqual(error.retryable, false);
+            assert(!(error instanceof TypeError));
+            return true;
+          },
+        );
+        assert.strictEqual(envelope.content, 'secret');
+        assert.strictEqual('encryptedDataKey' in envelope, false);
+      }
+    });
+
     it('ENC-06: protects the configured key best-effort on publish and never fails the publish', async () => {
       const kms = new FakeKmsClient();
       const filter = newFilter(kms, { kmsKeyId: 'alias/my-key' });
@@ -923,6 +969,29 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(received, options);
       assert.strictEqual(received?.kmsPassword, 'client-key-password');
       assert.strictEqual(kms.encryptCalls.length, 2);
+    });
+
+    it('ENC-05: rejects and remembers an invalid kmsClientFactory result as non-retryable', async () => {
+      for (const invalidClient of [null, { encrypt: async () => 'blob' }]) {
+        let factoryCalls = 0;
+        const filter = new ConfigEncryptionFilter({
+          kmsClientFactory: () => {
+            factoryCalls += 1;
+            return invalidClient as unknown as IKmsClient;
+          },
+        });
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await assert.rejects(
+            () => encryptContent(filter, 'cipher-myapp', 'secret'),
+            (error: unknown) =>
+              error instanceof ConfigEncryptionError &&
+              error.retryable === false &&
+              /kmsClientFactory/.test(error.message),
+          );
+        }
+        assert.strictEqual(factoryCalls, 1);
+      }
     });
 
     it('closes an injected client once, tolerates no close, and fails operations after close', async () => {
@@ -1234,6 +1303,30 @@ describe('ConfigEncryptionFilter', () => {
     it('ENC-04: stops retrying a permanent KMS error and preserves the provider cause', async () => {
       let calls = 0;
       const failure = providerError('InvalidCiphertext', 400);
+      installFakeKmsSdk({
+        decrypt: async () => {
+          calls += 1;
+          throw failure;
+        },
+      });
+      const kms = new AliyunKmsClient(baseOptions);
+
+      await assert.rejects(
+        () => kms.decrypt('edk-invalid'),
+        (error: unknown) =>
+          error instanceof ConfigEncryptionError &&
+          error.retryable === false &&
+          error.cause === failure,
+      );
+      assert.strictEqual(calls, 1);
+    });
+
+    it('ENC-04: stops retrying when a later Code candidate is a permanent error code', async () => {
+      let calls = 0;
+      const failure = Object.assign(new Error('provider failure'), {
+        code: 400,
+        Code: 'InvalidCiphertext',
+      });
       installFakeKmsSdk({
         decrypt: async () => {
           calls += 1;
@@ -1762,6 +1855,26 @@ describe('ConfigEncryptionFilter', () => {
       assert.strictEqual(fakeProvider.ctorConfigs[0].regionId, 'cn-chengdu');
     });
 
+    it('ignores blank or non-string provider signatureRegionId values and uses the fallback', async () => {
+      for (const providerRegion of ['   ', 42]) {
+        const fake = installFakeKmsSdk({
+          decrypt: async () => ({ body: { plaintext: 'value' } }),
+        });
+        const kms = new AliyunKmsClient({
+          aliyunCredentialsProvider: async () => ({
+            accessKeyId: 'ak-provider',
+            accessKeySecret: 'sk-provider',
+            signatureRegionId: providerRegion as any,
+          }),
+          signatureRegionId: ' cn-shenzhen ',
+        });
+
+        assert.strictEqual(await kms.decrypt('edk-x'), 'value');
+        assert.strictEqual(fake.ctorConfigs[0].regionId, 'cn-shenzhen');
+        mm.restore();
+      }
+    });
+
     it('keeps plain configs and injected KMS clients/factories independent of KMS region and endpoint', async () => {
       const builtInPlain = new ConfigEncryptionFilter({
         accessKey: 'ak-test',
@@ -1859,6 +1972,59 @@ describe('ConfigEncryptionFilter', () => {
       await kms.setDeletionProtection('abc');
       assert.strictEqual(protectRequest.protectedResourceArn, 'acs:kms:::key/abc');
       assert.strictEqual(protectRequest.enableDeletionProtection, true);
+    });
+
+    it('ENC-06: rejects deletion protection when DescribeKey returns no usable ARN', async () => {
+      for (const metadata of [{}, { arn: '   ' }]) {
+        installFakeKmsSdk({
+          describeKey: async () => ({ body: { keyMetadata: metadata } }),
+        });
+        const kms = new AliyunKmsClient(baseOptions);
+        await assert.rejects(
+          () => kms.setDeletionProtection('abc'),
+          (error: unknown) =>
+            error instanceof ConfigEncryptionError &&
+            error.retryable === false &&
+            /ARN/i.test(error.message),
+        );
+        mm.restore();
+      }
+    });
+
+    it('ENC-06: retries deletion protection after DescribeKey returns a missing or blank ARN', async () => {
+      for (const missingMetadata of [{}, { arn: '   ' }]) {
+        let describeCalls = 0;
+        let protectCalls = 0;
+        installFakeKmsSdk({
+          encrypt: async () => ({ body: { ciphertextBlob: 'direct-blob' } }),
+          describeKey: async () => {
+            describeCalls += 1;
+            return {
+              body: {
+                keyMetadata:
+                  describeCalls === 1 ? missingMetadata : { arn: 'acs:kms:::key/default' },
+              },
+            };
+          },
+          setDeletionProtection: async () => {
+            protectCalls += 1;
+            return { body: {} };
+          },
+        });
+        const filter = new ConfigEncryptionFilter(baseOptions);
+
+        await encryptContent(filter, 'cipher-direct', 'v1');
+        await flush();
+        assert.strictEqual(describeCalls, 1);
+        assert.strictEqual(protectCalls, 0);
+
+        await encryptContent(filter, 'cipher-direct', 'v2');
+        await flush();
+        assert.strictEqual(describeCalls, 2);
+        assert.strictEqual(protectCalls, 1);
+        filter.close();
+        mm.restore();
+      }
     });
 
     it('ENC-06: protects the default key alias when the built-in client is used', async () => {

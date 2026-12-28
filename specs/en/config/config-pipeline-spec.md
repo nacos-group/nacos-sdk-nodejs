@@ -177,9 +177,13 @@ Differences from Java:
   server. For a subscription, a failover read error reports the error for that entry,
   preserves its delivered state, and fences it from server and snapshot fallback,
   direct queries, listens, and pushes until a later stable read resolves to a record or
-  confirms absence. A periodic check and a reconnect retry the pending read; a full-sync
-  check leaves the entry unchanged while the read is pending; other entries continue to
-  sync normally.
+  confirms absence. Entering that pending state suspends new deliveries, cancels the
+  retry timer, and aborts and invalidates any in-flight filter attempt while each
+  listener keeps its successful progress. When the same failover version becomes
+  readable again without a new failover push, any outstanding delivery is resumed. A
+  periodic check and a reconnect retry the pending read; a full-sync check leaves the
+  entry unchanged while the read is pending; unsubscribing or closing while waiting
+  stops delivery and clears timers; other entries continue to sync normally.
 - For strict pairing across two independent writes, a coordinated writer may publish an
   optional generation manifest at `<cacheDir>/failover-generation/<key>`. The manifest is
   a JSON object with marker `__nacos_failover_generation_v1__: 1`, `contentHash` (SHA-256

@@ -234,4 +234,51 @@ describe('test/utils.test.ts', function () {
     assert(credentials.securityToken === 'providerToken');
     assert(credentials.signatureRegionId === 'cn-hangzhou');
   });
+
+  it('should normalize blank or non-string signatureRegionId and preserve valid fallbacks', async function () {
+    const oldSignatureRegionId = process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID;
+    try {
+      process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID = 'cn-env';
+      let credentials = resolveAliyunCredentials(
+        createDefaultConfiguration({ signatureRegionId: '   ' }),
+      );
+      assert.strictEqual(credentials.signatureRegionId, 'cn-env');
+
+      credentials = resolveAliyunCredentials(
+        createDefaultConfiguration({ signatureRegionId: 42 as any }),
+      );
+      assert.strictEqual(credentials.signatureRegionId, 'cn-env');
+
+      delete process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID;
+      const providerWithStaticFallback = await resolveAliyunCredentialsAsync(
+        createDefaultConfiguration({
+          signatureRegionId: ' cn-static ',
+          aliyunCredentialsProvider: async () => ({
+            AccessKeyId: 'providerAccessKey',
+            AccessKeySecret: 'providerSecretKey',
+            signatureRegionId: '   ',
+          }),
+        }),
+      );
+      assert.strictEqual(providerWithStaticFallback.signatureRegionId, 'cn-static');
+
+      process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID = 'cn-env';
+      const providerWithEnvFallback = await resolveAliyunCredentialsAsync(
+        createDefaultConfiguration({
+          aliyunCredentialsProvider: async () => ({
+            AccessKeyId: 'providerAccessKey',
+            AccessKeySecret: 'providerSecretKey',
+            signatureRegionId: 42 as any,
+          }),
+        }),
+      );
+      assert.strictEqual(providerWithEnvFallback.signatureRegionId, 'cn-env');
+    } finally {
+      if (oldSignatureRegionId === undefined) {
+        delete process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID;
+      } else {
+        process.env.ALIBABA_CLOUD_SIGNATURE_REGION_ID = oldSignatureRegionId;
+      }
+    }
+  });
 });

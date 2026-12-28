@@ -810,7 +810,7 @@ export class ConfigPipeline {
   }
 
   private _scheduleDelivery(entry: ConfigEntry): void {
-    if (this._closed || !this._isActive(entry)) return;
+    if (this._closed || !this._isActive(entry) || entry.failoverReadPending) return;
     const record = entry.record;
     if (record === null) return;
     if (entry.retryTimer !== null) return; // retry timer owns pending work
@@ -871,7 +871,12 @@ export class ConfigPipeline {
       ).content;
     } catch (err) {
       this._activeControllers.delete(controller);
-      if (!this._isActive(entry) || entry.version !== version || entry.attempt?.token !== token) {
+      if (
+        !this._isActive(entry) ||
+        entry.failoverReadPending ||
+        entry.version !== version ||
+        entry.attempt?.token !== token
+      ) {
         return;
       }
       entry.attempt = null;
@@ -885,7 +890,12 @@ export class ConfigPipeline {
       return;
     }
     this._activeControllers.delete(controller);
-    if (!this._isActive(entry) || entry.version !== version || entry.attempt?.token !== token) {
+    if (
+      !this._isActive(entry) ||
+      entry.failoverReadPending ||
+      entry.version !== version ||
+      entry.attempt?.token !== token
+    ) {
       return;
     }
     entry.attempt = null;
@@ -971,13 +981,20 @@ export class ConfigPipeline {
   }
 
   private _armRetry(entry: ConfigEntry): void {
-    if (this._closed || !this._isActive(entry)) return;
+    if (this._closed || !this._isActive(entry) || entry.failoverReadPending) return;
     if (entry.retryTimer !== null || entry.nonRetryableVersion === entry.version) return;
     if (!this._hasCallableDueListener(entry)) return;
     const delay = entry.retryDelayMs;
     entry.retryTimer = this._timers.setTimeout(() => {
       entry.retryTimer = null;
-      if (this._closed || !this._isActive(entry) || !this._hasCallableDueListener(entry)) return;
+      if (
+        this._closed ||
+        !this._isActive(entry) ||
+        entry.failoverReadPending ||
+        !this._hasCallableDueListener(entry)
+      ) {
+        return;
+      }
       this._scheduleDelivery(entry);
     }, delay);
     entry.retryDelayMs = Math.min(delay * 2, CONFIG_RETRY_MAX_DELAY_MS);
@@ -1324,6 +1341,7 @@ export class ConfigPipeline {
   ): Promise<{ committed: boolean; cleared: boolean }> {
     let committed = false;
     let cleared = false;
+    let resumed = false;
     try {
       await withSnapshotLock(this._snapshot, entry.snapshotKey, async () => {
         if (!this._isActive(entry)) return;
@@ -1352,6 +1370,7 @@ export class ConfigPipeline {
             if (current === null) return;
             if (entry.usingFailover && entry.failoverChangeToken === current.changeToken) {
               entry.failoverReadPending = false;
+              resumed = true;
               return;
             }
             entry.usingFailover = true;
@@ -1379,13 +1398,14 @@ export class ConfigPipeline {
           await this._queue.run(entry.key, async () => {
             if (!this._isActive(entry)) return;
             entry.failoverReadPending = false;
+            resumed = true;
           });
         }
       });
     } catch (err) {
       await this._markFailoverReadPending(entry, err);
     }
-    if (committed) this._scheduleDelivery(entry);
+    if (committed || resumed) this._scheduleDelivery(entry);
     return { committed, cleared };
   }
 
@@ -1395,6 +1415,15 @@ export class ConfigPipeline {
       if (!this._isActive(entry)) return;
       if (!entry.failoverReadPending) {
         entry.failoverReadPending = true;
+        if (entry.retryTimer) {
+          this._timers.clearTimeout(entry.retryTimer);
+          entry.retryTimer = null;
+        }
+        if (entry.attempt) {
+          entry.attempt.controller.abort();
+          entry.attempt = null;
+          entry.attemptToken += 1;
+        }
         entry.consistentWithServer = false;
         entry.listenMd5 = null;
         entry.querySeq += 1;

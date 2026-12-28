@@ -188,16 +188,32 @@ function decodeDataKey(plaintext: string, keySpec: string): Buffer {
   return key;
 }
 
+function firstNonBlankString(source: unknown, names: string[]): string | undefined {
+  if (!source || typeof source !== 'object') {
+    return undefined;
+  }
+  const record = source as Record<string, unknown>;
+  for (const name of names) {
+    const value = record[name];
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return undefined;
+}
+
 function errorCodeFrom(error: unknown): string | undefined {
-  const direct = pickFirstValue(error, ['code', 'Code']);
-  if (typeof direct === 'string' && direct.trim().length > 0) {
-    return direct.trim();
+  const direct = firstNonBlankString(error, ['code', 'Code']);
+  if (direct !== undefined) {
+    return direct;
   }
   if (!error || typeof error !== 'object') {
     return undefined;
   }
-  const nested = pickFirstValue((error as { data?: unknown }).data, ['code', 'Code']);
-  return typeof nested === 'string' && nested.trim().length > 0 ? nested.trim() : undefined;
+  return firstNonBlankString((error as { data?: unknown }).data, ['code', 'Code']);
 }
 
 function isPermanentKmsErrorCode(code: string): boolean {
@@ -390,9 +406,13 @@ export class AliyunKmsClient implements IKmsClient {
     const keyMetadata = metadata ?? (await this.describeKey(keyId));
     const nested = pickFirstValue(keyMetadata, ['keyMetadata', 'KeyMetadata']);
     const arn =
-      pickFirstValue(keyMetadata, ['arn', 'Arn']) ?? pickFirstValue(nested, ['arn', 'Arn']);
-    if (typeof arn !== 'string' || arn.length === 0) {
-      return;
+      firstNonBlankString(keyMetadata, ['arn', 'Arn']) ??
+      firstNonBlankString(nested, ['arn', 'Arn']);
+    if (arn === undefined) {
+      throw new ConfigEncryptionError(
+        '[ConfigEncryptionFilter] KMS DescribeKey returned no usable ARN for deletion protection',
+        { retryable: false },
+      );
     }
     await this.call('SetDeletionProtection', async (attemptSignal) => {
       const client = await this.ensureClient(attemptSignal);
@@ -739,6 +759,7 @@ export class ConfigEncryptionFilter implements ConfigFilter {
 
   private readonly options: ConfigEncryptionFilterOptions;
   private kmsClient: IKmsClient | null;
+  private kmsClientError: ConfigEncryptionError | null = null;
   private readonly protectedKeyIds = new Set<string>();
   private closed = false;
 
@@ -759,6 +780,8 @@ export class ConfigEncryptionFilter implements ConfigFilter {
         this.getKmsClient().generateDataKey(this.keyId(), keySpec, { signal: context.signal }),
       );
       if (
+        !dataKey ||
+        typeof dataKey !== 'object' ||
         typeof dataKey.plaintext !== 'string' ||
         typeof dataKey.ciphertextBlob !== 'string' ||
         isJavaBlank(dataKey.ciphertextBlob)
@@ -871,6 +894,9 @@ export class ConfigEncryptionFilter implements ConfigFilter {
 
   private getKmsClient(): IKmsClient {
     this.requireOpen();
+    if (this.kmsClientError) {
+      throw this.kmsClientError;
+    }
     if (!this.kmsClient) {
       this.kmsClient = this.createKmsClient();
     }
@@ -878,10 +904,25 @@ export class ConfigEncryptionFilter implements ConfigFilter {
   }
 
   private createKmsClient(): IKmsClient {
-    if (this.options.kmsClientFactory) {
-      return this.options.kmsClientFactory(this.options);
+    if (!this.options.kmsClientFactory) {
+      return new AliyunKmsClient(this.options);
     }
-    return new AliyunKmsClient(this.options);
+    const client = this.options.kmsClientFactory(this.options);
+    if (
+      !client ||
+      typeof client !== 'object' ||
+      typeof client.encrypt !== 'function' ||
+      typeof client.generateDataKey !== 'function' ||
+      typeof client.decrypt !== 'function'
+    ) {
+      this.kmsClientError = new ConfigEncryptionError(
+        '[ConfigEncryptionFilter] kmsClientFactory must return a client with encrypt, ' +
+          'generateDataKey, and decrypt methods',
+        { retryable: false },
+      );
+      throw this.kmsClientError;
+    }
+    return client;
   }
 
   private async callKms<T>(operation: string, run: () => Promise<T>): Promise<T> {
