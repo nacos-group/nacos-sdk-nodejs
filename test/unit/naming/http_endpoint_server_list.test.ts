@@ -64,7 +64,7 @@ async function startEndpointServer(body: string): Promise<{ server: http.Server;
 }
 
 describe('test/unit/naming/http_endpoint_server_list.test.ts', () => {
-  it('CON-23: parses endpoint serverlists with LF endings and surrounding whitespace', async () => {
+  it('CON-25: parses endpoint serverlists with LF endings and surrounding whitespace', async () => {
     const naming = await startNamingServer();
     try {
       for (const body of [`127.0.0.1:${naming.port}\n`, `\n 127.0.0.1:${naming.port} \r\n\r\n`]) {
@@ -91,7 +91,7 @@ describe('test/unit/naming/http_endpoint_server_list.test.ts', () => {
     }
   });
 
-  it('CON-23: defaults portless endpoint addresses to 8848 and drops blank lines', async () => {
+  it('CON-25: defaults portless endpoint addresses to 8848 and drops blank lines', async () => {
     const proxy = new NamingProxy({
       logger,
       endpoint: '127.0.0.1:8849',
