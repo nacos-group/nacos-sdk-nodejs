@@ -78,16 +78,8 @@ export class Snapshot extends Base implements ISnapshot {
   }
 
   async get(key: string): Promise<string | null> {
-    const filepath = this.getSnapshotFile(key);
-    try {
-      return await fs.readFile(filepath, 'utf8');
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        (err as Error).name = 'SnapshotReadError';
-        this.emit('error', err);
-      }
-    }
-    return null;
+    const record = await this.getSnapshotRecord(key);
+    return record === null ? null : record.content;
   }
 
   async getSnapshotRecord(key: string): Promise<SnapshotRecord | null> {
@@ -98,8 +90,21 @@ export class Snapshot extends Base implements ISnapshot {
     if (sidecar.record !== null) {
       return sidecar.record;
     }
-    const raw = await this.get(key);
+    const raw = await this.readRawSnapshot(key);
     return raw === null ? null : { content: raw };
+  }
+
+  private async readRawSnapshot(key: string): Promise<string | null> {
+    const filepath = this.getSnapshotFile(key);
+    try {
+      return await fs.readFile(filepath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        (err as Error).name = 'SnapshotReadError';
+        this.emit('error', err);
+      }
+    }
+    return null;
   }
 
   async save(key: string, value: string | null | undefined): Promise<void> {

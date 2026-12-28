@@ -578,6 +578,14 @@ describe('test/snapshot.test.ts', () => {
       const readError = freshErrors[0] as Error;
       assert.strictEqual(readError.name, 'SnapshotReadError');
       assert.match(readError.message, /Incomplete snapshot pair/);
+
+      assert.strictEqual(
+        await fresh.get(key),
+        null,
+        'legacy Snapshot.get must not expose the surviving raw file',
+      );
+      assert.strictEqual(freshErrors.length, 2);
+      assert.match((freshErrors[1] as Error).message, /Incomplete snapshot pair/);
     });
   });
 });
