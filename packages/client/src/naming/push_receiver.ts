@@ -28,6 +28,8 @@ export class PushReceiver extends Base {
   private _isClosed: boolean;
   private _hostReactor: any;
   private _server: any;
+  private _closingServer: any;
+  private _serverClosePromise: Promise<void> | null;
 
   constructor(hostReactor: any) {
     assert(hostReactor, '[PushReceiver] hostReactor is required');
@@ -37,6 +39,8 @@ export class PushReceiver extends Base {
     this._inited = false;
     this._isClosed = false;
     this._hostReactor = hostReactor;
+    this._closingServer = null;
+    this._serverClosePromise = null;
     this._createServer();
   }
 
@@ -49,33 +53,60 @@ export class PushReceiver extends Base {
   }
 
   _createServer(): void {
-    this._server = dgram.createSocket({
+    const server = dgram.createSocket({
       type: 'udp4',
     });
-    this._server.once('error', (err: any) => {
-      this._server.close();
+    this._server = server;
+    this._closingServer = null;
+    this._serverClosePromise = null;
+    server.once('error', (err: any) => {
+      this._closeServer(server);
       err.name = 'PushReceiverError';
       this.emit('error', err);
     });
-    this._server.once('close', () => {
-      if (!this._isClosed) {
+    server.once('close', () => {
+      if (!this._isClosed && this._server === server) {
         this._createServer();
       }
     });
-    this._server.once('listening', () => {
-      const address = this._server.address();
+    server.once('listening', () => {
+      const address = server.address();
       this._udpPort = address.port;
       if (!this._inited) {
         this.ready(true);
       }
       this.logger.info('[PushReceiver] udp server listen on %s:%s', address.address, address.port);
     });
-    this._server.on('message', (msg: any, rinfo: any) => this._handlePushMessage(msg, rinfo));
+    server.on('message', (msg: any, rinfo: any) => this._handlePushMessage(msg, rinfo));
     // randomly bind a port
-    this._server.bind({ port: 0, exclusive: true }, null);
+    server.bind({ port: 0, exclusive: true }, null);
+  }
+
+  private _closeServer(server: any): Promise<void> {
+    if (this._closingServer === server && this._serverClosePromise) {
+      return this._serverClosePromise;
+    }
+    this._closingServer = server;
+    this._serverClosePromise = new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      server.once('close', done);
+      try {
+        server.close(done);
+      } catch (_error) {
+        // A dgram socket that is already closing throws here; the close event still settles it.
+        done();
+      }
+    });
+    return this._serverClosePromise;
   }
 
   _handlePushMessage(msg: any, rinfo: any): void {
+    if (this._isClosed) return;
     try {
       const jsonStr = tryDecompress(msg).toString();
       const pushPacket = JSON.parse(jsonStr);
@@ -115,12 +146,12 @@ export class PushReceiver extends Base {
   }
 
   close(): Promise<void> {
-    return new Promise((resolve) => {
-      this._isClosed = true;
-      if (this._server) {
-        this._server.close(resolve);
-        this._server = null;
-      }
-    });
+    this._isClosed = true;
+    const server = this._server;
+    this._server = null;
+    if (server) {
+      return this._closeServer(server);
+    }
+    return this._serverClosePromise || Promise.resolve();
   }
 }

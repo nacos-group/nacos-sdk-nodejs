@@ -252,7 +252,9 @@ present.
 
 A stale subscription generation is handled like a stale connection epoch: an asynchronous
 push that arrives after its subscription was replaced updates nothing and does not advance
-the new subscription.
+the new subscription. On the legacy HTTP transport, a UDP push packet received after
+`close()` is dropped without processing, ACK, or error; the push receiver's socket close is
+idempotent and waits for socket shutdown.
 
 ## 5. Subscription
 
