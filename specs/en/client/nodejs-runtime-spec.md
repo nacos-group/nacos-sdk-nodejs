@@ -256,6 +256,11 @@ including `ramRoleName` and the `alibabaCloud*` options. Otherwise, MSE users re
 when they move to the default gRPC transport. 3.x has one implementation, shared by
 Config and Naming.
 
+For Config requests with neither a tenant nor a group (for example, a listener request
+without a namespace), the signature covers only the timestamp, matching Java
+`ConfigResourceInjector` and `SpasAdapter`. This rule applies to both the gRPC runtime
+and the frozen HTTP transport.
+
 ### 5.4 Startup
 
 | Situation | `ready()` |

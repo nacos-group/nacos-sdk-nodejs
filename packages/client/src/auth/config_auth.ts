@@ -338,13 +338,12 @@ export function getActualAccessKeySecret(credentials: AliyunCredentials): string
 }
 
 export function getConfigSignResource(data: any): string {
-  let signStr = data.tenant;
-  if (data.group && data.tenant) {
-    signStr = data.tenant + '+' + data.group;
-  } else if (data.group) {
-    signStr = data.group;
+  const tenant = data && typeof data.tenant === 'string' ? data.tenant : '';
+  const group = data && typeof data.group === 'string' ? data.group : '';
+  if (!tenant) {
+    return group;
   }
-  return signStr;
+  return group ? `${tenant}+${group}` : tenant;
 }
 
 export function buildConfigAuthHeaders(
@@ -353,7 +352,10 @@ export function buildConfigAuthHeaders(
   timestamp: string,
 ) {
   const signStr = getConfigSignResource(data);
-  const signature = hmacSha1(signStr + '+' + timestamp, getActualAccessKeySecret(credentials));
+  const signature = hmacSha1(
+    signStr ? `${signStr}+${timestamp}` : timestamp,
+    getActualAccessKeySecret(credentials),
+  );
   const headers: any = {
     'Spas-AccessKey': credentials.accessKeyId,
     timeStamp: timestamp,
