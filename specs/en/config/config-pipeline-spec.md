@@ -152,7 +152,8 @@ Differences from Java:
   read, the deletion is aborted before any file is removed and reported as
   `SnapshotDeleteError`. Otherwise the files are removed one at a time, stopping at the
   first failure and restoring only the files already removed. A successful rollback leaves
-  the previous raw and sidecar pair readable, including to a later offline reader.
+  the previous raw and sidecar pair readable, including to a later offline reader, even
+  though the server-confirmed deletion already resolved `null`.
 - If restoring a changed file fails during a failed save or deletion, the pair is left
   unusable by writing an explicit broken-pair marker to the sidecar path and reporting the
   rollback failure as `SnapshotWriteError` or `SnapshotDeleteError` with the `key`. A
