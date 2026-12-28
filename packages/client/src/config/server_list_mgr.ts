@@ -225,6 +225,9 @@ export class ServerListManager extends Base implements IServerListManager {
           const units = Array.from(this.serverListCache.keys());
           this.debug('syncServers for units: %j', units);
           const results = await gather(units.map((unit) => this.fetchServerList(unit)));
+          if (this.isClosed) {
+            break;
+          }
           for (let i = 0, len = results.length; i < len; i++) {
             if (results[i].isError) {
               const err = new Error(results[i].error);
@@ -234,7 +237,9 @@ export class ServerListManager extends Base implements IServerListManager {
           }
         }
       } catch (err) {
-        this.emit('error', err);
+        if (!this.isClosed) {
+          this.emit('error', err);
+        }
       } finally {
         // Always reset the flag, whether the loop exits normally or
         // throws, so that subsequent syncServers() calls are not
@@ -246,6 +251,9 @@ export class ServerListManager extends Base implements IServerListManager {
 
   // 获取某个单元的 server 列表
   async fetchServerList(unit = CURRENT_UNIT): Promise<ServerCacheData | null> {
+    if (this.isClosed) {
+      return null;
+    }
     const key = this.formatKey(unit);
     const url = this.getRequestUrl(unit);
     let hosts: string[] | undefined;
@@ -254,6 +262,9 @@ export class ServerListManager extends Base implements IServerListManager {
         timeout: this.requestTimeout,
         dataType: 'text',
       });
+      if (this.isClosed) {
+        return null;
+      }
       data = data || '';
       hosts = data
         .split('\n')
@@ -269,10 +280,28 @@ export class ServerListManager extends Base implements IServerListManager {
         err.unit = unit;
         throw err;
       }
+      const previous = await this.snapshot.get(key);
+      if (this.isClosed) {
+        return null;
+      }
       await this.snapshot.save(key, JSON.stringify(hosts));
+      if (this.isClosed) {
+        if (previous === null) {
+          await this.snapshot.delete(key);
+        } else {
+          await this.snapshot.save(key, previous);
+        }
+        return null;
+      }
     } catch (err) {
+      if (this.isClosed) {
+        return null;
+      }
       this.emit('error', err);
       const data = await this.snapshot.get(key);
+      if (this.isClosed) {
+        return null;
+      }
       if (data) {
         try {
           hosts = JSON.parse(data);
@@ -284,6 +313,9 @@ export class ServerListManager extends Base implements IServerListManager {
           this.emit('error', err);
         }
       }
+    }
+    if (this.isClosed) {
+      return null;
     }
     if (!hosts || !hosts.length) {
       // 这里主要是为了让后面定时同步可以执行
