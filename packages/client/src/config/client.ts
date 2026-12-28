@@ -43,7 +43,12 @@ import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
 import { ServerListProvider } from '../remote/server_list';
-import { NacosAuthError, NacosLoginResponseError, NacosUnsupportedError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosLoginResponseError,
+  NacosUnsupportedError,
+  NacosValidationError,
+} from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as path from 'path';
 
@@ -351,7 +356,7 @@ export class DataClient extends Base implements BaseClient {
   ): Promise<boolean> {
     checkParameters(dataId, group);
     if (!casMd5) {
-      throw new Error(
+      throw new NacosValidationError(
         '[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5',
       );
     }

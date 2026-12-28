@@ -14,9 +14,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+import { NacosValidationError } from '../common/errors';
+
 const crypto = require('crypto');
 const is = require('is-type-of');
-const assert = require('assert');
 const qs = require('querystring');
 const iconv = require('iconv-lite');
 const urlencode = require('urlencode');
@@ -60,30 +61,31 @@ export function isValid(val: string | null | undefined): boolean | '' | null | u
 
 // Helper
 // --------------------
+const INVALID_PARAM_MSG = 'only allow digital, letter and symbols in [ "_", "-", ".", ":" ]';
+
+function validationError(name: string, value: unknown): NacosValidationError {
+  return new NacosValidationError(`[${name}] ${INVALID_PARAM_MSG}, but got ${value}`);
+}
+
 export function checkParameters(dataIds: string | string[], group: string, datumId?: string): void {
   if (Array.isArray(dataIds)) {
+    if (dataIds.length === 0) {
+      throw new NacosValidationError('[dataId] dataIds must not be empty');
+    }
     const invalidDataIds = dataIds.filter(function (dataId) {
-      return !exports.isValid(dataId);
+      return !isValid(dataId);
     });
-    assert(
-      invalidDataIds.length === 0,
-      `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${invalidDataIds}`,
-    );
-  } else {
-    assert(
-      dataIds && exports.isValid(dataIds),
-      `[dataId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${dataIds}`,
-    );
+    if (invalidDataIds.length > 0) {
+      throw validationError('dataId', invalidDataIds);
+    }
+  } else if (!dataIds || !isValid(dataIds)) {
+    throw validationError('dataId', dataIds);
   }
-  assert(
-    group && exports.isValid(group),
-    `[group] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${group}`,
-  );
-  if (datumId) {
-    assert(
-      exports.isValid(datumId),
-      `[datumId] only allow digital, letter and symbols in [ "_", "-", ".", ":" ], but got ${datumId}`,
-    );
+  if (!group || !isValid(group)) {
+    throw validationError('group', group);
+  }
+  if (datumId && !isValid(datumId)) {
+    throw validationError('datumId', datumId);
   }
 }
 
