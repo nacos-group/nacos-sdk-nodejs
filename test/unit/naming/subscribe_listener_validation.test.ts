@@ -61,7 +61,7 @@ describe('test/unit/naming/subscribe_listener_validation.test.ts', () => {
     await client.close();
   });
 
-  it('[NAM-73] rejects a missing or non-function listener before any naming state changes', () => {
+  it('[NAM-75] rejects a missing or non-function listener before any naming state changes', () => {
     const invalidListeners = [undefined, null, 'not-a-listener', 123, {}, []] as any[];
     for (const listener of invalidListeners) {
       assertListenerValidationError(() => client.subscribe('unit.api', listener));
@@ -76,7 +76,7 @@ describe('test/unit/naming/subscribe_listener_validation.test.ts', () => {
     assert.deepStrictEqual((client as any)._hostReactor.getServiceInfoMap, {});
   });
 
-  it('[NAM-73] rejects invalid listeners on the HTTP transport without registering state', async () => {
+  it('[NAM-75] rejects invalid listeners on the HTTP transport without registering state', async () => {
     const httpClient = new NacosNamingClient({
       logger,
       transport: 'http',
