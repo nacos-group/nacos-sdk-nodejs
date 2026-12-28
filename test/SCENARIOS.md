@@ -53,7 +53,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | --- | --- | --- | --- | --- | --- | --- |
 | BND-01 | Missing `dataId` or `group` | `NacosValidationError` before any request. | U | beta | Impl 6 | Pending |
 | BND-02 | Neither `serverAddr` nor `endpoint` | The constructor throws. | U | beta | Impl 4 | Pending |
-| BND-03 | Missing service name or instance address | `NacosValidationError` before any request. | U | beta | Impl 6 | Covered |
+| BND-03 | Missing or blank service/group name or instance address | `NacosValidationError` before any request. | U | beta | Impl 6, Naming 1.1 | Covered |
 | BND-04 | Persistent instance in a batch call | `NacosValidationError`. | U | rc | Naming 2.2 | Covered |
 | BND-05 | Unknown `transport` value | The constructor throws. | U | beta | Impl 3 | Pending |
 
@@ -347,7 +347,7 @@ identities and the wider server matrix stay in
 | NAM-56 | Persistent instance on reconnect | Not re-registered. | U | rc | Naming 6 | Covered |
 | NAM-57 | `close()` during redo | Timers stop, and no late callback. | U | rc | Naming 7 | Covered |
 | NAM-58 | `close()` | Sends no deregister request. | U | rc | Naming 7 | Covered |
-| NAM-59 | Invalid local arguments | Rejected before any intent is recorded or request is sent. No redo record is created. | U | rc | Naming 2 | Covered |
+| NAM-59 | Invalid local arguments | Missing, blank, or whitespace-only `serviceName` or explicitly supplied `groupName`, and invalid instance addresses, reject with `NacosValidationError` before any request, redo record, subscription, cache change, or listener registration. An omitted group still defaults to `DEFAULT_GROUP`. | U | rc | Naming 1.1, 2 | Covered |
 | NAM-60 | Register fails, then connectivity or permissions recover | The call rejects, the intent stays, and redo registers the instance later. | U, R | rc | Naming 2.3, 6.2 | Partial |
 | NAM-61 | Batch and ordering | Single → multiple → one → empty; automatic batching remains sticky through shrink, reconnect, and empty-set clearing; a failed batch; deregister then register; late response from an old epoch. Both completion orders end at the latest intent and the correct members. | U | rc | Naming 2.3, 2.4, 2.2 | Covered |
 | NAM-62 | `getAllInstances → subscribe(L) → unSubscribe(L) → getAllInstances` | Initial discovery subscribes; L shares the subscription; removing the last listener unsubscribes and retains the cache; the final discovery restores the server subscription. Remote subscribe/unsubscribe operations and cache state are asserted separately. A later service change updates the cache and is visible to later discovery calls, while L is not called again. An explicit `subscribe(L)` afterwards is a new registration, and a different listener `L2` receives its specified notifications while L remains removed. | U, I | rc | Naming 3, 5 | Partial |

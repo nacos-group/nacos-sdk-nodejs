@@ -408,10 +408,10 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   }
 
   private assertService(serviceName: string, groupName: string): void {
-    if (typeof serviceName !== 'string' || serviceName.length === 0) {
+    if (typeof serviceName !== 'string' || serviceName.trim().length === 0) {
       throw new NacosValidationError('[NamingClientProxyDelegate] serviceName is required');
     }
-    if (typeof groupName !== 'string' || groupName.length === 0) {
+    if (typeof groupName !== 'string' || groupName.trim().length === 0) {
       throw new NacosValidationError(
         '[NamingClientProxyDelegate] groupName must be a non-empty string',
       );
