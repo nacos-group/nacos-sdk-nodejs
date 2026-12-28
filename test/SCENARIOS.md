@@ -46,6 +46,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | LC-07 | Exit after `close()` | The process exits with no open handles. | U, P | beta | Runtime 7 | Partial |
 | LC-08 | Deprecated option | It works, logs one warning, and the new name wins if both are set. | U | beta | Impl 4 | Pending |
 | LC-09 | `namespace` not set | Requests use `public`. Cache paths use `default_tenant`. | U | beta | Impl 4 | Pending |
+| LC-10 | Logger omitted | Naming accepts an omitted logger and defaults to `console` on both transports, matching Config; an explicit null logger is still rejected. | U | beta | Impl 4 | Covered |
 
 ## Boundary
 
