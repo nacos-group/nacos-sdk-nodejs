@@ -137,13 +137,15 @@ response from an earlier connection.
 | `STARTING`, `UNHEALTHY` | Waits for `RUNNING` until the remaining budget is exhausted, then counts as a connection failure. |
 | `SHUTDOWN` | Rejects with `NacosConnectionError` without an attempt. |
 
-A request runs a bounded retry loop, following Java `RpcClient#request`:
+A request runs a bounded retry loop, following Java `RpcClient#request`. The `timeoutMs`
+argument passed to `request` or `requestWithEpoch` is both the per-attempt timeout and the
+retry deadline; when omitted it defaults to the configured `requestTimeout`.
 
 | Property | Value |
 | --- | --- |
 | Attempts | One initial attempt and up to three retries. |
-| Budget | `start + requestTimeout`, default 3000 ms. |
-| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `requestTimeout <= 0` disables the deadline check. |
+| Budget | `start + timeoutMs`, defaulting to the configured `requestTimeout` (3000 ms). |
+| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `timeoutMs <= 0` disables the deadline check. |
 | Retry trigger | Any failed attempt: connection unavailable, connection lost, no response, timeout, result unknown, or a protocol `ErrorResponse`. A normal typed response is not a retry trigger. |
 | `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, requestTimeout / 3)`, and retries within the same budget. |
 

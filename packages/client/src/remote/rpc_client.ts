@@ -228,7 +228,7 @@ export class RpcClient extends EventEmitter {
     timeoutMs: number = this.options.common.requestTimeout,
   ): Promise<{ response: Payload; epoch: number }> {
     const start = Date.now();
-    const budget = this.options.common.requestTimeout;
+    const budget = timeoutMs;
     let sentAny = false;
     let lastKind: 'none' | 'server' | 'transport' = 'none';
     let lastServerBody: any;

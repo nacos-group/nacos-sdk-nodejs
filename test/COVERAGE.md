@@ -68,7 +68,7 @@ Update this file in the same PR as any change to the public surface.
 | `accessKeyId`, `accessKeySecret`, `securityToken`, `alibabaCloud*`, `securityCredentials`, `securityCredentialsUrl`, credential providers | AUTH-14, WIRE-04. Includes rotation on the maintenance timer, `Expiration`-based refresh, per-URL caching for metadata credentials, and keeping static AK/SK off that timer. |
 | `ssl`, `tls` | CON-18 |
 | `grpcPortOffset` | CON-06 |
-| `requestTimeout` | CON-13, CON-15 |
+| `requestTimeout` | CON-13, CON-15, CON-23 |
 | `transport` | BND-05, HTTP-01, HTTP-03 |
 | `logger` | LC-08, AUTH-16 |
 | `cacheDir` | CFG-05, LC-09 |
@@ -106,7 +106,7 @@ These scenarios have no single public method. They cover behavior that every cal
 | --- | --- |
 | Handshake and abilities | CON-01, CON-02, CON-03, CON-04, CON-16 |
 | Reconnect and health | CON-09, CON-10, CON-11, CON-12, CON-17 |
-| Request replay policy | CON-14, CON-15, CON-19, CON-20, CON-21 |
+| Request replay policy | CON-14, CON-15, CON-19, CON-20, CON-21, CON-23 |
 | TLS handshake | CON-18 |
 | Login and token refresh | AUTH-02, AUTH-03, AUTH-04, AUTH-08, AUTH-09, AUTH-10, AUTH-11, AUTH-13, AUTH-16, AUTH-17 |
 | Error model | ERR-05, ERR-07 |
@@ -139,7 +139,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/unit/common/options.test.ts` | `test:unit` | CON-08, BND-02, BND-05, LC-08 | Shared option normalization: endpoint precedence, required address, deprecated aliases, transport defaults, TLS pass-through, and the Java-style credential aliases, canonical precedence, credential cache switch, and refresh window defaults. |
 | `test/unit/remote/grpc_client.test.ts` | `test:unit` | CON-01, CON-02, CON-03, CON-04, CON-05, CON-10 | Controlled channel handshake: negotiation wait, SetupAck timeout, setup fields and client version, ConnectReset (`serverIp`/`serverPort` forwarded) and ClientDetection ACKs, and auth error mapping. |
 | `test/unit/remote/rpc_client_state.test.ts` | `test:unit` | CON-07, CON-09, CON-10, CON-12, CON-16, LC-06, AUTH-04, AUTH-17 | State machine, reconnect backoff, ConnectReset preference for `serverIp`/`serverPort` and bare listed hosts, health check, endpoint-removal reconnect, push-handler reinstall, login headers per connection, and the shutdown reason carried into later requests. |
-| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | AUTH-13, CON-11, CON-14, CON-19, CON-20, CON-21, LC-06, ERR-05, ERR-08 | Bounded retry and final-error classification, 301 server switch, a final 403 preserving its fields, typed business responses that are not retried, and a Config/Naming query retried through the domain proxies after an `ErrorResponse`. Pending unary `request`, `requestWithEpoch`, and `requestOnce` calls reject promptly on close without another attempt or a late success; old transport/epoch responses cannot mark authentication stale or update activity, including a reused transport object and exhausted retry budget. |
+| `test/unit/remote/rpc_client_retry.test.ts` | `test:unit` | AUTH-13, CON-11, CON-14, CON-19, CON-20, CON-21, CON-23, LC-06, ERR-05, ERR-08 | Bounded retry and final-error classification, caller-provided timeout deadlines shorter and longer than the configured default, 301 server switch, a final 403 preserving its fields, typed business responses that are not retried, and a Config/Naming query retried through the domain proxies after an `ErrorResponse`. Pending unary `request`, `requestWithEpoch`, and `requestOnce` calls reject promptly on close without another attempt or a late success; old transport/epoch responses cannot mark authentication stale or update activity, including a reused transport object and exhausted retry budget. |
 | `test/unit/remote/rpc_transport_client.test.ts` | `test:unit` | AUTH-10, AUTH-13, AUTH-17 | Every request carries the login headers of the current connection; a later request uses the refreshed token on the same connection; a typed 401/403 marks the token stale through both `request` and `requestOnce`. |
 | `test/unit/remote/server_list.test.ts` | `test:unit` | CON-06, CON-07 | Fixed-list rotation, host/port matching in `prefer`, grpcPortOffset/contextPath normalization, endpoint refresh, failed-refresh retention, and reconnect after the current server is removed. |
 | `test/unit/remote/payload_codec.test.ts` | `test:unit` | WIRE-02, WIRE-03 | Strict unknown-type rejection, full runtime registry round-trip, and false/true codec defaults. |
