@@ -425,7 +425,10 @@ client.on('redoRestored', () => {});
 no deregister requests: the server removes ephemeral instances when the connection closes.
 This also ends any pending removal. The HTTP fallback checks shutdown after credential
 resolution and before every send or retry, and cancels its endpoint refresh timer. Work that
-has not been sent must reject rather than send after close.
+has not been sent must reject rather than send after close. The legacy HTTP discovery reactor
+unrefs its polling and cold-read wait timers; on close it cancels them, rejects pending cold
+or direct reads with `NacosConnectionError`, suppresses late listener delivery, and starts no
+new HTTP subscription or poll.
 
 ## 8. Required Behavior
 

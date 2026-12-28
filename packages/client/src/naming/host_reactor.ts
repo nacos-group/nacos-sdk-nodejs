@@ -55,23 +55,6 @@ export interface NamingView {
   checksum?: string;
 }
 
-// Helper function to wait for an event
-function waitForEvent(emitter: any, eventName: string, timeout = 30000): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      emitter.removeListener(eventName, handler);
-      reject(new Error(`Timeout waiting for event ${eventName}`));
-    }, timeout);
-
-    function handler(data: any) {
-      clearTimeout(timer);
-      resolve(data);
-    }
-
-    emitter.once(eventName, handler);
-  });
-}
-
 /** Local cluster filter; subscriptions always carry the full view (Naming 4). */
 export function filterHostsByClusters(hosts: Host[], clusters: string): Host[] {
   const wanted = (clusters || '')
@@ -90,6 +73,7 @@ export class HostReactor extends Base {
   private _pushReceiver: PushReceiver | null;
   private _subscriptionKeys: Set<string>;
   private _grpcListeners: Map<string, GrpcListenerEntry[]>;
+  private _pendingCancels: Set<() => void>;
   private _closed: boolean;
 
   constructor(options: any = {}) {
@@ -103,6 +87,7 @@ export class HostReactor extends Base {
     this._futureMap = new Map();
     this._subscriptionKeys = new Set();
     this._grpcListeners = new Map();
+    this._pendingCancels = new Set();
     this._closed = false;
     // HTTP reactors open a UDP socket; `pushReceiver: false` keeps unit tests off the network.
     this._pushReceiver =
@@ -133,6 +118,59 @@ export class HostReactor extends Base {
       waits.push(this._pushReceiver.ready());
     }
     await Promise.all(waits);
+  }
+
+  private _waitForEvent(eventName: string, timeout = 30000): Promise<any> {
+    return new Promise((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      let cancel: () => void = () => {};
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        this.removeListener(eventName, handler);
+        this._pendingCancels.delete(cancel);
+      };
+      cancel = () => {
+        cleanup();
+        reject(new NacosConnectionError('[HostReactor] client is closed'));
+      };
+      function handler(data: any) {
+        cleanup();
+        resolve(data);
+      }
+      timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timeout waiting for event ${eventName}`));
+      }, timeout);
+      timer.unref?.();
+      this._pendingCancels.add(cancel);
+      this.once(eventName, handler);
+    });
+  }
+
+  private _waitWithClose<T>(task: Promise<T>): Promise<T> {
+    if (this._closed) {
+      return Promise.reject(new NacosConnectionError('[HostReactor] client is closed'));
+    }
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        this._pendingCancels.delete(cancel);
+        callback();
+      };
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        this._pendingCancels.delete(cancel);
+        reject(new NacosConnectionError('[HostReactor] client is closed'));
+      };
+      this._pendingCancels.add(cancel);
+      task.then(
+        (value) => finish(() => resolve(value)),
+        (error) => finish(() => reject(error)),
+      );
+    });
   }
 
   processServiceJSON(json: string): ServiceInfo | undefined {
@@ -333,15 +371,18 @@ export class HostReactor extends Base {
       this._subscribeGrpc(param.serviceName, param.clusters || '', listener);
       return;
     }
+    if (this._closed) return;
     const key = this._getKey(param);
     const serviceInfo = this._serviceInfoMap.get(key);
     if (serviceInfo) {
       setImmediate(() => {
+        if (this._closed) return;
         listener(serviceInfo.hosts);
       });
     } else {
       const clusters = param.clusters || this._defaultClusters();
       this.getServiceInfo(param.serviceName, clusters).catch((err) => {
+        if (this._closed) return;
         this.emit('error', err);
         // The listener stays registered, so keep a background refresh alive after
         // the cold failure instead of leaving the subscription without updates.
@@ -438,10 +479,10 @@ export class HostReactor extends Base {
     serviceName: string,
     clusters: string = this._defaultClusters(),
   ): Promise<ServiceInfo | null> {
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
     if (this.options.transport === 'grpc') {
-      if (this._closed) {
-        throw new NacosConnectionError('[HostReactor] client is closed');
-      }
       // subscribe=false never writes the cache or touches the subscription (Naming 3).
       const info = await this.serverProxy.queryView(serviceName);
       if (this._closed) {
@@ -468,7 +509,12 @@ export class HostReactor extends Base {
         checksum: data.checksum,
       });
     }
-    const result = await this.serverProxy.queryList(serviceName, clusters, 0, false);
+    const result = await this._waitWithClose<string>(
+      this.serverProxy.queryList(serviceName, clusters, 0, false),
+    );
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
     if (result) {
       return this.processServiceJSON(result) || null;
     }
@@ -479,6 +525,9 @@ export class HostReactor extends Base {
     serviceName: string,
     clusters: string = this._defaultClusters(),
   ): Promise<ServiceInfo | undefined> {
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
     if (this.options.transport === 'grpc') {
       return this._getGrpcServiceInfo(serviceName);
     }
@@ -494,7 +543,10 @@ export class HostReactor extends Base {
       }
       if (this._updatingSet.has(key)) {
         // Share the in-flight cold fetch; its failure is replayed to every waiter.
-        await waitForEvent(this, `${key}_updated`);
+        await this._waitForEvent(`${key}_updated`);
+        if (this._closed) {
+          throw new NacosConnectionError('[HostReactor] client is closed');
+        }
         const updateError = this._updateErrors.get(key);
         if (updateError) {
           // Keep the error until the next cold start or close, so every waiter
@@ -518,7 +570,10 @@ export class HostReactor extends Base {
       }
     } else if (this._updatingSet.has(key)) {
       // wait for updating to complete
-      await waitForEvent(this, `${key}_changed`);
+      await this._waitForEvent(`${key}_changed`);
+      if (this._closed) {
+        throw new NacosConnectionError('[HostReactor] client is closed');
+      }
     }
     this._scheduleUpdateIfAbsent(serviceName, clusters);
     return this._serviceInfoMap.get(key);
@@ -559,6 +614,9 @@ export class HostReactor extends Base {
     clusters: string,
     key: string,
   ): Promise<ServiceInfo | undefined> {
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
+    }
     if (!this._serviceInfoMap.has(key)) {
       this._serviceInfoMap.set(
         key,
@@ -570,15 +628,20 @@ export class HostReactor extends Base {
       );
     }
     if (this._updatingSet.has(key)) {
-      await waitForEvent(this, `${key}_updated`);
+      await this._waitForEvent(`${key}_updated`);
     } else {
       this._updatingSet.add(key);
       try {
-        await this.updateServiceNow(serviceName, clusters);
+        await this._waitWithClose(this.updateServiceNow(serviceName, clusters));
       } finally {
         this._updatingSet.delete(key);
-        this.emit(`${key}_updated`);
+        if (!this._closed) {
+          this.emit(`${key}_updated`);
+        }
       }
+    }
+    if (this._closed) {
+      throw new NacosConnectionError('[HostReactor] client is closed');
     }
     this._scheduleUpdateIfAbsent(serviceName, clusters);
     return this._serviceInfoMap.get(key);
@@ -607,6 +670,7 @@ export class HostReactor extends Base {
       if (propagateFailure) {
         throw err;
       }
+      if (this._closed) return;
       if ((err as any).status === 404) {
         this.logger.warn((err as any).message);
       } else {
@@ -622,7 +686,9 @@ export class HostReactor extends Base {
     } catch (err) {
       (err as any).message =
         'failed to update serviceName: ' + serviceName + ', caused by: ' + (err as any).message;
-      this.emit('error', err);
+      if (!this._closed) {
+        this.emit('error', err);
+      }
     }
   }
 
@@ -638,9 +704,12 @@ export class HostReactor extends Base {
     // first update delayed by 1s
     const timer = setTimeout(() => {
       this._doUpdate(serviceName, clusters).catch((err: any) => {
-        this.emit('error', err);
+        if (!this._closed) {
+          this.emit('error', err);
+        }
       });
     }, 1000);
+    timer.unref?.();
     const task: FutureTask = {
       timer,
       lastRefTime: Infinity,
@@ -672,25 +741,34 @@ export class HostReactor extends Base {
       await this.refreshOnly(serviceName, clusters);
     }
 
-    if (this._futureMap.has(key)) {
-      const currentServiceInfo = this._serviceInfoMap.get(key);
-      let delay = DEFAULT_DELAY;
-      if (currentServiceInfo) {
-        delay = currentServiceInfo.cacheMillis;
-        task.lastRefTime = currentServiceInfo.lastRefTime;
-      }
-      const timer = setTimeout(() => {
-        this._doUpdate(serviceName, clusters).catch((err: any) => {
-          this.emit('error', err);
-        });
-      }, delay);
-      task.timer = timer;
-      this._futureMap.set(key, task);
+    if (this._closed || !this._futureMap.has(key)) {
+      return;
     }
+    const currentServiceInfo = this._serviceInfoMap.get(key);
+    let delay = DEFAULT_DELAY;
+    if (currentServiceInfo) {
+      delay = currentServiceInfo.cacheMillis;
+      task.lastRefTime = currentServiceInfo.lastRefTime;
+    }
+    const timer = setTimeout(() => {
+      this._doUpdate(serviceName, clusters).catch((err: any) => {
+        if (!this._closed) {
+          this.emit('error', err);
+        }
+      });
+    }, delay);
+    timer.unref?.();
+    task.timer = timer;
+    this._futureMap.set(key, task);
   }
 
   async _close(): Promise<void> {
     this._closed = true;
+    const cancels = [...this._pendingCancels];
+    this._pendingCancels.clear();
+    for (const cancel of cancels) {
+      cancel();
+    }
     if (this._pushReceiver) {
       this._pushReceiver.close();
     }
