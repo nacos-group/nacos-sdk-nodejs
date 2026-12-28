@@ -52,6 +52,9 @@ the Java server list providers.
 Normalization:
 
 - An address without a port uses `8848`.
+- IPv6 addresses may be bracketed (`[::1]`, `[::1]:8848`) or unbracketed (`::1`).
+  Parsed hosts keep IPv6 brackets so URL and gRPC target construction stays valid;
+  an unbracketed IPv6 address uses the default port.
 - The gRPC port is the server port plus `grpcPortOffset`, which defaults to `1000`.
 - `contextPath` applies to HTTP calls, including login. It is not part of the gRPC
   target.

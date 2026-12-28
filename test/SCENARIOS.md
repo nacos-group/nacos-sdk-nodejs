@@ -96,6 +96,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-20 | Protocol `ErrorResponse` and typed business failures | A protocol `ErrorResponse` is retried within the budget; a later success completes the call. If all attempts fail, the call rejects with the final server error and preserves its fields. A typed business response is returned to the domain layer and is not retried by the runtime. Attempt count and outcome are asserted. | U | beta | Runtime 3.5 | Covered |
 | CON-21 | Read retry with mixed attempts | A Config query and a Naming query retry on a connection-class failure or a protocol `ErrorResponse` within the budget. A later success completes the call; an exhausted sequence rejects with the documented final error. Assert attempt count and final outcome. | U | beta | Runtime 3.5 | Covered |
 | CON-22 | `getServerStatus()` | Reports UP and DOWN during normal operation, an outage, and recovery, and follows the public contract after `close()`. Querying status does not create a connection. | U, R | rc | Impl 5.2 | Pending |
+| CON-23 | IPv6 server addresses | Bracketed `[::1]` and `[::1]:8848` addresses, and unbracketed IPv6 literals, parse to a bracketed host with the explicit or default port; the gRPC target and HTTP URL remain valid. | U | beta | Runtime 2 | Covered |
 
 ## Authentication
 
