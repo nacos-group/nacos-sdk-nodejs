@@ -263,6 +263,7 @@ domain proxies, and the existing generic sequences cover exhaustion.
 | CFG-73 | Raw config JSON that looks like snapshot metadata | Preserved unchanged through server storage and snapshot fallback, including legacy 2.6.x raw snapshot files. | U | rc | Config 5 | Covered |
 | CFG-74 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content. Ownership is rechecked before and after snapshot disk I/O: a stale save or delete rolls back the previous raw and sidecar files, the snapshot is served when present, and the error is reported. `close()` during the save also rolls back and rejects. | U | rc | Config 4 | Covered |
 | CFG-75 | Captured push handler runs after `close()` | Acknowledged with its original `requestId` without emitting the public `configChanged` event; no query, state change, closed-stream write, or listener call. | U | rc | Config 6, 10 | Covered |
+| CFG-76 | `subscribe` listener validation | A missing or non-function listener rejects with `NacosValidationError` before any request, entry, listener state, timer, or worker delegation. | U | beta | Config 9, Impl 6 | Covered |
 
 Config coverage notes: `CFG-33`, `CFG-63`, and `CFG-64` are `Partial` because their unit
 layer is covered in CI (`config_pipeline_sync.test.ts` and
