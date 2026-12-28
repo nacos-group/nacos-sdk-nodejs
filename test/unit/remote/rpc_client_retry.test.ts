@@ -255,7 +255,7 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     );
     await rpc.connect();
 
-    const response = await rpc.request(payload, 150);
+    const response = await rpc.request(payload, 50);
 
     assert.deepStrictEqual(created, ['a:8848', 'b:8848']);
     assert.strictEqual(first.requests, 1);
@@ -290,7 +290,7 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     rpc.close();
   });
 
-  it('CON-23: stops retrying after the caller timeout budget is exhausted', async () => {
+  it('CON-26: stops retrying after the caller timeout budget is exhausted', async () => {
     const transport = new ScriptedTransport([
       { kind: 'throw', error: new Error('socket timed out') },
     ]);
@@ -309,7 +309,7 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     rpc.close();
   });
 
-  it('CON-23: retries within a caller timeout longer than the configured default', async () => {
+  it('CON-26: retries within a caller timeout longer than the configured default', async () => {
     const transport = new ScriptedTransport([
       { kind: 'throw', error: new Error('socket timed out') },
     ]);

@@ -147,7 +147,7 @@ retry deadline; when omitted it defaults to the configured `requestTimeout`.
 | Budget | `start + timeoutMs`, defaulting to the configured `requestTimeout` (3000 ms). |
 | Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `timeoutMs <= 0` disables the deadline check. |
 | Retry trigger | Any failed attempt: connection unavailable, connection lost, no response, timeout, result unknown, or a protocol `ErrorResponse`. A normal typed response is not a retry trigger. |
-| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, requestTimeout / 3)`, and retries within the same budget. |
+| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, timeoutMs / 3)` for a request-triggered recovery (the configured `requestTimeout` for background recovery), and retries within the same budget. |
 
 An attempt failure does not decide the call. A later successful attempt may complete the
 call successfully. Once the call has finally failed, retaining intent or succeeding through
