@@ -18,21 +18,22 @@ import * as assert from 'node:assert/strict';
 import * as mm from 'mm';
 import { BeatReactor } from '../../../packages/client/src/naming/beat_reactor';
 
-interface Timer {
+interface FakeTimer {
   callback: () => void;
   interval: number;
   unreferenced: boolean;
   unref(): void;
 }
 
+interface ReactorInternals {
+  _beatTimer: FakeTimer | null;
+  _beatResolve: (() => void) | null;
+}
+
 function fixture() {
-  const timers = new Set<Timer>();
-  let timerCreated!: (timer: Timer) => void;
-  const nextTimer = new Promise<Timer>((resolve) => {
-    timerCreated = resolve;
-  });
-  mm(global, 'setTimeout', (callback: () => void, interval: number) => {
-    const timer: Timer = {
+  const timers = new Set<FakeTimer>();
+  mm(global, 'setTimeout', (callback: () => void, interval: number): FakeTimer => {
+    const timer: FakeTimer = {
       callback,
       interval,
       unreferenced: false,
@@ -41,15 +42,14 @@ function fixture() {
       },
     };
     timers.add(timer);
-    timerCreated(timer);
     return timer;
   });
-  mm(global, 'clearTimeout', (timer: Timer) => {
+  mm(global, 'clearTimeout', (timer: FakeTimer): void => {
     timers.delete(timer);
   });
   const start = BeatReactor.prototype._startBeat;
   mm(BeatReactor.prototype, '_startBeat', async () => {});
-  let completeBeat!: (interval: number) => void;
+  let completeBeat: (interval: number) => void = () => {};
   const response = new Promise<number>((resolve) => {
     completeBeat = resolve;
   });
@@ -76,89 +76,70 @@ function fixture() {
   const loop = start.call(reactor).then(() => {
     loopFinished = true;
   });
-  function fire(timer: Timer) {
-    timers.delete(timer);
-    timer.callback();
-  }
-  async function cleanup() {
-    try {
-      await reactor.close();
-      completeBeat(2500);
-      await Promise.race([loop, nextTimer]);
-      for (const timer of timers) {
-        fire(timer);
-      }
-      await loop;
-    } finally {
-      mm.restore();
+  async function waitForTimer(timeout = 1000): Promise<FakeTimer> {
+    const deadline = Date.now() + timeout;
+    while (!timers.size && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
+    const timer: FakeTimer | undefined = timers.values().next().value;
+    if (!timer) {
+      throw new Error('heartbeat sleep timer was not scheduled');
+    }
+    return timer;
   }
   return {
     reactor,
+    internals: reactor as unknown as ReactorInternals,
     beat,
     loop,
     timers,
-    nextTimer,
     completeBeat,
     requests,
-    fire,
-    cleanup,
+    waitForTimer,
     loopFinished: () => loopFinished,
   };
 }
 
-describe('HTTP heartbeat legacy parity', () => {
+describe('HTTP heartbeat lifecycle', () => {
   afterEach(() => mm.restore());
 
-  it('HTTP-01: an in-flight beat completing after close still schedules a referenced timer', async () => {
+  it('LC-07: unrefs the heartbeat sleep timer and cancels it on close', async () => {
     const test = fixture();
-    try {
-      assert.equal(test.requests.length, 1);
-      assert.equal(test.beat.scheduled, true);
-      await test.reactor.close();
-      assert.equal(test.timers.size, 0);
-      test.completeBeat(2500);
-      const outcome = await Promise.race([
-        test.loop.then(() => 'stopped'),
-        test.nextTimer.then(() => 'timer-created'),
-      ]);
-      assert.equal(outcome, 'timer-created');
-      const timer = await test.nextTimer;
-      assert.equal(timer.interval, 2500);
-      assert.equal(timer.unreferenced, false);
-      assert.equal(test.timers.size, 1);
-      assert.equal(test.beat.scheduled, false);
-      assert.equal(test.loopFinished(), false);
-      test.fire(timer);
-      await test.loop;
-      assert.equal(test.loopFinished(), true);
-      assert.equal(test.timers.size, 0);
-      assert.equal(test.requests.length, 1);
-    } finally {
-      await test.cleanup();
-    }
+    assert.equal(test.requests.length, 1);
+    assert.equal(test.beat.scheduled, true);
+
+    test.completeBeat(2500);
+    const timer = await test.waitForTimer();
+    assert.equal(timer.interval, 2500);
+    assert.equal(timer.unreferenced, true);
+    assert.equal(test.timers.size, 1);
+
+    await test.reactor.close();
+    assert.equal(test.timers.size, 0);
+    assert.equal(test.internals._beatTimer, null);
+    assert.equal(test.internals._beatResolve, null);
+
+    await test.loop;
+    assert.equal(test.loopFinished(), true);
+    assert.equal(test.requests.length, 1);
+    assert.equal(test.beat.scheduled, false);
   });
 
-  it('HTTP-01: close during sleep leaves the timer until its interval fires without another beat', async () => {
+  it('LC-06: close during an in-flight beat schedules no next timer', async () => {
     const test = fixture();
-    try {
-      test.completeBeat(2500);
-      const timer = await test.nextTimer;
-      assert.equal(timer.interval, 2500);
-      assert.equal(test.timers.size, 1);
-      assert.equal(test.beat.scheduled, false);
-      await test.reactor.close();
-      assert.equal(test.timers.has(timer), true);
-      assert.equal(timer.unreferenced, false);
-      assert.equal(test.loopFinished(), false);
-      assert.equal(test.requests.length, 1);
-      test.fire(timer);
-      await test.loop;
-      assert.equal(test.loopFinished(), true);
-      assert.equal(test.timers.size, 0);
-      assert.equal(test.requests.length, 1);
-    } finally {
-      await test.cleanup();
-    }
+    assert.equal(test.requests.length, 1);
+    assert.equal(test.beat.scheduled, true);
+
+    await test.reactor.close();
+    assert.equal(test.timers.size, 0);
+    test.completeBeat(2500);
+    await test.loop;
+
+    assert.equal(test.loopFinished(), true);
+    assert.equal(test.timers.size, 0);
+    assert.equal(test.internals._beatTimer, null);
+    assert.equal(test.internals._beatResolve, null);
+    assert.equal(test.requests.length, 1);
+    assert.equal(test.beat.scheduled, false);
   });
 });

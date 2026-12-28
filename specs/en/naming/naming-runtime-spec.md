@@ -424,8 +424,10 @@ client.on('redoRestored', () => {});
 `close()` stops the redo timer, removes all listeners, and closes the connection. It sends
 no deregister requests: the server removes ephemeral instances when the connection closes.
 This also ends any pending removal. The HTTP fallback checks shutdown after credential
-resolution and before every send or retry, and cancels its endpoint refresh timer. Work that
-has not been sent must reject rather than send after close.
+resolution and before every send or retry, and cancels its endpoint refresh timer. On the
+direct HTTP transport, `close()` also cancels and unrefs the heartbeat sleep timer and
+schedules no next beat. Work that has not been sent must reject rather than send after
+close.
 
 ## 8. Required Behavior
 
