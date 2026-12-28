@@ -18,6 +18,7 @@
 import * as assert from 'assert';
 import { NamingClientProxyDelegate } from '../../../packages/client/src/naming/register_proxy_delegate';
 import { GrpcNamingProxy } from '../../../packages/client/src/naming/grpc_proxy';
+import { Instance } from '../../../packages/client/src/naming/instance';
 import { SERVER_PERSISTENT_INSTANCE_BY_GRPC } from '../../../packages/client/src/naming/const';
 import {
   NacosConnectionError,
@@ -347,5 +348,120 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     assert.strictEqual(transport.requests.length, 0);
     assert.strictEqual(httpProxyCreated, 0);
     assert.deepStrictEqual(httpCalls, []);
+  });
+
+  it('[NAM-73] keeps an SDK-owned copy while the persistent HTTP fallback waits for readiness', async () => {
+    const forms = [
+      { label: 'plain', serviceName: (svc: string) => svc, expected: (svc: string) => svc },
+      {
+        label: 'absent',
+        serviceName: (_svc: string) => undefined,
+        expected: (_svc: string) => undefined,
+      },
+      {
+        label: 'prefixed',
+        serviceName: (svc: string) => `DEFAULT_GROUP@@${svc}`,
+        expected: (svc: string) => svc,
+      },
+    ];
+    for (const form of forms) {
+      let notifyReady!: () => void;
+      let releaseReady!: () => void;
+      const readyStarted = new Promise<void>((resolve) => {
+        notifyReady = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        releaseReady = resolve;
+      });
+      const calls: Array<{ serviceName: string; groupName: string; instance: any }> = [];
+      const httpProxy = {
+        registerService: async (serviceName: string, groupName: string, instance: any) => {
+          calls.push({ serviceName, groupName, instance });
+          return 'ok';
+        },
+        deregisterService: async (serviceName: string, instance: any) => {
+          calls.push({ serviceName, groupName: '', instance });
+          return 'ok';
+        },
+        ready: async () => {
+          notifyReady();
+          await gate;
+        },
+        _close: async () => {},
+      };
+      const localTransport = new ControlledNamingTransport();
+      const localDelegate = new NamingClientProxyDelegate({
+        namespace: 'public',
+        logger,
+        grpcProxy: new GrpcNamingProxy({ transportClient: localTransport, logger }),
+        createHttpProxy: () => httpProxy as any,
+        transport: localTransport,
+        redoIntervalMs: 1000,
+      });
+      try {
+        const svc = `unit.persistent.copy.${form.label}`;
+        const caller = new Instance({
+          ip: '10.0.0.9',
+          port: 8848,
+          ephemeral: false,
+          serviceName: form.serviceName(svc),
+          metadata: { version: '1' },
+        });
+        const registration = localDelegate.registerInstance(svc, caller);
+        await readyStarted;
+        caller.ip = '10.0.0.99';
+        caller.port = 9090;
+        caller.serviceName = `OTHER@@${svc}`;
+        caller.metadata.version = '2';
+        releaseReady();
+        await registration;
+
+        assert.strictEqual(calls.length, 1, `${form.label}: one HTTP register call`);
+        assert.strictEqual(calls[0].serviceName, `DEFAULT_GROUP@@${svc}`);
+        assert.strictEqual(calls[0].groupName, 'DEFAULT_GROUP');
+        assert.strictEqual(calls[0].instance.ip, '10.0.0.9', `${form.label}: original ip`);
+        assert.strictEqual(calls[0].instance.port, 8848, `${form.label}: original port`);
+        assert.strictEqual(
+          calls[0].instance.serviceName,
+          form.expected(svc),
+          `${form.label}: validated service name`,
+        );
+        assert.deepStrictEqual(
+          calls[0].instance.metadata,
+          { version: '1' },
+          `${form.label}: copied metadata`,
+        );
+      } finally {
+        await localDelegate.close();
+        localTransport.close();
+      }
+    }
+  });
+
+  it('[NAM-73] keeps an SDK-owned copy for the persistent gRPC instance', async () => {
+    transport.setAbility(PERSISTENT_ABILITY, true);
+    const svc = 'unit.persistent.grpc.copy';
+    const caller = new Instance({
+      ip: '10.0.0.9',
+      port: 8848,
+      ephemeral: false,
+      serviceName: `DEFAULT_GROUP@@${svc}`,
+      metadata: { version: '1' },
+    });
+    const call = delegate.registerInstance(svc, caller);
+    await waitUntil(() => transport.requests.length === 1);
+    caller.ip = '10.0.0.99';
+    caller.port = 9090;
+    caller.serviceName = `OTHER@@${svc}`;
+    caller.metadata.version = '2';
+
+    const sent = transport.requests[0].message.instance;
+    assert.strictEqual(transport.requests[0].message.serviceName, svc);
+    assert.strictEqual(sent.ip, '10.0.0.9');
+    assert.strictEqual(sent.port, 8848);
+    assert.strictEqual(sent.serviceName, svc);
+    assert.deepStrictEqual(sent.metadata, { version: '1' });
+    transport.respond(0, ok());
+    await call;
   });
 });

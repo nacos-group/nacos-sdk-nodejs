@@ -433,7 +433,13 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     if (!value || typeof value !== 'object') {
       throw new NacosValidationError('[NamingClientProxyDelegate] instance is required');
     }
-    const instance = value instanceof Instance ? value : new Instance(value);
+    // The caller may mutate its object after this call; intent and redo must keep
+    // an SDK-owned copy, including mutable metadata (NAM-73).
+    const instance = new Instance(value);
+    const metadata = (value as InstanceOptions).metadata;
+    if (metadata && typeof metadata === 'object') {
+      instance.metadata = { ...metadata };
+    }
     if (typeof instance.ip !== 'string' || instance.ip.length === 0) {
       throw new NacosValidationError('[NamingClientProxyDelegate] instance ip is required');
     }
@@ -460,9 +466,8 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
         `[NamingClientProxyDelegate] wrong group name prefix of instance service name! it should be: ${groupName}, Instance: ${instance}`,
       );
     }
-    const copy = new Instance(instance);
-    copy.serviceName = getServiceName(serviceName);
-    return copy;
+    instance.serviceName = getServiceName(serviceName);
+    return instance;
   }
 }
 

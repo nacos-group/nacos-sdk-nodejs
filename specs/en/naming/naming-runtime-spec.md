@@ -52,8 +52,10 @@ sent, and replayed; a mismatch rejects with `NacosValidationError` before any in
 recorded or request is sent. This follows `NamingUtils.isServiceNameCompatibilityMode` and
 `NacosNamingService.checkAndStripGroupNamePrefix` and applies to `registerInstance`,
 `deregisterInstance`, `batchRegisterInstance`, and `batchDeregisterInstance`, including
-persistent instances and the HTTP fallback. Instance validation of `ip`, `port`, and batch
-`ephemeral` runs first.
+persistent instances and the HTTP fallback. The SDK takes its own copy of the instance,
+including metadata, before recording intent or sending, so caller mutations after the call
+cannot change stored, replayed, or removed values. Instance validation of `ip`, `port`, and
+batch `ephemeral` runs first.
 
 ### 2.1 Routing
 
