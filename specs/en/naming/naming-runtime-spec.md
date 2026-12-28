@@ -275,8 +275,12 @@ current listener generation is separate: only that confirmation enables push acc
 Local redo cleanup cannot release the subscription record while its queue still has
 unfinished calls.
 
-`subscribe` stays synchronous and returns nothing. If the server request fails, the
-failure goes to the `error` event, and redo keeps trying.
+`subscribe` requires a function `listener`. A missing or non-function listener throws
+`NacosValidationError` before any subscription, cache, or listener state changes, on both
+transports. Java `NacosNamingService#doSubscribe` returns without change when the listener
+is null; Node.js reports the invalid argument instead. `subscribe` stays synchronous and
+returns nothing. If the server request fails, the failure goes to the `error` event, and
+redo keeps trying.
 
 **Push acknowledgement.** A `NotifySubscriberResponse` acknowledges SDK protocol handling,
 not completion of application work. The order is:
@@ -441,6 +445,7 @@ The Test Design Spec turns these into scenarios.
 | Persistent instance | The server shows `ephemeral=false`. It survives `close()`. | 2.1 |
 | Persistent instance, ability absent | Goes over HTTP. | 2.1 |
 | Invalid arguments | No intent is recorded and no request is sent. | 2 |
+| `subscribe` with a missing or non-function listener | `NacosValidationError`; no subscription, cache change, or listener registration. | 5 |
 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | 2.3, 6.2 |
 | Register fails, connection down | The call rejects, and redo registers it after reconnect. | 2.3 |
 | Foreground retry after `301` | The call retries within the request budget. If it still fails, the intent stays. | Runtime 3.2, 3.5; 2.3 |
