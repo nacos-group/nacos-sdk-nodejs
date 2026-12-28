@@ -56,8 +56,9 @@ Normalization:
 - `contextPath` applies to HTTP calls, including login. It is not part of the gRPC
   target.
 
-A failed refresh keeps the previous list and goes to the `error` event. When a
-refresh removes the current server, the connection reconnects.
+A failed refresh keeps the previous list and goes to the `error` event. A non-200
+response from the address server is a failed refresh. When a refresh removes the
+current server, the connection reconnects.
 
 ## 3. Connection
 
