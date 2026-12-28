@@ -429,7 +429,7 @@ export class DataClient extends Base implements BaseClient {
   async publishToAllUnit(dataId: string, group: string, content: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await Promise.all(
+    await this.settleUnitOperations(
       units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content)),
     );
     return true;
@@ -444,8 +444,19 @@ export class DataClient extends Base implements BaseClient {
   async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await Promise.all(units.map((unit) => this.getClient({ unit }).remove(dataId, group)));
+    await this.settleUnitOperations(
+      units.map((unit) => this.getClient({ unit }).remove(dataId, group)),
+    );
     return true;
+  }
+
+  private async settleUnitOperations(operations: Array<Promise<unknown>>): Promise<void> {
+    const results = await Promise.allSettled(operations);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        throw result.reason;
+      }
+    }
   }
 
   /**

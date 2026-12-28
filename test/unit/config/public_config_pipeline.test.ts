@@ -469,7 +469,7 @@ describe('public config client pipeline wiring', () => {
       }
     });
 
-    it(`HTTP-02: ${testCase.name} rejects when a unit write fails`, async () => {
+    it(`HTTP-02: ${testCase.name} waits for all units to settle before rejecting`, async () => {
       const cacheDir = await makeTempCacheDir();
       const dataClient = new DataClient({
         serverAddr: '127.0.0.1:8848',
@@ -478,20 +478,35 @@ describe('public config client pipeline wiring', () => {
       });
       try {
         const failure = new Error('unit write failed');
+        const gates = new Map<string, ReturnType<typeof deferred<boolean>>>();
         mm(dataClient as any, 'getAllUnits', async () => ['unit-a', 'unit-b']);
         mm(dataClient as any, 'getClient', (options: { unit?: string }) => ({
-          [testCase.workerMethod]: async () => {
-            if (options.unit === 'unit-a') {
-              throw failure;
-            }
-            return true;
+          [testCase.workerMethod]: () => {
+            const unit = options.unit as string;
+            const gate = deferred<boolean>();
+            gates.set(unit, gate);
+            return gate.promise;
           },
         }));
 
-        await assert.rejects(
-          () => (dataClient as any)[testCase.name](...testCase.args),
-          (error: unknown) => error === failure,
+        let outcome: boolean | Error | undefined;
+        const run = (dataClient as any)[testCase.name].bind(dataClient);
+        const result = run(...testCase.args).then(
+          (value: boolean) => {
+            outcome = value;
+          },
+          (error: Error) => {
+            outcome = error;
+          },
         );
+        await flushAsync();
+        gates.get('unit-a')!.reject(failure);
+        await flushAsync();
+        assert.strictEqual(outcome, undefined, `${testCase.name} must wait for the remaining unit`);
+
+        gates.get('unit-b')!.resolve(true);
+        await result;
+        assert.strictEqual(outcome, failure);
       } finally {
         dataClient.close();
         await fs.rm(cacheDir, { recursive: true, force: true });
