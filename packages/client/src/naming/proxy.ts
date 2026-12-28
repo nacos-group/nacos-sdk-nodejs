@@ -121,7 +121,14 @@ export class NamingProxy extends Base {
       );
     }
     const content: string = result.data;
-    return content.split('\r\n');
+    return content
+      .split(/\r\n|\r|\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .map((line) => {
+        const parsed = parseServerAddress(line, DEFAULT_SERVER_PORT);
+        return parsed.host + ':' + parsed.port;
+      });
   }
 
   async _refreshSrvIfNeed(): Promise<void> {
