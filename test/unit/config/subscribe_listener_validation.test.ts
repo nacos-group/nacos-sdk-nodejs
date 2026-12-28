@@ -61,7 +61,7 @@ describe('config subscribe listener validation', () => {
 
   afterEach(mm.restore);
 
-  it('CFG-76: public subscribe rejects invalid listeners before delegating to the worker', async () => {
+  it('CFG-81: public subscribe rejects invalid listeners before delegating to the worker', async () => {
     const worker = new ControlledWorker();
     const client = new NacosConfigClient({
       serverAddr: '127.0.0.1:8848',
@@ -80,7 +80,7 @@ describe('config subscribe listener validation', () => {
     }
   });
 
-  it('CFG-76: DataClient gRPC subscribe rejects invalid listeners before creating pipeline state', async () => {
+  it('CFG-81: DataClient gRPC subscribe rejects invalid listeners before creating pipeline state', async () => {
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-config-listener-'));
     mm(RpcClient.prototype, 'connect', async () => {});
     const client = new DataClient({
@@ -118,7 +118,7 @@ describe('config subscribe listener validation', () => {
     }
   });
 
-  it('CFG-76: DataClient HTTP subscribe rejects invalid listeners before creating a worker', async () => {
+  it('CFG-81: DataClient HTTP subscribe rejects invalid listeners before creating a worker', async () => {
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-config-listener-http-'));
     const client = new DataClient({
       serverAddr: '127.0.0.1:8848',
