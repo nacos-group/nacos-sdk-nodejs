@@ -44,7 +44,6 @@ const Base = require('sdk-base') as new (options: {
 };
 const gather = require('co-gather');
 const { random } = require('utility');
-const { sleep } = require('mz-modules');
 
 interface ServerCacheData {
   hosts: string[];
@@ -61,6 +60,8 @@ export class ServerListManager extends Base implements IServerListManager {
   private debugPrefix = this.loggerDomain.toLowerCase();
   protected debug = require('debug')(`${this.debugPrefix}:${process.pid}:mgr`);
   private currentServerAddrMap = new Map<string, string>();
+  private syncTimer: NodeJS.Timeout | null = null;
+  private syncResolve: (() => void) | null = null;
 
   /**
    * 服务地址列表管理器
@@ -159,6 +160,27 @@ export class ServerListManager extends Base implements IServerListManager {
    */
   close() {
     this.isClosed = true;
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (this.syncResolve) {
+      const resolve = this.syncResolve;
+      this.syncResolve = null;
+      resolve();
+    }
+  }
+
+  private waitForNextSync(): Promise<void> {
+    return new Promise((resolve) => {
+      this.syncResolve = resolve;
+      this.syncTimer = setTimeout(() => {
+        this.syncTimer = null;
+        this.syncResolve = null;
+        resolve();
+      }, this.refreshInterval);
+      this.syncTimer.unref();
+    });
   }
 
   private async request(url: string, options: ConfigHttpRequestOptions): Promise<string> {
@@ -196,7 +218,10 @@ export class ServerListManager extends Base implements IServerListManager {
     (async () => {
       try {
         while (!this.isClosed) {
-          await sleep(this.refreshInterval);
+          await this.waitForNextSync();
+          if (this.isClosed) {
+            break;
+          }
           const units = Array.from(this.serverListCache.keys());
           this.debug('syncServers for units: %j', units);
           const results = await gather(units.map((unit) => this.fetchServerList(unit)));
