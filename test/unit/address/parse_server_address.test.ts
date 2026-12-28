@@ -27,7 +27,7 @@ const logger = {
 };
 
 describe('test/unit/address/parse_server_address.test.ts', () => {
-  it('CON-23: parses bracketed IPv6 addresses with and without a port', () => {
+  it('CON-24: parses bracketed IPv6 addresses with and without a port', () => {
     assert.deepStrictEqual(parseServerAddress('[::1]:8848'), { host: '[::1]', port: 8848 });
     assert.deepStrictEqual(parseServerAddress('[::1]'), { host: '[::1]', port: 8848 });
     assert.deepStrictEqual(parseServerAddress('  [2001:db8::1]:9848  '), {
@@ -48,7 +48,7 @@ describe('test/unit/address/parse_server_address.test.ts', () => {
     });
   });
 
-  it('CON-23: normalizes unbracketed IPv6 literals with the default port', () => {
+  it('CON-24: normalizes unbracketed IPv6 literals with the default port', () => {
     assert.deepStrictEqual(parseServerAddress('::1'), { host: '[::1]', port: 8848 });
     assert.deepStrictEqual(parseServerAddress('2001:db8::1', 7848), {
       host: '[2001:db8::1]',
@@ -60,7 +60,7 @@ describe('test/unit/address/parse_server_address.test.ts', () => {
     });
   });
 
-  it('CON-23: keeps IPv4, hostname, scheme and path handling unchanged', () => {
+  it('CON-24: keeps IPv4, hostname, scheme and path handling unchanged', () => {
     assert.deepStrictEqual(parseServerAddress('127.0.0.1:8848'), { host: '127.0.0.1', port: 8848 });
     assert.deepStrictEqual(parseServerAddress('nacos.example.com'), {
       host: 'nacos.example.com',
@@ -72,7 +72,7 @@ describe('test/unit/address/parse_server_address.test.ts', () => {
     });
   });
 
-  it('CON-23: builds valid gRPC targets and HTTP URLs for IPv6 servers', () => {
+  it('CON-24: builds valid gRPC targets and HTTP URLs for IPv6 servers', () => {
     const common = normalizeCommonOptions({ serverAddr: '[::1]' });
     const provider = new ServerListProvider({ common, logger });
 
@@ -82,5 +82,9 @@ describe('test/unit/address/parse_server_address.test.ts', () => {
       port: 9848,
     });
     assert.strictEqual(provider.getHttpBaseUrl('[::1]:8848'), 'http://[::1]:8848/nacos');
+    assert.strictEqual(provider.getHttpBaseUrl('[::1]'), 'http://[::1]:8848/nacos');
+    assert.strictEqual(provider.getHttpBaseUrl('::1'), 'http://[::1]:8848/nacos');
+    assert.doesNotThrow(() => new URL(provider.getHttpBaseUrl('::1')!));
+    assert.doesNotThrow(() => new URL(provider.getHttpBaseUrl('[::1]')!));
   });
 });

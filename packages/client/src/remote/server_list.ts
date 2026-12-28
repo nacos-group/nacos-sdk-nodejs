@@ -90,7 +90,8 @@ export class ServerListProvider extends EventEmitter {
 
   getHttpBaseUrl(server = this.getCurrent()): string | undefined {
     if (!server) return undefined;
-    return `http://${server}/${this.common.contextPath}`;
+    const { host, port } = parseServerAddress(server);
+    return `http://${host}:${port}/${this.common.contextPath}`;
   }
 
   async start(): Promise<void> {
