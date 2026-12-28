@@ -291,6 +291,8 @@ to the legacy HTTP config worker: background timers use `unref()`, `close()` can
 them and rejects pending config reads and writes with `NacosConnectionError`, late
 responses cannot save or delete snapshots, notify listeners, retry, or emit errors,
 and calls after close reject while `subscribe` and `unSubscribe` are no-ops.
+Custom config HTTP agents receive the same `shutdownSignal` in their constructor
+options so they can stop retrying or reject new work once close starts.
 
 ## 9. 3.0 Migration
 

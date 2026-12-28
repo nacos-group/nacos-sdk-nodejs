@@ -172,6 +172,112 @@ describe('LC-06 / LC-07: HTTP config client close lifecycle', () => {
     assert.deepStrictEqual(requests, ['GET']);
   });
 
+  it('LC-06: close during snapshot save restores the previous snapshot state', async () => {
+    for (const existing of ['existing-value', null] as const) {
+      const dataId = `save-race-id-${existing === null ? 'empty' : 'existing'}`;
+      const group = 'save-race-group';
+      const response = deferred<ConfigHttpResponse>();
+      const client = createClient(async () => await response.promise);
+      await client.ready();
+      const snapshot = (client as any)._client.snapshot;
+      const key = snapshotKey(dataId, group);
+      if (existing !== null) {
+        await snapshot.save(key, existing);
+      }
+
+      const originalSave = snapshot.save.bind(snapshot);
+      const originalSaveRecord = snapshot.saveSnapshotRecord.bind(snapshot);
+      const originalDelete = snapshot.delete.bind(snapshot);
+      const restored = deferred<void>();
+      mm(snapshot, 'save', async (snapshotFileKey: string, value: string) => {
+        await originalSave(snapshotFileKey, value);
+        if (snapshotFileKey === key) {
+          client.close();
+        }
+      });
+      mm(snapshot, 'saveSnapshotRecord', async (snapshotFileKey: string, record: any) => {
+        await originalSaveRecord(snapshotFileKey, record);
+        if (snapshotFileKey === key) {
+          restored.resolve();
+        }
+      });
+      mm(snapshot, 'delete', async (snapshotFileKey: string) => {
+        await originalDelete(snapshotFileKey);
+        if (snapshotFileKey === key) {
+          restored.resolve();
+        }
+      });
+
+      const pending = client.getConfig(dataId, group);
+      response.resolve({ status: 200, data: 'new-value', headers: {} });
+      await assert.rejects(pending, NacosConnectionError);
+      await restored.promise;
+      assert.strictEqual(await snapshot.get(key), existing);
+    }
+  });
+
+  it('LC-06: close during snapshot clear restores encoded and legacy snapshots', async () => {
+    const dataId = 'clear:race-id';
+    const group = 'clear:race-group';
+    const encodedKey = path.join(
+      'config',
+      'CURRENT_UNIT',
+      'default_tenant',
+      encodeURIComponent(group),
+      encodeURIComponent(dataId),
+    );
+    const legacyKey = path.join('config', 'CURRENT_UNIT', 'default_tenant', group, dataId);
+    const client = createClient(async () => ({ status: 404, data: '', headers: {} }));
+    await client.ready();
+    const snapshot = (client as any)._client.snapshot;
+    await snapshot.save(encodedKey, 'encoded-value');
+    await snapshot.save(legacyKey, 'legacy-value');
+
+    const originalDelete = snapshot.delete.bind(snapshot);
+    const originalSaveRecord = snapshot.saveSnapshotRecord.bind(snapshot);
+    const restored = deferred<void>();
+    const restoredKeys: string[] = [];
+    mm(snapshot, 'delete', async (snapshotFileKey: string) => {
+      await originalDelete(snapshotFileKey);
+      if (snapshotFileKey === encodedKey) {
+        client.close();
+      }
+    });
+    mm(snapshot, 'saveSnapshotRecord', async (snapshotFileKey: string, record: any) => {
+      await originalSaveRecord(snapshotFileKey, record);
+      restoredKeys.push(snapshotFileKey);
+      if (restoredKeys.includes(encodedKey) && restoredKeys.includes(legacyKey)) {
+        restored.resolve();
+      }
+    });
+
+    const pending = client.getConfig(dataId, group);
+    await assert.rejects(pending, NacosConnectionError);
+    await restored.promise;
+    assert.strictEqual(await snapshot.get(encodedKey), 'encoded-value');
+    assert.strictEqual(await snapshot.get(legacyKey), 'legacy-value');
+  });
+
+  it('LC-06: custom HTTP agents receive the shutdown signal and observe close', async () => {
+    const received: Array<Record<string, any>> = [];
+    class CustomHttpAgent {
+      constructor(options: Record<string, any>) {
+        received.push(options);
+      }
+      async request(): Promise<string | null> {
+        return null;
+      }
+    }
+    const client = createClient(async () => ({ status: 200, data: 'v', headers: {} }), {
+      httpAgent: CustomHttpAgent,
+    });
+    await client.ready();
+    assert.strictEqual(received.length, 1);
+    assert.strictEqual(received[0].shutdownSignal.stopped, false);
+    client.close();
+    assert.strictEqual(received[0].shutdownSignal.stopped, true);
+  });
+
   it('LC-06: close stops an in-flight failed getConfig without retry or snapshot fallback', async () => {
     const started = deferred<void>();
     const response = deferred<ConfigHttpResponse>();

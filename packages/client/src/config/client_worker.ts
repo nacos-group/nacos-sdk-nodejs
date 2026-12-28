@@ -24,6 +24,7 @@ import {
   IClientWorker,
   IConfiguration,
   ISnapshot,
+  SnapshotRecord,
   UnitOptions,
 } from './interface';
 import { LINE_SEPARATOR, WORD_SEPARATOR } from './const';
@@ -634,6 +635,14 @@ export class ClientWorker extends Base implements IClientWorker {
     return await this._track(this._readConfig(dataId, group, key));
   }
 
+  private async _restoreSnapshotRecord(key: string, record: SnapshotRecord | null): Promise<void> {
+    if (record === null) {
+      await this.snapshot.delete(key);
+      return;
+    }
+    await this.snapshot.saveSnapshotRecord(key, record);
+  }
+
   private async _readConfig(
     dataId: string,
     group: string,
@@ -654,8 +663,17 @@ export class ClientWorker extends Base implements IClientWorker {
       onServerError: (err) => this._error(err),
       clearSnapshot: async () => {
         // 同时清除 encoded 与 legacy 两种表示，避免 legacy 快照被 getSnapshot 迁回后复活已删除配置
+        const legacyKey = this.getSnapshotKeyLegacy(dataId, group);
+        const previousEncoded = await this.snapshot.getSnapshotRecord(snapshotKey);
+        const previousLegacy = await this.snapshot.getSnapshotRecord(legacyKey);
+        this._assertOpen();
         await this.snapshot.delete(snapshotKey);
-        await this.snapshot.delete(this.getSnapshotKeyLegacy(dataId, group));
+        await this.snapshot.delete(legacyKey);
+        if (this._isClosed()) {
+          await this._restoreSnapshotRecord(snapshotKey, previousEncoded);
+          await this._restoreSnapshotRecord(legacyKey, previousLegacy);
+          throw this._closedError();
+        }
       },
       isClosed: () => this._isClosed(),
       closedError: () => this._closedError(),

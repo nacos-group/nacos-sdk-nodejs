@@ -174,7 +174,10 @@ export class DataClient extends Base implements BaseClient {
 
       const CustomHttpAgent = this.configuration.get(ClientOptionKeys.HTTP_AGENT);
       this.httpAgent = CustomHttpAgent
-        ? new CustomHttpAgent({ configuration: this.configuration })
+        ? new CustomHttpAgent({
+            configuration: this.configuration,
+            shutdownSignal: this._shutdown,
+          })
         : new HttpAgent({
             configuration: this.configuration,
             shutdownSignal: this._shutdown,

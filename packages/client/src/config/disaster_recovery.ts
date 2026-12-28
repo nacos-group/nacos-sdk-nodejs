@@ -1,4 +1,4 @@
-import { ISnapshot } from './interface';
+import { ISnapshot, SnapshotRecord } from './interface';
 import { KeyedAsyncQueue } from './keyed_queue';
 
 /**
@@ -85,6 +85,17 @@ function assertOpen(hooks: DisasterRecoveryHooks): void {
  * - 服务端异常时回退本地快照，快照也没有才抛出原始错误；
  * - 服务端返回“配置不存在”（null）时删除本地快照，避免故障回退读到过期空内容。
  */
+async function restoreSnapshot(
+  hooks: DisasterRecoveryHooks,
+  previous: SnapshotRecord | null,
+): Promise<void> {
+  if (previous === null) {
+    await hooks.snapshot.delete(hooks.snapshotKey);
+    return;
+  }
+  await hooks.snapshot.saveSnapshotRecord(hooks.snapshotKey, previous);
+}
+
 export function readConfigWithFailover(hooks: DisasterRecoveryHooks): Promise<ConfigReadResult> {
   const { snapshotKey, snapshot } = hooks;
   // 整个 failover check → server fetch → fallback read → snapshot save/clear 流程
@@ -128,7 +139,15 @@ export function readConfigWithFailover(hooks: DisasterRecoveryHooks): Promise<Co
 
     // Persist the snapshot. Empty content is a valid value written as a zero-byte
     // file; only a confirmed missing config clears it via clearSnapshot above.
+    // A close can interleave with the snapshot write; restore the previous
+    // record in that case instead of leaving a late write behind.
+    const previous = await snapshot.getSnapshotRecord(snapshotKey);
+    assertOpen(hooks);
     await snapshot.save(snapshotKey, content || '');
+    if (hooks.isClosed?.()) {
+      await restoreSnapshot(hooks, previous);
+      throw createClosedError(hooks);
+    }
     assertOpen(hooks);
     return { content, source: 'server' as ConfigContentSource };
   });
