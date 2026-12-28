@@ -429,7 +429,9 @@ export class DataClient extends Base implements BaseClient {
   async publishToAllUnit(dataId: string, group: string, content: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content));
+    await Promise.all(
+      units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content)),
+    );
     return true;
   }
 
@@ -442,7 +444,7 @@ export class DataClient extends Base implements BaseClient {
   async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
     const units = await this.getAllUnits();
-    await units.map((unit) => this.getClient({ unit }).remove(dataId, group));
+    await Promise.all(units.map((unit) => this.getClient({ unit }).remove(dataId, group)));
     return true;
   }
 
