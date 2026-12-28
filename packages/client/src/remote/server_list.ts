@@ -69,7 +69,14 @@ export class ServerListProvider extends EventEmitter {
 
   /** Prefers a server that is still in the list. */
   prefer(server: string): boolean {
-    const index = this.servers.indexOf(server);
+    let index = this.servers.indexOf(server);
+    if (index < 0) {
+      const target = parseServerAddress(server);
+      index = this.servers.findIndex((item) => {
+        const candidate = parseServerAddress(item);
+        return candidate.host === target.host && candidate.port === target.port;
+      });
+    }
     if (index < 0) return false;
     this.index = index;
     return true;
