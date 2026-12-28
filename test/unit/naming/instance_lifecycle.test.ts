@@ -579,7 +579,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     assert.strictEqual(delegate['registry'].get(grouped), undefined);
   });
 
-  it('[NAM-73] strips a matching group prefix from the nested instance service name', async () => {
+  it('[NAM-76] strips a matching group prefix from the nested instance service name', async () => {
     const nested = new Instance({
       ip: '10.0.0.1',
       port: 8848,
@@ -594,7 +594,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     assert.strictEqual(nested.serviceName, grouped, 'the caller instance is not mutated');
   });
 
-  it('[NAM-73] rejects a nested instance service name whose group prefix does not match', async () => {
+  it('[NAM-76] rejects a nested instance service name whose group prefix does not match', async () => {
     transport.autoRespond = () => ok();
     const mismatched = (ip: string, groupName = 'OTHER_GROUP') =>
       new Instance({
@@ -625,7 +625,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     assert.strictEqual(httpCalls.length, 0);
   });
 
-  it('[NAM-73] sends the plain service name when the last instance is deregistered', async () => {
+  it('[NAM-76] sends the plain service name when the last instance is deregistered', async () => {
     const first = delegate.registerInstance(plain, instance('10.0.0.1'));
     await waitUntil(() => transport.requests.length === 1);
     transport.respond(0, ok());
@@ -643,7 +643,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     await removal;
   });
 
-  it('[NAM-73] strips matching prefixes from batch register and deregister instances', async () => {
+  it('[NAM-76] strips matching prefixes from batch register and deregister instances', async () => {
     const nested = (ip: string) => new Instance({ ip, port: 8848, serviceName: grouped });
     const registration = delegate.batchRegisterInstance(plain, [
       nested('10.0.0.1'),
@@ -691,7 +691,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     },
   ];
 
-  it('[NAM-73] keeps an SDK-owned copy for reconnect redo and removal', async () => {
+  it('[NAM-76] keeps an SDK-owned copy for reconnect redo and removal', async () => {
     for (const form of inputForms) {
       const svc = `unit.copy.single.${form.label}`;
       const key = `DEFAULT_GROUP@@${svc}`;
@@ -760,7 +760,7 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     }
   });
 
-  it('[NAM-73] keeps SDK-owned copies for batch register redo and removal', async () => {
+  it('[NAM-76] keeps SDK-owned copies for batch register redo and removal', async () => {
     for (const form of inputForms) {
       const svc = `unit.copy.batch.${form.label}`;
       const key = `DEFAULT_GROUP@@${svc}`;

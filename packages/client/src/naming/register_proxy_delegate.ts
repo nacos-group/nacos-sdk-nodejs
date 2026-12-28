@@ -434,7 +434,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
       throw new NacosValidationError('[NamingClientProxyDelegate] instance is required');
     }
     // The caller may mutate its object after this call; intent and redo must keep
-    // an SDK-owned copy, including mutable metadata (NAM-73).
+    // an SDK-owned copy, including mutable metadata (NAM-76).
     const instance = new Instance(value);
     const metadata = (value as InstanceOptions).metadata;
     if (metadata && typeof metadata === 'object') {

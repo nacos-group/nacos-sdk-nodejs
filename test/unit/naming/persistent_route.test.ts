@@ -298,7 +298,7 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     assert.strictEqual((transport as any).events.listenerCount('change'), 0);
   });
 
-  it('[NAM-73] strips a matching prefix from the persistent HTTP fallback instance', async () => {
+  it('[NAM-76] strips a matching prefix from the persistent HTTP fallback instance', async () => {
     const grouped = `DEFAULT_GROUP@@${plain}`;
     const nested = { ...persistent, serviceName: grouped };
     await delegate.registerInstance(plain, nested);
@@ -313,7 +313,7 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     assert.strictEqual(httpInstances[1].instance.serviceName, plain);
   });
 
-  it('[NAM-73] strips a matching prefix from the persistent gRPC instance', async () => {
+  it('[NAM-76] strips a matching prefix from the persistent gRPC instance', async () => {
     const grouped = `DEFAULT_GROUP@@${plain}`;
     transport.setAbility(PERSISTENT_ABILITY, true);
     const call = delegate.registerInstance(plain, { ...persistent, serviceName: grouped });
@@ -325,7 +325,7 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     await call;
   });
 
-  it('[NAM-73] rejects a mismatched prefix before choosing the persistent route', async () => {
+  it('[NAM-76] rejects a mismatched prefix before choosing the persistent route', async () => {
     const mismatched = { ...persistent, serviceName: `OTHER_GROUP@@${plain}` };
     transport.setAbility(PERSISTENT_ABILITY, true);
     transport.autoRespond = () => ok();
@@ -350,7 +350,7 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     assert.deepStrictEqual(httpCalls, []);
   });
 
-  it('[NAM-73] keeps an SDK-owned copy while the persistent HTTP fallback waits for readiness', async () => {
+  it('[NAM-76] keeps an SDK-owned copy while the persistent HTTP fallback waits for readiness', async () => {
     const forms = [
       { label: 'plain', serviceName: (svc: string) => svc, expected: (svc: string) => svc },
       {
@@ -438,7 +438,7 @@ describe('test/unit/naming/persistent_route.test.ts', () => {
     }
   });
 
-  it('[NAM-73] keeps an SDK-owned copy for the persistent gRPC instance', async () => {
+  it('[NAM-76] keeps an SDK-owned copy for the persistent gRPC instance', async () => {
     transport.setAbility(PERSISTENT_ABILITY, true);
     const svc = 'unit.persistent.grpc.copy';
     const caller = new Instance({
