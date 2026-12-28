@@ -35,15 +35,31 @@ import * as urllib from 'urllib';
 import { encodingParams, transformGBKToUTF8 } from './utils';
 import * as dns from 'dns';
 import { buildConfigAuthHeaders, resolveAliyunCredentialsAsync } from '../auth/config_auth';
+import { NacosConnectionError } from '../common/errors';
+import type { ShutdownSignal } from '../common/shutdown';
 
 export class HttpAgent {
-  options: { configuration: IConfiguration };
+  options: { configuration: IConfiguration; shutdownSignal?: ShutdownSignal };
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
   private debug = require('debug')(`${this.debugPrefix}:${process.pid}:http_agent`);
 
-  constructor(options: { configuration: IConfiguration }) {
+  constructor(options: { configuration: IConfiguration; shutdownSignal?: ShutdownSignal }) {
     this.options = options;
+  }
+
+  private _isClosed(): boolean {
+    return this.options.shutdownSignal?.stopped === true;
+  }
+
+  private _closedError(): NacosConnectionError {
+    return new NacosConnectionError('[HttpAgent] client is closed');
+  }
+
+  private _assertOpen(): void {
+    if (this._isClosed()) {
+      throw this._closedError();
+    }
   }
 
   get configuration(): IConfiguration {
@@ -123,6 +139,7 @@ export class HttpAgent {
     path: string,
     options: NonNullable<Parameters<ConfigHttpAgent['request']>[1]> = {},
   ): Promise<string | null> {
+    this._assertOpen();
     // 默认为当前单元
     const unit = options.unit || this.unit;
     const ts = String(Date.now());
@@ -152,6 +169,7 @@ export class HttpAgent {
       ).innerConfig.password;
     }
     const credentials = await resolveAliyunCredentialsAsync(this.configuration);
+    this._assertOpen();
 
     // 携带统一的头部信息
     Object.assign(headers, {
@@ -168,7 +186,9 @@ export class HttpAgent {
     }
 
     do {
+      this._assertOpen();
       const currentServer = await this.serverListMgr.getCurrentServerAddr(unit);
+      this._assertOpen();
       let url = this.getRequestUrl(currentServer) + `${path}`;
       this.debug('request unit: [%s] with url: %s', unit, url);
 
@@ -184,6 +204,7 @@ export class HttpAgent {
           secureProtocol: 'TLSv1_2_method',
           dataAsQueryString,
         });
+        this._assertOpen();
         this.debug('%s %s, got %s, body: %j', method, url, res.status, res.data);
         switch (res.status) {
           case HTTP_OK:
@@ -210,6 +231,9 @@ export class HttpAgent {
             break;
         }
       } catch (err) {
+        if (this._isClosed()) {
+          throw this._closedError();
+        }
         if ((err as HttpRequestError).code === dns.NOTFOUND) {
           throw err;
         }
@@ -219,9 +243,11 @@ export class HttpAgent {
         lastErr = err as HttpRequestError;
       }
 
+      this._assertOpen();
       await this.serverListMgr.updateCurrentServer(unit);
-    } while (Date.now() < endTime);
+    } while (!this._isClosed() && Date.now() < endTime);
 
+    this._assertOpen();
     throw lastErr;
   }
 

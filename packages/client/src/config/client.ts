@@ -43,7 +43,13 @@ import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
 import { ServerListProvider } from '../remote/server_list';
-import { NacosAuthError, NacosLoginResponseError, NacosUnsupportedError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosConnectionError,
+  NacosLoginResponseError,
+  NacosUnsupportedError,
+} from '../common/errors';
+import { createShutdownSignal, ShutdownSignal } from '../common/shutdown';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as path from 'path';
 
@@ -67,6 +73,7 @@ export class DataClient extends Base implements BaseClient {
     ((evt: { dataId: string; group: string; tenant?: string }) => void) | null;
   private _pipeline: ConfigPipeline | null;
   private _closed: boolean;
+  private _shutdown: ShutdownSignal;
   private _commonOptions: NormalizedCommonOptions;
 
   constructor(options: ClientOptions) {
@@ -90,6 +97,7 @@ export class DataClient extends Base implements BaseClient {
     this._grpcConfigChangedListener = null;
     this._pipeline = null;
     this._closed = false;
+    this._shutdown = createShutdownSignal();
 
     this.snapshot = this.getSnapshot();
     this.snapshot.on('error', (err) => this.throwError(err));
@@ -167,7 +175,10 @@ export class DataClient extends Base implements BaseClient {
       const CustomHttpAgent = this.configuration.get(ClientOptionKeys.HTTP_AGENT);
       this.httpAgent = CustomHttpAgent
         ? new CustomHttpAgent({ configuration: this.configuration })
-        : new HttpAgent({ configuration: this.configuration });
+        : new HttpAgent({
+            configuration: this.configuration,
+            shutdownSignal: this._shutdown,
+          });
 
       this.configuration.merge({
         snapshot: this.snapshot,
@@ -226,6 +237,7 @@ export class DataClient extends Base implements BaseClient {
     if (!this.serverMgr) {
       return 'gRPC';
     }
+    this._assertOpen();
     return await this.serverMgr.getCurrentUnit();
   }
 
@@ -237,6 +249,7 @@ export class DataClient extends Base implements BaseClient {
     if (!this.serverMgr) {
       return [];
     }
+    this._assertOpen();
     return await this.serverMgr.fetchUnitLists();
   }
 
@@ -270,6 +283,9 @@ export class DataClient extends Base implements BaseClient {
   unSubscribe(info: CommonInputOptions, listener?: ConfigListener): this {
     const { dataId, group } = info;
     checkParameters(dataId, group);
+    if (this._closed) {
+      return this;
+    }
 
     if (this._pipeline) {
       this._pipeline.unSubscribe(dataId, group, listener);
@@ -350,18 +366,24 @@ export class DataClient extends Base implements BaseClient {
     options?: UnitOptions,
   ): Promise<boolean> {
     checkParameters(dataId, group);
-    if (!casMd5) {
-      throw new Error(
-        '[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5',
-      );
-    }
     if (this._pipeline) {
+      if (!casMd5) {
+        throw new Error(
+          '[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5',
+        );
+      }
       return await this._pipeline.publishConfigCas(
         dataId,
         group,
         content,
         casMd5,
         options && options.type,
+      );
+    }
+    this._assertOpen();
+    if (!casMd5) {
+      throw new Error(
+        '[DataClient] publishConfigCas requires casMd5, use getConfig to fetch the current md5',
       );
     }
     const client = this.getClient(options);
@@ -493,6 +515,7 @@ export class DataClient extends Base implements BaseClient {
       return;
     }
     this._closed = true;
+    this._shutdown.stop();
     if (this._pipeline) {
       this._pipeline.close();
     }
@@ -518,6 +541,7 @@ export class DataClient extends Base implements BaseClient {
   protected getClient(
     options: { unit?: string; group?: string; dataId?: string } = {},
   ): IClientWorker {
+    this._assertOpen();
     if (!options.unit) {
       options.unit = CURRENT_UNIT;
     }
@@ -529,6 +553,7 @@ export class DataClient extends Base implements BaseClient {
           {},
           {
             configuration: this.configuration.attach({ unit }),
+            shutdownSignal: this._shutdown,
           },
         ),
       );
@@ -538,6 +563,16 @@ export class DataClient extends Base implements BaseClient {
       this.clients.set(unit, client);
     }
     return client;
+  }
+
+  private _closedError(): NacosConnectionError {
+    return new NacosConnectionError('[DataClient] client is closed');
+  }
+
+  private _assertOpen(): void {
+    if (this._closed) {
+      throw this._closedError();
+    }
   }
 
   /**
@@ -556,7 +591,10 @@ export class DataClient extends Base implements BaseClient {
    * 供其他包覆盖
    * @param options
    */
-  protected getClientWorker(options: { configuration: IConfiguration }): IClientWorker {
+  protected getClientWorker(options: {
+    configuration: IConfiguration;
+    shutdownSignal?: ShutdownSignal;
+  }): IClientWorker {
     return new ClientWorker(options);
   }
 

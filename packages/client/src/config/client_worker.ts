@@ -32,6 +32,8 @@ import * as path from 'path';
 import * as is from 'is-type-of';
 import type SdkBase from 'sdk-base';
 import { readConfigWithFailover, withSnapshotLock } from './disaster_recovery';
+import { NacosConnectionError } from '../common/errors';
+import type { ShutdownSignal } from '../common/shutdown';
 
 const Base: typeof SdkBase = require('sdk-base');
 const gather: <T>(
@@ -40,7 +42,6 @@ const gather: <T>(
 ) => Promise<
   ({ isError?: false; value: T } | { isError: true; error: unknown })[]
 > = require('co-gather');
-const { sleep } = require('mz-modules');
 
 interface Subscription {
   dataId: string;
@@ -56,6 +57,9 @@ export class ClientWorker extends Base implements IClientWorker {
   private isClose = false;
   private isLongPulling = false;
   private subscriptions = new Map<string, Subscription>();
+  private _shutdownSignal?: ShutdownSignal;
+  private _pending = new Set<(err: Error) => void>();
+  private _sleepers = new Map<ReturnType<typeof setTimeout>, () => void>();
   protected loggerDomain = 'Nacos';
   private debugPrefix = this.loggerDomain.toLowerCase();
   private debug = require('debug')(
@@ -73,12 +77,92 @@ export class ClientWorker extends Base implements IClientWorker {
   };
   protected listenerDataKey = 'Listening-Configs';
 
-  constructor(options: { configuration: IConfiguration }) {
+  constructor(options: { configuration: IConfiguration; shutdownSignal?: ShutdownSignal }) {
     super(options);
+    this._shutdownSignal = options.shutdownSignal;
     // 同一个key可能会被多次订阅，避免不必要的 `warning`
     this.setMaxListeners(100);
     this.ready(true);
     this.debug('client worker start');
+  }
+
+  private _isClosed(): boolean {
+    return this.isClose || this._shutdownSignal?.stopped === true;
+  }
+
+  private _closedError(): NacosConnectionError {
+    return new NacosConnectionError('[ClientWorker] client is closed');
+  }
+
+  private _assertOpen(): void {
+    if (this._isClosed()) {
+      throw this._closedError();
+    }
+  }
+
+  private _track<T>(promise: Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const onClose = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this._pending.delete(onClose);
+        reject(err);
+      };
+      this._pending.add(onClose);
+      promise.then(
+        (value) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          this._pending.delete(onClose);
+          if (this._isClosed()) {
+            reject(this._closedError());
+            return;
+          }
+          resolve(value);
+        },
+        (err) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          this._pending.delete(onClose);
+          reject(this._isClosed() ? this._closedError() : err);
+        },
+      );
+    });
+  }
+
+  private _sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (this._isClosed()) {
+        resolve();
+        return;
+      }
+      const sleeper: { handle?: ReturnType<typeof setTimeout> } = {};
+      const finish = () => {
+        if (sleeper.handle !== undefined) {
+          this._sleepers.delete(sleeper.handle);
+        }
+        resolve();
+      };
+      const handle = setTimeout(finish, ms);
+      sleeper.handle = handle;
+      handle.unref?.();
+      this._sleepers.set(handle, finish);
+    });
+  }
+
+  private _emitListener(key: string, content: string | null): void {
+    setImmediate(() => {
+      if (!this._isClosed()) {
+        this.emit(key, content);
+      }
+    });
   }
 
   get configuration(): IConfiguration {
@@ -110,12 +194,25 @@ export class ClientWorker extends Base implements IClientWorker {
   }
 
   close(): void {
+    if (this.isClose) {
+      return;
+    }
     this.debug(
       'client worker closing, isClose: %s, subscriptions count: %d',
       this.isClose,
       this.subscriptions.size,
     );
     this.isClose = true;
+    const closedError = this._closedError();
+    for (const reject of [...this._pending]) {
+      reject(closedError);
+    }
+    this._pending.clear();
+    for (const [handle, finish] of [...this._sleepers]) {
+      clearTimeout(handle);
+      finish();
+    }
+    this._sleepers.clear();
     this.removeAllListeners();
     this.subscriptions.clear();
     this.debug('client worker closed');
@@ -130,6 +227,9 @@ export class ClientWorker extends Base implements IClientWorker {
    */
   subscribe(info: CommonInputOptions, listener: ConfigListener): this {
     this.debug('calling subscribe, dataId: %s, group: %s', info.dataId, info.group);
+    if (this._isClosed()) {
+      return this;
+    }
     const { dataId, group } = info;
     const key = this.formatKey(info);
     this.on(key, listener);
@@ -147,13 +247,22 @@ export class ClientWorker extends Base implements IClientWorker {
       (async () => {
         try {
           await this.syncConfigs([item!]);
+          if (this._isClosed()) {
+            return;
+          }
           await this.startLongPulling();
         } catch (err) {
-          this._error(err);
+          if (!this._isClosed()) {
+            this._error(err);
+          }
         }
       })();
     } else if (!is.nullOrUndefined(item.md5)) {
-      process.nextTick(() => listener(item!.content));
+      process.nextTick(() => {
+        if (!this._isClosed()) {
+          listener(item!.content);
+        }
+      });
     }
     return this;
   }
@@ -166,7 +275,13 @@ export class ClientWorker extends Base implements IClientWorker {
   private async syncConfigs(list: CommonInputOptions[]): Promise<void> {
     const tasks = list.map(({ dataId, group }) => this.getConfig(dataId, group));
     const results = await gather(tasks, 5);
+    if (this._isClosed()) {
+      return;
+    }
     for (let i = 0, len = results.length; i < len; i++) {
+      if (this._isClosed()) {
+        return;
+      }
       const key = this.formatKey(list[i]);
       const item = this.subscriptions.get(key);
       const result = results[i];
@@ -194,7 +309,7 @@ export class ClientWorker extends Base implements IClientWorker {
         // 异步化，避免处理逻辑异常影响到 nacos 内部
         // 这里将获取的数据直接事件的方式返回给 subscribe 一开始监听的地方
         this.debug('get new data and callback to listener', item);
-        setImmediate(() => this.emit(key, content));
+        this._emitListener(key, content);
       }
     }
   }
@@ -206,38 +321,46 @@ export class ClientWorker extends Base implements IClientWorker {
    */
   private async startLongPulling(): Promise<void> {
     // 防止重入
-    if (this.isLongPulling) {
+    if (this._isClosed() || this.isLongPulling) {
       return;
     }
     this.isLongPulling = true;
 
     (async () => {
       try {
-        while (!this.isClose && this.subscriptions.size > 0) {
+        while (!this._isClosed() && this.subscriptions.size > 0) {
           try {
             await this.checkServerConfigInfo();
           } catch (err) {
+            if (this._isClosed()) {
+              break;
+            }
             (err as Error).name = `${this.loggerDomain}LongPullingError`;
             this._error(err);
-            await sleep(2000);
+            await this._sleep(2000);
           }
         }
-        this.isLongPulling = false;
       } catch (err) {
+        if (!this._isClosed()) {
+          this._error(err);
+        }
+      } finally {
         this.isLongPulling = false;
-        this._error(err);
       }
     })();
   }
 
   private async checkServerConfigInfo(): Promise<void> {
     this.debug('start to check update config list');
-    if (this.subscriptions.size === 0) {
+    if (this._isClosed() || this.subscriptions.size === 0) {
       return;
     }
 
     // 每轮先检查本地 failover 文件的创建/删除/变更（对齐 Java SDK checkLocalConfig）
     await this.checkLocalFailover();
+    if (this._isClosed()) {
+      return;
+    }
 
     const beginTime = Date.now();
     const tenant = this.namespace;
@@ -286,6 +409,9 @@ export class ClientWorker extends Base implements IClientWorker {
       },
       timeout: 40000, // 超时时间比longPullingTimeout稍大一点，避免主动超时异常
     });
+    if (this._isClosed()) {
+      return;
+    }
     this.debug('long pulling takes %ds', (Date.now() - beginTime) / 1000);
     const updateList = this.parseUpdateDataIdResponse(content);
     // 说明这个 id 列表有更新
@@ -302,7 +428,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @private
    */
   private async waitBeforeNextLocalCheck(): Promise<void> {
-    await sleep(2000);
+    await this._sleep(2000);
   }
 
   /**
@@ -314,8 +440,14 @@ export class ClientWorker extends Base implements IClientWorker {
    */
   private async checkLocalFailover(): Promise<void> {
     for (const [key, item] of this.subscriptions.entries()) {
+      if (this._isClosed()) {
+        return;
+      }
       const failoverKey = this.getSnapshotKeyEncoded(item.dataId, item.group);
       const mtime = await this.snapshot.getFailoverMtime(failoverKey);
+      if (this._isClosed()) {
+        return;
+      }
 
       if (mtime === null) {
         if (item.useFailover) {
@@ -332,6 +464,9 @@ export class ClientWorker extends Base implements IClientWorker {
 
       if (!item.useFailover || item.failoverVersion !== mtime) {
         const content = await this.snapshot.getFailover(failoverKey);
+        if (this._isClosed()) {
+          return;
+        }
         if (content === null) {
           continue;
         }
@@ -349,7 +484,7 @@ export class ClientWorker extends Base implements IClientWorker {
             item.group,
             md5,
           );
-          setImmediate(() => this.emit(key, content));
+          this._emitListener(key, content);
         }
       }
     }
@@ -385,6 +520,9 @@ export class ClientWorker extends Base implements IClientWorker {
    * @param {Function} listener - listener
    */
   unSubscribe(info: CommonInputOptions, listener?: ConfigListener): this {
+    if (this._isClosed()) {
+      return this;
+    }
     const key = this.formatKey(info);
     if (listener) {
       this.removeListener(key, listener);
@@ -405,8 +543,12 @@ export class ClientWorker extends Base implements IClientWorker {
    * @private
    */
   _error(err: unknown): void {
-    if (err) {
-      setImmediate(() => this.emit('error', err));
+    if (err && !this._isClosed()) {
+      setImmediate(() => {
+        if (!this._isClosed()) {
+          this.emit('error', err);
+        }
+      });
     }
   }
 
@@ -452,6 +594,7 @@ export class ClientWorker extends Base implements IClientWorker {
 
     // 1. Try encoded path first
     let content = await this.snapshot.get(encodedKey);
+    this._assertOpen();
     if (content !== null) {
       this.debug('got snapshot from encoded path: %s', encodedKey);
       return content;
@@ -459,6 +602,7 @@ export class ClientWorker extends Base implements IClientWorker {
 
     // 2. Fallback to legacy path
     content = await this.snapshot.get(legacyKey);
+    this._assertOpen();
     if (content !== null) {
       this.debug('got snapshot from legacy path: %s, migrating to encoded path', legacyKey);
 
@@ -469,6 +613,7 @@ export class ClientWorker extends Base implements IClientWorker {
       } catch (err) {
         this.debug('migration failed for key %s@%s: %s', dataId, group, (err as Error).message);
       }
+      this._assertOpen();
 
       return content;
     }
@@ -483,10 +628,19 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {String} value or null if config exists but is empty
    */
   async getConfig(dataId: string, group: string): Promise<string | null> {
+    this._assertOpen();
     this.debug('calling getConfig, dataId: %s, group: %s', dataId, group);
     const key = this.getSnapshotKeyEncoded(dataId, group);
+    return await this._track(this._readConfig(dataId, group, key));
+  }
+
+  private async _readConfig(
+    dataId: string,
+    group: string,
+    snapshotKey: string,
+  ): Promise<string | null> {
     const result = await readConfigWithFailover({
-      snapshotKey: key,
+      snapshotKey,
       snapshot: this.snapshot,
       fetchFromServer: () =>
         this.httpAgent.request(this.apiRoutePath.GET, {
@@ -500,9 +654,11 @@ export class ClientWorker extends Base implements IClientWorker {
       onServerError: (err) => this._error(err),
       clearSnapshot: async () => {
         // 同时清除 encoded 与 legacy 两种表示，避免 legacy 快照被 getSnapshot 迁回后复活已删除配置
-        await this.snapshot.delete(key);
+        await this.snapshot.delete(snapshotKey);
         await this.snapshot.delete(this.getSnapshotKeyLegacy(dataId, group));
       },
+      isClosed: () => this._isClosed(),
+      closedError: () => this._closedError(),
     });
     // ClientWorker.getConfig 对外仍只返回内容，容灾来源（server/snapshot）不对外暴露
     return result.content;
@@ -513,6 +669,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {Array} config
    */
   async getConfigs(): Promise<null> {
+    this._assertOpen();
     return null;
   }
 
@@ -527,6 +684,16 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {Boolean} success
    */
   async publishSingle(
+    dataId: string,
+    group: string,
+    content: string,
+    options?: UnitOptions,
+  ): Promise<boolean> {
+    this._assertOpen();
+    return await this._track(this._publishSingle(dataId, group, content, options));
+  }
+
+  private async _publishSingle(
     dataId: string,
     group: string,
     content: string,
@@ -552,6 +719,7 @@ export class ClientWorker extends Base implements IClientWorker {
       data,
       headers,
     });
+    this._assertOpen();
     return true;
   }
 
@@ -572,9 +740,13 @@ export class ClientWorker extends Base implements IClientWorker {
     casMd5: string,
     options?: UnitOptions,
   ): Promise<boolean> {
+    this._assertOpen();
     try {
       return await this.publishSingle(dataId, group, content, { ...options, casMd5 });
     } catch (err) {
+      if (this._isClosed()) {
+        throw this._closedError();
+      }
       // casMd5 与服务端当前 md5 不一致时：
       // - 部分版本服务端返回 409 Conflict
       // - Nacos 2.x 返回 500，body 为 "Cas publish fail, server md5 may have changed"
@@ -602,9 +774,15 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {Boolean} success
    */
   async remove(dataId: string, group: string): Promise<boolean> {
+    this._assertOpen();
+    return await this._track(this._remove(dataId, group));
+  }
+
+  private async _remove(dataId: string, group: string): Promise<boolean> {
     const encodedKey = this.getSnapshotKeyEncoded(dataId, group);
     // 与 getConfig 共用快照锁：远端 remove + 本地清理串行，避免在途 get 晚到后复活快照
     return await withSnapshotLock(this.snapshot, encodedKey, async () => {
+      this._assertOpen();
       await this.httpAgent.request(this.apiRoutePath.REMOVE, {
         method: 'DELETE',
         data: {
@@ -614,9 +792,12 @@ export class ClientWorker extends Base implements IClientWorker {
         },
         dataAsQueryString: true,
       });
+      this._assertOpen();
       // 同步清理本地快照（encoded + legacy），避免服务端已删除的配置残留在缓存里复活
       await this.snapshot.delete(this.getSnapshotKeyEncoded(dataId, group));
+      this._assertOpen();
       await this.snapshot.delete(this.getSnapshotKeyLegacy(dataId, group));
+      this._assertOpen();
       return true;
     });
   }
@@ -630,6 +811,7 @@ export class ClientWorker extends Base implements IClientWorker {
     datumId: string,
     content: string,
   ): Promise<boolean> {
+    this._assertOpen();
     return true;
   }
 
@@ -637,6 +819,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @deprecated This API is not implemented and will be removed in a future version
    */
   async removeAggr(dataId: string, group: string, datumId: string): Promise<null> {
+    this._assertOpen();
     return null;
   }
 
@@ -650,6 +833,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {Array} result
    */
   async batchGetConfig(dataIds: string[], group: string): Promise<null> {
+    this._assertOpen();
     return null;
   }
 
@@ -663,6 +847,7 @@ export class ClientWorker extends Base implements IClientWorker {
    * @return {Object} result
    */
   async batchQuery(dataIds: string[], group: string): Promise<null> {
+    this._assertOpen();
     return null;
   }
 

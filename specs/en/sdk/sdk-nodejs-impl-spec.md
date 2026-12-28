@@ -286,7 +286,11 @@ and is not brought to feature parity. New APIs reject with
 `NacosUnsupportedError` on HTTP.
 
 Failure semantics in section 6 apply to gRPC. HTTP keeps its 2.6.x behavior, and the
-migration guide lists the differences.
+migration guide lists the differences. The Node.js process lifecycle still applies
+to the legacy HTTP config worker: background timers use `unref()`, `close()` cancels
+them and rejects pending config reads and writes with `NacosConnectionError`, late
+responses cannot save or delete snapshots, notify listeners, retry, or emit errors,
+and calls after close reject while `subscribe` and `unSubscribe` are no-ops.
 
 ## 9. 3.0 Migration
 
