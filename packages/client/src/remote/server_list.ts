@@ -15,7 +15,10 @@ export interface ServerListProviderOptions {
 }
 
 async function defaultFetcher(url: string): Promise<string[]> {
-  const { data } = await urllib.request(url, { timeout: 3000, dataType: 'text' });
+  const { status, data } = await urllib.request(url, { timeout: 3000, dataType: 'text' });
+  if (status !== 200) {
+    throw new Error(`address server ${url} returned HTTP ${status}`);
+  }
   return String(data || '')
     .split('\n')
     .map((line) => line.trim())

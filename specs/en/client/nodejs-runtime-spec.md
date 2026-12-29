@@ -59,8 +59,9 @@ Normalization:
 - `contextPath` applies to HTTP calls, including login. It is not part of the gRPC
   target.
 
-A failed refresh keeps the previous list and goes to the `error` event. When a
-refresh removes the current server, the connection reconnects.
+A failed refresh keeps the previous list and goes to the `error` event. A non-200
+response from the address server is a failed refresh. When a refresh removes the
+current server, the connection reconnects.
 
 ## 3. Connection
 
@@ -140,15 +141,17 @@ response from an earlier connection.
 | `STARTING`, `UNHEALTHY` | Waits for `RUNNING` until the remaining budget is exhausted, then counts as a connection failure. |
 | `SHUTDOWN` | Rejects with `NacosConnectionError` without an attempt. |
 
-A request runs a bounded retry loop, following Java `RpcClient#request`:
+A request runs a bounded retry loop, following Java `RpcClient#request`. The `timeoutMs`
+argument passed to `request` or `requestWithEpoch` is both the per-attempt timeout and the
+retry deadline; when omitted it defaults to the configured `requestTimeout`.
 
 | Property | Value |
 | --- | --- |
 | Attempts | One initial attempt and up to three retries. |
-| Budget | `start + requestTimeout`, default 3000 ms. |
-| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `requestTimeout <= 0` disables the deadline check. |
+| Budget | `start + timeoutMs`, defaulting to the configured `requestTimeout` (3000 ms). |
+| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `timeoutMs <= 0` disables the deadline check. |
 | Retry trigger | Any failed attempt: connection unavailable, connection lost, no response, timeout, result unknown, or a protocol `ErrorResponse`. A normal typed response is not a retry trigger. |
-| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, requestTimeout / 3)`, and retries within the same budget. |
+| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, timeoutMs / 3)` for a request-triggered recovery (the configured `requestTimeout` for background recovery), and retries within the same budget. |
 
 An attempt failure does not decide the call. A later successful attempt may complete the
 call successfully. Once the call has finally failed, retaining intent or succeeding through
