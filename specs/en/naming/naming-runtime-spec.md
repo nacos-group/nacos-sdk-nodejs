@@ -37,6 +37,12 @@ Inside the SDK, a service is always identified by its grouped name,
 The server returns `name` and `groupName` separately. Every response and push is
 normalized to the grouped name before it reaches the cache.
 
+`ServiceInfo#getKey()` and `toString()` follow Java `ServiceInfo#getKey()`: when
+`groupName` is non-empty and `name` does not already contain `@@`, the key starts
+with the grouped name and appends the clusters when present. `ServiceInfo.fromKey()`
+therefore round-trips such keys. Static `ServiceInfo.getKey(name, clusters)` only
+joins the given name and clusters; it does not add a group.
+
 `master` caches a gRPC response under `svc` and reads it under `DEFAULT_GROUP@@svc`.
 That is why discovery with default parameters returns nothing.
 

@@ -114,6 +114,7 @@ These scenarios have no single public method. They cover behavior that every cal
 | Config sync and delivery | CFG-14, CFG-17, CFG-18, CFG-19, CFG-21, CFG-22, CFG-24, CFG-26, CFG-27, CFG-28, CFG-34, CFG-48, CFG-62, CFG-63, CFG-64, CFG-65, CFG-66, CFG-67, CFG-70, CFG-71, CFG-72, CFG-73, CFG-74, CFG-75 |
 | Encryption plugin | ENC-01, ENC-02, ENC-03, ENC-04, ENC-05, ENC-06, ENC-07, ENC-08, ENC-09 |
 | Naming cache | NAM-30, NAM-32 |
+| ServiceInfo model | NAM-73 |
 | Naming selection | NAM-03, NAM-71 |
 | Naming redo | NAM-50, NAM-51, NAM-52, NAM-53, NAM-54, NAM-56, NAM-59, NAM-60, NAM-61, NAM-63 |
 | Client isolation | ISO-01, ISO-02, ISO-03, ISO-04, ISO-05, ISO-06 |
@@ -181,7 +182,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/unit/naming/grpc_default_parameters.test.ts` | `test:unit` | NAM-01, NAM-02 | Grouped-name normalization without a server. |
 | `test/unit/naming/instance.test.ts` | `test:unit` | NAM-74 | Model behavior, including the default weight of `1` and preservation of an explicit `0`. |
 | `test/unit/naming/select_one_healthy_instance.test.ts` | `test:unit` | NAM-03 | Now runs on every PR and closes every client it creates. |
-| `test/unit/naming/service_info.test.ts` | `test:unit` | - | Model behavior. |
+| `test/unit/naming/service_info.test.ts` | `test:unit` | NAM-73 | Model behavior, including grouped `ServiceInfo.getKey()` and `fromKey()` round-trips. |
 | `test/unit/naming/util.test.ts` | `test:unit` | - | Helpers. |
 | `test/integration/grpc/grpc_config_proxy.test.ts` | `test:integration:grpc` | LC-02, CFG-01, CFG-02, CFG-11, AUTH-01 | Internal-transport regression against a real 3.x server, now on the `RpcClient` runtime. The public handshake/publish/read paths are covered by `config_handshake.test.ts`; subscribe/push remains here. |
 | `test/integration/grpc/grpc_proxy.test.ts` | `test:integration:grpc` | LC-02 | Internal-transport regression against a real 3.x server, now on the `RpcClient` runtime. Proxy-level register/query/push remains here; push callbacks receive decoded views and the test requires a later changed push instead of passing with no push. |
