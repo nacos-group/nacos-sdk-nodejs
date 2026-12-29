@@ -267,7 +267,7 @@ gRPC advantages over HTTP:
 
 | Option     | Type            | Default    | Description                                     |
 | ---------- | --------------- | ---------- | ----------------------------------------------- |
-| logger     | Object          | _required_ | Logger instance                                 |
+| logger     | Object          | `console`  | Logger instance                                 |
 | serverList | String/String[] | _required_ | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
 | namespace  | String          | `'public'` | Namespace ID                                    |
 | transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'`        |
