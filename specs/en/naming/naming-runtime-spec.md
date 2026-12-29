@@ -45,6 +45,10 @@ That is why discovery with default parameters returns nothing.
 Local validation runs before any intent is recorded. A rejected argument creates no redo
 record and sends no request.
 
+An instance `weight` defaults to `1` when omitted; an explicit value, including `0`, is
+preserved through the model, the wire request, and stored redo state, matching Java
+`Instance`.
+
 ### 2.1 Routing
 
 The `ephemeral` flag of the instance selects the route, for registration and deregistration

@@ -206,7 +206,7 @@ gRPC advantages over HTTP:
   - instance {Instance}
     - ip {String} IP of instance
     - port {Number} Port of instance
-    - [weight] {Number} weight of the instance, default is 1.0
+    - [weight] {Number} weight of the instance, default is 1.0; an explicit 0 is preserved
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
     - [metadata] {Object} Metadata of instance
