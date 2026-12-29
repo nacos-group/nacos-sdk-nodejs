@@ -80,7 +80,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-04 | Client version | `Nacos-Node-Client:v<version>` is sent. | U | beta | Runtime 3.1 | Covered |
 | CON-05 | Custom `contextPath` | Login uses it. | U | beta | Runtime 2 | Covered |
 | CON-06 | Custom `grpcPortOffset` | The gRPC target uses it. | U | beta | Runtime 2 | Covered |
-| CON-07 | `endpoint` refresh | A removed current server triggers reconnect. A failed refresh keeps the list. | U | beta | Runtime 2 | Covered |
+| CON-07 | `endpoint` refresh | A removed current server triggers reconnect. A failed refresh, including a non-200 address-server response, keeps the list. | U | beta | Runtime 2 | Covered |
 | CON-08 | `endpoint` and `serverAddr` set | `endpoint` wins. | U | beta | Runtime 2 | Covered |
 | CON-09 | Reconnect delay | Rotates servers, doubles to 60 seconds, and resets on success. | U | beta | Runtime 3.2 | Partial |
 | CON-10 | `ConnectResetRequest` | It is acknowledged, and a listed target named by `serverIp`/`serverPort` is tried first. | U | beta | Runtime 3.2 | Covered |
