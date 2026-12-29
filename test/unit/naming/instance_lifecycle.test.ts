@@ -158,6 +158,24 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
     assert.strictEqual(state().desired.get('10.0.0.1:8848').weight, 5);
   });
 
+  it('[NAM-74] preserves an explicit zero weight on the wire and in desired state', async () => {
+    const registration = delegate.registerInstance(
+      plain,
+      new Instance({
+        ip: '10.0.0.1',
+        port: 8848,
+        weight: 0,
+      }),
+    );
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'InstanceRequest');
+    assert.strictEqual(transport.requests[0].message.instance.weight, 0);
+    transport.respond(0, ok());
+    await registration;
+
+    assert.strictEqual(state().desired.get('10.0.0.1:8848').weight, 0);
+  });
+
   it('[NAM-13] batch registration replaces the set and an empty batch clears it', async () => {
     const initial = delegate.batchRegisterInstance(plain, [
       instance('10.0.0.1'),

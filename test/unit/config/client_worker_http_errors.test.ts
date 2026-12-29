@@ -15,6 +15,7 @@
  */
 
 import * as assert from 'assert';
+import * as crypto from 'crypto';
 import * as mm from 'mm';
 import { once } from 'events';
 import { ClientWorker } from '../../../packages/client/src/config/client_worker';
@@ -182,6 +183,36 @@ describe('HTTP-02: legacy ClientWorker controlled HTTP errors', () => {
     assert.strictEqual(requests[1].options.headers['Long-Pulling-Timeout'], '30000');
     assert([...timers.values()].some((timer) => timer.delay === 2000));
     client.unSubscribe(info);
+  });
+
+  it('HTTP-02: a listener request signs an empty config resource with the timestamp only', async () => {
+    const poll = deferred<any>();
+    const pollStarted = deferred<void>();
+    respond = async (options) => {
+      if (options.method === 'POST') {
+        pollStarted.resolve();
+        return poll.promise;
+      }
+      return { status: 200, data: 'initial value', headers: {} };
+    };
+    createClient({ accessKey: 'test-ak', secretKey: 'test-sk' });
+    const info = { dataId: 'poll-id', group: 'poll-group' };
+    client.subscribe(info, () => {
+      /* response inspection only */
+    });
+    await pollStarted.promise;
+
+    const listener = requests[1].options;
+    assert.strictEqual(listener.headers['Spas-AccessKey'], 'test-ak');
+    assert.strictEqual(listener.headers.timeStamp, String(now));
+    assert.strictEqual(
+      listener.headers['Spas-Signature'],
+      crypto.createHmac('sha1', 'test-sk').update(String(now)).digest('base64'),
+    );
+
+    client.unSubscribe(info);
+    poll.resolve({ status: 200, data: '', headers: {} });
+    await flush();
   });
 
   it('HTTP-02: sync timeout reports dataId and group without delivering a value', async () => {

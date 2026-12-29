@@ -251,19 +251,24 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
   it('acknowledges ConnectReset and ClientDetection', async () => {
     const { client, channel, codec } = createClient();
     await client.connect();
-    const resets: string[] = [];
-    client.on('connectReset', (body: { serverIp?: string }) => resets.push(body.serverIp || ''));
+    const resets: Array<[string, string]> = [];
+    client.on('connectReset', (body: { serverIp?: string; serverPort?: string }) =>
+      resets.push([body.serverIp || '', body.serverPort || '']),
+    );
 
     channel.stream.emit(
       'data',
-      codec.encode({ requestId: 'reset-1', serverIp: '10.0.0.2' }, 'ConnectResetRequest'),
+      codec.encode(
+        { requestId: 'reset-1', serverIp: '10.0.0.2', serverPort: '8848' },
+        'ConnectResetRequest',
+      ),
     );
     channel.stream.emit('data', codec.encode({ requestId: 'detect-1' }, 'ClientDetectionRequest'));
 
     const written = channel.stream.written.map((payload) => codec.decode(payload).type);
     assert(written.includes('ConnectResetResponse'));
     assert(written.includes('ClientDetectionResponse'));
-    assert.deepStrictEqual(resets, ['10.0.0.2']);
+    assert.deepStrictEqual(resets, [['10.0.0.2', '8848']]);
     client.close();
   });
 });

@@ -56,8 +56,9 @@ Normalization:
 - `contextPath` applies to HTTP calls, including login. It is not part of the gRPC
   target.
 
-A failed refresh keeps the previous list and goes to the `error` event. When a
-refresh removes the current server, the connection reconnects.
+A failed refresh keeps the previous list and goes to the `error` event. A non-200
+response from the address server is a failed refresh. When a refresh removes the
+current server, the connection reconnects.
 
 ## 3. Connection
 
@@ -103,8 +104,9 @@ A late `301` from an earlier connection must not reset its healthy replacement.
   keeps the current connection unless `301` selects a new server.
 - The delay starts at 1 second, doubles, and is capped at 60 seconds. It resets after
   a successful connection.
-- `ConnectResetRequest` is acknowledged. If it names a server that is in the current
-  list, that server is tried first.
+- `ConnectResetRequest` is acknowledged. A `serverIp` with a `serverPort` names
+  `<serverIp>:<serverPort>`; without `serverPort`, `serverIp` is used as given. If the
+  named server is in the current list, that server is tried first.
 - `ClientDetectionRequest` is acknowledged.
 
 Every connection is new to the server. Ability state does not carry over.
@@ -136,15 +138,17 @@ response from an earlier connection.
 | `STARTING`, `UNHEALTHY` | Waits for `RUNNING` until the remaining budget is exhausted, then counts as a connection failure. |
 | `SHUTDOWN` | Rejects with `NacosConnectionError` without an attempt. |
 
-A request runs a bounded retry loop, following Java `RpcClient#request`:
+A request runs a bounded retry loop, following Java `RpcClient#request`. The `timeoutMs`
+argument passed to `request` or `requestWithEpoch` is both the per-attempt timeout and the
+retry deadline; when omitted it defaults to the configured `requestTimeout`.
 
 | Property | Value |
 | --- | --- |
 | Attempts | One initial attempt and up to three retries. |
-| Budget | `start + requestTimeout`, default 3000 ms. |
-| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `requestTimeout <= 0` disables the deadline check. |
+| Budget | `start + timeoutMs`, defaulting to the configured `requestTimeout` (3000 ms). |
+| Deadline check | Before each attempt. Each attempt may use the full per-attempt timeout, so the total can exceed the budget. `timeoutMs <= 0` disables the deadline check. |
 | Retry trigger | Any failed attempt: connection unavailable, connection lost, no response, timeout, result unknown, or a protocol `ErrorResponse`. A normal typed response is not a retry trigger. |
-| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, requestTimeout / 3)`, and retries within the same budget. |
+| `301 UN_REGISTER` | Moves the connection to `UNHEALTHY`, selects the next server asynchronously, waits `min(100, timeoutMs / 3)` for a request-triggered recovery (the configured `requestTimeout` for background recovery), and retries within the same budget. |
 
 An attempt failure does not decide the call. A later successful attempt may complete the
 call successfully. Once the call has finally failed, retaining intent or succeeding through
@@ -255,6 +259,11 @@ gRPC must reach parity with what the HTTP path already supports in `aliyun_auth`
 including `ramRoleName` and the `alibabaCloud*` options. Otherwise, MSE users regress
 when they move to the default gRPC transport. 3.x has one implementation, shared by
 Config and Naming.
+
+For Config requests with neither a tenant nor a group (for example, a listener request
+without a namespace), the signature covers only the timestamp, matching Java
+`ConfigResourceInjector` and `SpasAdapter`. This rule applies to both the gRPC runtime
+and the frozen HTTP transport.
 
 ### 5.4 Startup
 

@@ -1,4 +1,6 @@
 import * as assert from 'assert';
+import * as http from 'http';
+import { AddressInfo } from 'net';
 import {
   ServerListProvider,
   EndpointFetcher,
@@ -40,6 +42,16 @@ describe('test/unit/remote/server_list.test.ts', () => {
     assert.strictEqual(provider.getCurrent(), 'b:8848');
     assert.strictEqual(provider.prefer('missing:8848'), false);
     assert.strictEqual(provider.getCurrent(), 'b:8848');
+  });
+
+  it('prefers a listed server by matching host and port', () => {
+    const common = normalizeCommonOptions({ serverAddr: 'a,b' });
+    const provider = new ServerListProvider({ common, logger });
+
+    assert.strictEqual(provider.prefer('b:8848'), true);
+    assert.strictEqual(provider.getCurrent(), 'b');
+    assert.strictEqual(provider.prefer('b:9848'), false);
+    assert.strictEqual(provider.getCurrent(), 'b');
   });
 
   it('applies grpcPortOffset and contextPath normalization', () => {
@@ -180,6 +192,35 @@ describe('test/unit/remote/server_list.test.ts', () => {
     assert.deepStrictEqual(reconnects, []);
     assert.deepStrictEqual(provider.getServers(), ['b:8848']);
     provider.close();
+  });
+
+  it('CON-07: rejects a non-200 endpoint response and keeps the previous list', async () => {
+    let status = 200;
+    let body = 'a:8848\n';
+    const server = http.createServer((_req, res) => {
+      res.statusCode = status;
+      res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const common = normalizeCommonOptions({ endpoint: `127.0.0.1:${port}` });
+    const provider = new ServerListProvider({ common, logger });
+    try {
+      await provider.refresh();
+      assert.deepStrictEqual(provider.getServers(), ['a:8848']);
+
+      status = 500;
+      body = 'b:8848\n';
+      const errors: Error[] = [];
+      provider.on('error', (err) => errors.push(err));
+      await provider.refresh();
+
+      assert.deepStrictEqual(provider.getServers(), ['a:8848']);
+      assert.strictEqual(errors.length, 1);
+    } finally {
+      provider.close();
+      server.close();
+    }
   });
 
   it('reconnects when the refresh applies before the caller moves on', async () => {
