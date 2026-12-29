@@ -58,7 +58,14 @@ export class ServiceInfo {
   }
 
   getKey(): string {
-    return ServiceInfo.getKey(this.name, this.clusters);
+    return ServiceInfo.getKey(this.getGroupedServiceName(), this.clusters);
+  }
+
+  private getGroupedServiceName(): string {
+    if (this.groupName && !this.name.includes(SPLITER)) {
+      return this.groupName + SPLITER + this.name;
+    }
+    return this.name;
   }
 
   toString(): string {
