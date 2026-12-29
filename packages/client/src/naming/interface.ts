@@ -96,8 +96,8 @@ export interface SubscribeInfo {
  * Fixes #109: added JSDoc comments for all options.
  */
 export interface NacosNamingClientOptions extends CommonClientOptions {
-  /** Logger instance (required) */
-  logger: NamingLogger;
+  /** Logger instance (default: console) */
+  logger?: NamingLogger;
   /** Nacos server address list, e.g. ['127.0.0.1:8848'] or ['http://127.0.0.1:8848'] */
   serverList?: string | string[];
   /** Nacos namespace (default: 'public') */

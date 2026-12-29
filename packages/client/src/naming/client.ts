@@ -81,8 +81,9 @@ export class NacosNamingClient extends Base {
 
   constructor(options: NacosNamingClientOptions);
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
-    assert(options.logger, '');
-    super(Object.assign({}, defaultOptions, options, { initMethod: '_init' }));
+    const logger = options.logger === undefined ? console : options.logger;
+    assert(logger, '');
+    super(Object.assign({}, defaultOptions, options, { logger, initMethod: '_init' }));
 
     // Default transport is 'grpc'
     this._transport = options.transport || 'grpc';
@@ -151,7 +152,7 @@ export class NacosNamingClient extends Base {
       const grpcProxy = new GrpcNamingProxy({
         transportClient: this._transportClient,
         namespace: options.namespace || 'public',
-        logger: options.logger,
+        logger: this.logger,
       });
       this._serverProxy = grpcProxy;
 
@@ -212,7 +213,7 @@ export class NacosNamingClient extends Base {
   }
 
   get logger(): NamingLogger {
-    return this.options.logger;
+    return this.options.logger || console;
   }
 
   async registerInstance(
