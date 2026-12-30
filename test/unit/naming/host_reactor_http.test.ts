@@ -19,6 +19,7 @@ import * as mm from 'mm';
 import { once } from 'events';
 import { HostReactor } from '../../../packages/client/src/naming/host_reactor';
 import { Host } from '../../../packages/client/src/naming/interface';
+import { NacosConnectionError } from '../../../packages/client/src/common/errors';
 
 const serviceName = 'DEFAULT_GROUP@@controlled.http.service';
 const clusters = 'NODEJS';
@@ -42,6 +43,18 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+interface FakeTimerHandle {
+  unrefed: boolean;
+  unref(): void;
+}
+
+function outcome<T>(promise: Promise<T>): Promise<{ value?: T; error?: unknown }> {
+  return promise.then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+}
+
 // HTTP keeps last-nonempty cache protection; these are not gRPC acceptance rules.
 // This internal suite supplements HTTP-01, whose full integration layer remains Partial.
 describe('HTTP-01: controlled legacy HostReactor behavior', () => {
@@ -49,7 +62,7 @@ describe('HTTP-01: controlled legacy HostReactor behavior', () => {
   let query: (...args: any[]) => Promise<string>;
   let requests: any[][];
   let errors: Error[];
-  let timers: Map<object, { delay: number; run: () => void }>;
+  let timers: Map<FakeTimerHandle, { delay: number; run: () => void }>;
   const logger = { info() {}, debug() {}, warn() {}, error() {} };
 
   beforeEach(async () => {
@@ -57,11 +70,16 @@ describe('HTTP-01: controlled legacy HostReactor behavior', () => {
     errors = [];
     timers = new Map();
     mm(global, 'setTimeout', (callback: () => void, delay: number) => {
-      const handle = {};
+      const handle: FakeTimerHandle = {
+        unrefed: false,
+        unref() {
+          this.unrefed = true;
+        },
+      };
       timers.set(handle, { delay, run: callback });
       return handle;
     });
-    mm(global, 'clearTimeout', (handle: object) => {
+    mm(global, 'clearTimeout', (handle: FakeTimerHandle) => {
       timers.delete(handle);
     });
     query = async () => {
@@ -259,6 +277,94 @@ describe('HTTP-01: controlled legacy HostReactor behavior', () => {
     reactor.processServiceJSON(view([first], 3));
     assert.strictEqual(deliveries.length, 2);
     assert.strictEqual(reactor.listenerCount(`${key}_changed`), 0);
+  });
+
+  it('LC-07: unrefs the cold-wait and HTTP polling timers', async () => {
+    const response = deferred<string>();
+    query = () => response.promise;
+    const firstRead = reactor.getServiceInfo(serviceName, clusters);
+    const secondRead = reactor.getServiceInfo(serviceName, clusters);
+
+    assert([...timers.values()].some((timer) => timer.delay === 30000));
+    assert(
+      [...timers.keys()].every((handle) => handle.unrefed),
+      'cold-wait timer must be unrefed',
+    );
+
+    response.resolve(view([first]));
+    await Promise.all([firstRead, secondRead]);
+    assert.deepStrictEqual(
+      [...timers.values()].map((timer) => timer.delay),
+      [1000],
+    );
+    assert(
+      [...timers.keys()].every((handle) => handle.unrefed),
+      'HTTP refresh timer must be unrefed',
+    );
+  });
+
+  it('LC-06: close during an in-flight cold read rejects waiters and clears timers', async () => {
+    const response = deferred<string>();
+    query = () => response.promise;
+    const firstRead = outcome(reactor.getServiceInfo(serviceName, clusters));
+    const secondRead = outcome(reactor.getServiceInfo(serviceName, clusters));
+
+    assert.deepStrictEqual(requests, [[serviceName, clusters, 0, false]]);
+    assert([...timers.values()].some((timer) => timer.delay === 30000));
+
+    await reactor.close();
+    const [first, second] = await Promise.all([firstRead, secondRead]);
+    assert(first.error instanceof NacosConnectionError);
+    assert(second.error instanceof NacosConnectionError);
+    assert.strictEqual(timers.size, 0);
+
+    response.resolve(view([first]));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(reactor.getServiceInfoMap, {});
+    assert.strictEqual(timers.size, 0);
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('LC-06: close rejects an in-flight direct HTTP query', async () => {
+    const response = deferred<string>();
+    query = () => response.promise;
+    const directRead = outcome(reactor.getServiceInfoDirectlyFromServer(serviceName, clusters));
+    await Promise.resolve();
+
+    await reactor.close();
+    const result = await directRead;
+    assert(result.error instanceof NacosConnectionError);
+    response.resolve(view([first]));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(reactor.getServiceInfoMap, {});
+    assert.deepStrictEqual(errors, []);
+  });
+
+  it('LC-06: after close, HTTP discovery and subscription reject or no-op', async () => {
+    await reactor.close();
+    const deliveries: Host[][] = [];
+    const info = { serviceName, clusters };
+    const listener = (hosts: Host[]) => deliveries.push(hosts);
+
+    reactor.subscribe(info, listener);
+    await assert.rejects(() => reactor.getServiceInfo(serviceName, clusters), NacosConnectionError);
+    await assert.rejects(
+      () => reactor.getServiceInfoDirectlyFromServer(serviceName, clusters),
+      NacosConnectionError,
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(requests, []);
+    assert.deepStrictEqual(deliveries, []);
+    assert.strictEqual(reactor.listenerCount(`${key}_changed`), 0);
+  });
+
+  it('LC-06: close cancels a pending cached HTTP listener delivery', async () => {
+    reactor.processServiceJSON(view([first]));
+    const deliveries: Host[][] = [];
+    reactor.subscribe({ serviceName, clusters }, (hosts: Host[]) => deliveries.push(hosts));
+    await reactor.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(deliveries, []);
   });
 
   it('HTTP-01: negative control catches suppressed later callbacks despite an updated cache', () => {

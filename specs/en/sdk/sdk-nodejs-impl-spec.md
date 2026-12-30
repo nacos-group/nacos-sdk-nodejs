@@ -288,7 +288,10 @@ and is not brought to feature parity. New APIs reject with
 `NacosUnsupportedError` on HTTP.
 
 Failure semantics in section 6 apply to gRPC. HTTP keeps its 2.6.x behavior, and the
-migration guide lists the differences.
+migration guide lists the differences. The HTTP naming discovery reactor's polling and
+cold-read wait timers still follow the Node.js process lifecycle rule: they call `unref()`
+and `close()` cancels them, rejects pending HTTP reads with `NacosConnectionError`, and
+suppresses late listener delivery or post-close subscription activity.
 
 ## 9. 3.0 Migration
 

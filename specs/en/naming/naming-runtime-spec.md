@@ -471,7 +471,10 @@ This also ends any pending removal. The HTTP fallback checks shutdown after cred
 resolution and before every send or retry, and cancels its endpoint refresh timer. The direct
 HTTP transport closes its `NamingProxy` on `close()` as well, cancelling the same endpoint
 refresh timer, as Java `NacosNamingService#shutDown` shuts down its client proxies. Work that
-has not been sent must reject rather than send after close.
+has not been sent must reject rather than send after close. The legacy HTTP discovery reactor
+unrefs its polling and cold-read wait timers; on close it cancels them, rejects pending cold
+or direct reads with `NacosConnectionError`, suppresses late listener delivery, and starts no
+new HTTP subscription or poll.
 
 ## 8. Required Behavior
 
