@@ -145,6 +145,11 @@ describe('test/unit/naming/public_close.test.ts', () => {
       () => current.getAllInstances(plain, 'DEFAULT_GROUP', '', false),
       /client is closed/,
     );
+    await assert.rejects(
+      () => current.getServerStatus(),
+      (error: unknown) =>
+        error instanceof NacosConnectionError && /client is closed/.test(error.message),
+    );
     current.subscribe({ serviceName: plain, groupName: 'DEFAULT_GROUP' }, (hosts) => {
       delivered.push(hosts);
     });
