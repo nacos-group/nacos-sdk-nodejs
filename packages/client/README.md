@@ -25,16 +25,19 @@ const { NacosConfigClient } = require('@nacos-group/client/config');
 
 The package root re-exports both clients. Subpaths:
 
-| Entry                        | Exports                                             |
-| ---------------------------- | --------------------------------------------------- |
-| `@nacos-group/client`        | Both clients, `Instance`, and `ServiceInfo`.        |
-| `@nacos-group/client/naming` | `NacosNamingClient`, `Instance`, and `ServiceInfo`. |
-| `@nacos-group/client/config` | `NacosConfigClient`.                                |
+| Entry                        | Exports                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `@nacos-group/client`        | Both clients, `Instance`, `ServiceInfo`, and config-filter exports including `ConfigEncryptionFilter`.  |
+| `@nacos-group/client/naming` | `NacosNamingClient`, `Instance`, and `ServiceInfo`.                                                     |
+| `@nacos-group/client/config` | `NacosConfigClient` and config-filter exports including `ConfigEncryptionFilter` and `AliyunKmsClient`. |
 
 Each entry also exports its public option, listener, and model types. Internal
 workers, proxies, reactors, snapshots, and transport/codec classes are not public
 exports. The rc bridges forward these same public entries without retaining
 historical internal names.
+
+Config encryption setup, supported formats, and limitations are described under
+[Config Encryption Filter (KMS)](https://github.com/nacos-group/nacos-sdk-nodejs#config-encryption-filter-kms).
 
 Requires Node.js >=18. See the repository README for
 [compatibility](https://github.com/nacos-group/nacos-sdk-nodejs#compatibility),

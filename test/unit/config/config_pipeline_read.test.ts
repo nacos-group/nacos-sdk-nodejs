@@ -98,6 +98,38 @@ describe('ConfigPipeline read path', () => {
     ]);
   });
 
+  it('CFG-04 / CFG-59: failover reads carry the paired encryptedDataKey to filters', async () => {
+    const { transport, snapshot, localReads, pipeline } = makePipeline();
+    snapshot.setFailover('g/d', 'F-cipher', 3);
+    snapshot.setFailoverDataKey('g/d', 'EDK-FAILOVER', 20);
+    const seen: Array<{ source?: string; content: string; encryptedDataKey?: string }> = [];
+    pipeline.addConfigFilter({
+      name: 'failover-decrypt',
+      order: 1,
+      onResponse: (ctx) => {
+        seen.push({
+          source: ctx.source,
+          content: ctx.content,
+          encryptedDataKey: ctx.encryptedDataKey,
+        });
+        ctx.content = `plain:${ctx.content}:${ctx.encryptedDataKey}`;
+      },
+    });
+    transport.autoRespond = () => ({ resultCode: 200, content: 'S' });
+
+    const result = await pipeline.getConfig('d', 'g');
+
+    assert.strictEqual(result, 'plain:F-cipher:EDK-FAILOVER');
+    assert.deepStrictEqual(seen, [
+      { source: 'failover', content: 'F-cipher', encryptedDataKey: 'EDK-FAILOVER' },
+    ]);
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.deepStrictEqual(localReads, [
+      { dataId: 'd', group: 'g', namespace: 'public', source: 'failover' },
+    ]);
+  });
+
   it('CFG-05: saves server content and encryptedDataKey as an atomic snapshot record', async () => {
     const { transport, snapshot, errors, localReads, pipeline } = makePipeline();
     transport.autoRespond = () => ({
@@ -295,6 +327,24 @@ describe('ConfigPipeline read path', () => {
     });
   });
 
+  it('CFG-59: getConfig rejects a failover read error without snapshot or server fallback', async () => {
+    const { transport, snapshot, localReads, errors, pipeline } = makePipeline();
+    await snapshot.save('g/d', 'SNAP');
+    const readError = Object.assign(new Error('EIO: failover unreadable'), {
+      name: 'FailoverReadError',
+    });
+    snapshot.getFailoverRecord = async () => {
+      throw readError;
+    };
+
+    await assert.rejects(pipeline.getConfig('d', 'g'), (error: unknown) => error === readError);
+
+    assert.strictEqual(transport.requests.length, 0);
+    assert.strictEqual(transport.autoRequests.length, 0);
+    assert.deepStrictEqual(localReads, []);
+    assert.deepStrictEqual(errors, []);
+  });
+
   it('CFG-43: reports the content source to filters for failover, server and snapshot reads', async () => {
     const { transport, snapshot, pipeline } = makePipeline();
     const sources: Array<string | undefined> = [];
@@ -378,6 +428,7 @@ describe('ConfigPipeline read path', () => {
       delete: snapshot.delete.bind(snapshot),
       getFailover: snapshot.getFailover.bind(snapshot),
       getFailoverMtime: snapshot.getFailoverMtime.bind(snapshot),
+      getFailoverRecord: snapshot.getFailoverRecord.bind(snapshot),
     };
     snapshot.get = async (key) => {
       snapshotCalls += 1;
@@ -406,6 +457,10 @@ describe('ConfigPipeline read path', () => {
     snapshot.getFailoverMtime = async (key) => {
       snapshotCalls += 1;
       return original.getFailoverMtime(key);
+    };
+    snapshot.getFailoverRecord = async (key) => {
+      snapshotCalls += 1;
+      return original.getFailoverRecord(key);
     };
     let filterCalls = 0;
     pipeline.addConfigFilter({

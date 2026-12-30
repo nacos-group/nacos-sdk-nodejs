@@ -47,15 +47,20 @@ Failover file ─────────┘
 | Fetch | Server queries, change pushes, listen requests, and probes. | Run filters, or call listeners. |
 | Cache | The current raw record per key, its source, and the snapshot and failover files. | Hold transformed content. |
 | Transform | Running the filter chain on a raw record. | Change cache state, or decide what to retry. |
-| Deliver | Per-listener progress, retries, and callbacks. | Query the server, or change the raw record. |
+| Deliver | Per-listener progress, retries, failed-callback retry payloads, and callbacks. | Query the server, change the raw record, or persist transformed content. |
 
 Two rules hold across the stages:
 
 - **Everything before Transform uses raw content.** Raw content is what the server stores,
   with its `encryptedDataKey` if there is one. Listen md5 values, snapshot files, and change
   detection all use raw content.
-- **Transformed content is never stored.** It exists only while one read or one
-  delivery attempt runs. It is not written to disk or kept on the cache entry.
+- **Transformed content is not cached or persisted.** It exists only while one read or
+  one delivery attempt runs. It is not written to disk, stored in the raw record, or
+  exposed by snapshots or failover files. A listener whose callback fails for the current
+  `version` retains the transformed value only as delivery retry state until that callback
+  succeeds, the listener is removed, the `version` changes, or the client closes. Retrying
+  that callback reuses the retained value without running filters again; a listener that
+  has not received the current version still goes through a new attempt.
 
 ## 3. State Per Key
 
@@ -153,6 +158,47 @@ Differences from Java:
   example to a newer query, a disconnect, or `close()`. The previous raw and sidecar pair is
   captured before the mutation and restored before the result is dropped, so a stale query
   never leaves a changed snapshot behind.
+- Failover content is read as a paired record too: the content file at
+  `<cacheDir>/failover/<key>`, and an optional raw `encryptedDataKey` file at
+  `<cacheDir>/encrypted-data-key/failover/<key>`, mirroring Java's failover data key
+  file. A missing key file means the record has no data key. Surrounding key whitespace
+  follows Java `Character.isWhitespace` semantics, so non-breaking spaces and a BOM are
+  key content rather than blank. The failover change token is derived from the actual
+  content and the trimmed optional data key, including key-file presence, not from
+  timestamps or mtimes. Adding, changing, removing, or fixing the key file is therefore a
+  failover change even when content and mtimes are unchanged.
+- A failover pair is read twice per attempt, with an optional generation manifest read
+  before and after. When content is absent and no manifest exists, the reader returns
+  `null` without reading a stale key file. The reader retries a bounded number of times
+  and accepts only a stable pair whose manifest, if present, is unchanged and matches the
+  content and key hashes. While a manifest is present, absent content, a content or key
+  change between reads, a changed manifest, or a manifest hash mismatch is retried and
+  never treated as an absent failover; if the pair does not stabilize, the read throws
+  `FailoverReadError` and returns no mixed version.
+- A non-`ENOENT` failover read error is retried and, if persistent, throws
+  `FailoverReadError` instead of treating the key as absent. An absent content file
+  (`ENOENT` or a non-file path) still returns `null` unless a manifest is present.
+  `getConfig` rejects on a failover read error and does not fall back to snapshot or
+  server. For a subscription, a failover read error reports the error for that entry,
+  preserves its delivered state, and fences it from server and snapshot fallback,
+  direct queries, listens, and pushes until a later stable read resolves to a record or
+  confirms absence. Entering that pending state suspends new deliveries, cancels the
+  retry timer, and aborts and invalidates any in-flight filter attempt while each
+  listener keeps its successful progress. When the same failover version becomes
+  readable again without a new failover push, any outstanding delivery is resumed. A
+  periodic check and a reconnect retry the pending read; a full-sync check leaves the
+  entry unchanged while the read is pending; unsubscribing or closing while waiting
+  stops delivery and clears timers; other entries continue to sync normally.
+- For strict pairing across two independent writes, a coordinated writer may publish an
+  optional generation manifest at `<cacheDir>/failover-generation/<key>`. The manifest is
+  a JSON object with marker `__nacos_failover_generation_v1__: 1`, `contentHash` (SHA-256
+  of the raw content UTF-8), and `encryptedDataKeyHash` (SHA-256 of the trimmed key UTF-8
+  or `null` when absent or blank). The writer writes both files in either order and
+  atomically replaces the manifest last. While the manifest is present, a paused partial
+  update or a mismatched pair is rejected or retried until the files and manifest agree.
+  The legacy two-file layout without a manifest remains compatible: a double read catches
+  updates that complete during the read, but cannot strictly fence a paused uncoordinated
+  writer that leaves a stable mixed pair between writes.
 - The file layout stays compatible with 2.6.x, so existing snapshot and failover files
   remain valid. 2.6.x wrote an empty file for a missing config, so such a file reads as
   empty content until the next successful query.
@@ -166,10 +212,10 @@ defines what Config does with those signals.
 | Trigger | Action |
 | --- | --- |
 | Disconnect | Mark every entry not consistent with the server, clear its listen md5, and invalidate in-flight listen and query results from the old connection. |
-| Connect | Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover, with their current `md5`, unless the transport is disconnected. |
-| Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
-| Periodic check, every 5 seconds | Check failover files. Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
-| Full sync, every 3 minutes | Query entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
+| Connect | Retry pending failover reads first. Query entries whose effective record is unknown or whose failover recovery is pending directly. Send a batch listen for the other entries not using failover or fenced by a pending failover read, with their current `md5`, unless the transport is disconnected. |
+| Connect or periodic check, effective record unknown or failover recovery pending | Query the entry directly, unless a pending failover read fences the entry. A listen cannot reveal the value when the entry has no `md5` to compare, and failover recovery needs a direct server result. |
+| Periodic check, every 5 seconds | Check failover files. A failover read failure reports the error for that entry, preserves its delivered state, and fences it from server fallback and sync; the next check retries the read until it resolves to a record or absence. Query other entries with unknown records or pending failover recovery directly; send a batch listen for the other entries that are not consistent. |
+| Full sync, every 3 minutes | Leave entries fenced by a pending failover read unchanged. Query other entries with unknown records or pending failover recovery directly; send a batch listen for the other entries not using failover. |
 | `ConfigChangeNotifyRequest` | Ignore a push from an old connection epoch or after `close()`; it has no pipeline effect and is not forwarded as a public `configChanged` event. Otherwise mark the entry not consistent and query it. A push carries identity, not content. |
 | `changedConfigs` in a listen response | Query each changed entry whose listen response is still current. |
 | Listen request fails | Leave entries not consistent when the failure is still current. The periodic check retries. |
@@ -322,7 +368,7 @@ being rebuilt.
 | Outcome | `deliveredMd5` | Next step |
 | --- | --- | --- |
 | Callback returned, or its `Promise` fulfilled | Set to the delivered `md5` | None |
-| Callback threw, or its `Promise` rejected | Unchanged | Goes to `error`. The listener stays due and is retried. |
+| Callback threw, or its `Promise` rejected | Unchanged | Goes to `error`. The listener stays due and is retried with the same transformed value for this `version` without running filters again. |
 | Retryable filter failure | Unchanged | Goes to `error`. Retried for the same `version`. |
 | Non-retryable filter failure | Unchanged | Goes to `error`. Retried only when `version` changes. |
 | Dropped as out of date | Unchanged | The current `version` has its own attempt. |
@@ -346,12 +392,21 @@ scheduled. It exists while any listener is due and has no callback in progress, 
 callback or filter failure.
 
 - The delay starts at 1 second, doubles, and is capped at 60 seconds.
-- A retry runs a new attempt for the current `version`, and calls only the listeners that
-  are due at that moment, including listeners added since the failure.
+- A retry calls the listeners that are due at that moment. A listener whose callback failed
+  for the current `version` reuses the transformed value retained from that failed
+  delivery, so the filter does not run again for it. Any due listener without such a
+  retained value, such as one added since the failure or one whose filter attempt failed,
+  needs a new attempt for the current `version`. When both kinds are due, the retained
+  callbacks are retried and one new attempt runs for the rest.
+- A callback failure alone never starts a new filter attempt, so a callback that keeps
+  failing cannot cause repeated filter or KMS `Decrypt` calls.
 - New content, deletion, and failover transitions commit a new `version`. That replaces the
-  pending work and resets the delay. Nothing older is retried.
-- Removing one listener leaves the retry in place for the others.
-- Removing the last listener, or calling `close()`, cancels it.
+  pending work, discards retained callback payloads, and resets the delay. Nothing older is
+  retried.
+- Removing one listener leaves the retry in place for the others, and discards that
+  listener's retained callback payload.
+- Removing the last listener, or calling `close()`, cancels it and discards retained
+  payloads.
 
 Java has no separate retry. Its listen loop calls `checkListenerMd5` about every 5 seconds,
 and that calls every listener that is still due. Node.js reaches the same success point, but
@@ -383,6 +438,7 @@ record is then delivered by the Delivery Rule.
 | Situation when the entry is created | Effective record | Filter | First callback | `localRead` |
 | --- | --- | --- | --- | --- |
 | Failover file exists | Failover content | Runs | Once, with the failover content | Emitted |
+| Failover read fails | Unknown; fenced from snapshot and server fallback until a later read resolves | Does not run | Not called; the failure goes to `error` | Not emitted |
 | No failover, server returns a value or an empty string | The server value | Runs | Once, with that value | Not emitted |
 | No failover, server confirms the config is missing | `null` | Does not run | Once, with `null` | Not emitted |
 | No failover, network fails, snapshot present | The snapshot | Runs | Once, with the snapshot | Emitted |
@@ -444,9 +500,10 @@ any encryption plugin, its formats, or its provider. It gives every encryption f
 guarantees:
 
 - **One record.** Content and an optional `encryptedDataKey` travel and persist together, from
-  every source. A reader never pairs them across versions, as section 5 requires. The raw
-  snapshot file stores content only; the sidecar carries the content and data key pair, so
-  raw content is never parsed as metadata.
+  every source, including a failover content file and its separate data key file. A reader
+  never pairs them across versions, as section 5 requires. The raw snapshot file stores
+  content only; the sidecar carries the content and data key pair, so raw content is never
+  parsed as metadata.
 - **Raw state.** Listen md5 values and snapshots use the raw content.
 - **Opaque metadata.** The pipeline never infers plaintext, chooses an algorithm, rejects a
   record, or skips filters because of the source, the `dataId`, or a missing
@@ -483,7 +540,8 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Removing one listener during a retry | Others still recover. | 9.3, 10 |
 | Removing the last listener, or `close()`, during a retry | Timers are cleared and late results are silent. | 10 |
 | Unsubscribe and subscribe again during a filter call | The new subscription gets the value exactly once. | 3, 10 |
-| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, and the pipeline rejects none of them by itself. | 11 |
+| Records with and without `encryptedDataKey`, from each source | The filter receives each record unchanged, including a failover record with its data key file, and the pipeline rejects none of them by itself. | 11 |
+| Failover read fails for an entry | The error is reported, its delivered state is preserved, and it is not replaced by snapshot or server data or processed by queries, listens, or pushes until a later read resolves; other entries continue. | 5, 6 |
 | Content and `encryptedDataKey` saved, then read from the snapshot | They come back as the same pair, and deleting or directly saving raw content keeps the pair consistent. | 5, 11 |
 | Raw content that looks like snapshot metadata | Stored and served unchanged; legacy raw 2.6.x snapshot files remain raw content. | 5 |
 | Stale listen response after a newer query failure | Cannot restore consistency, clear the listen md5, or start a query. | 6 |
@@ -494,14 +552,15 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Snapshot save or delete from a superseded query, disconnect, or close | Restores the previous raw and sidecar pair before dropping the result. | 5, 6 |
 | Public `configChanged` observer throws | Observer failure is reported through `error`; the push is still acknowledged and delivered. | 6 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
-| Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
-| Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. | 9.2, 9.3 |
+| Two listeners, one rejects once, no new publish | The failed one receives the value on a retry without the filter running again. The other is not called again. | 9.2, 9.3 |
+| Same, with the filter failing first | Both receive the value once the filter recovers, and each exactly once. The callback retry after recovery does not run the filter again. | 9.2, 9.3 |
+| Filter succeeds, then one listener rejects; another listener joins before the retry | The failed listener's retry reuses its transformed value, while the new listener runs a new attempt. | 9.3 |
 | Same, newer value before the retry | The failed listener receives only the newer value. | 9.1, 9.3 |
 | Same, config deleted before the retry | The failed listener receives `null`. | 9.3, 9.6 |
 | Same, failover appears before the retry | The failed listener receives `F`. | 7, 9.3 |
 | Same, failed listener removed before the retry | It is not called again, and the other listener is unaffected. | 9.3, 10 |
 | Same, `close()` before the retry | No callback. Timers are cleared. | 10 |
-| Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again. | 9.3 |
+| Listener fails every time | Retried with a delay capped at 60 seconds. Other listeners are not called again, and callback retries do not run the filter again. | 9.3 |
 | Callback never settles | Not called again while pending. One `error` after 60 seconds. Others are unaffected. | 9.4 |
 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | 9.4, 10 |
 | Disconnect, config changes, reconnect | The listener receives the change. | 6 |

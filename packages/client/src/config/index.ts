@@ -43,6 +43,21 @@ export type {
   ConfigResponseDecoder,
 } from './interface';
 export type { ConfigFilter, ConfigFilterContext } from './config_filter';
+export {
+  AliyunKmsClient,
+  CipherDataKeyMissingError,
+  ConfigEncryptionError,
+  ConfigEncryptionFilter,
+} from './config_encryption_filter';
+export type {
+  ConfigEncryptionFilterOptions,
+  IKmsClient,
+  KmsCallOptions,
+  KmsClientFactory,
+  KmsDataKey,
+  KmsKeyDescription,
+  KmsKeyMetadata,
+} from './config_encryption_filter';
 
 interface ConfigClientRuntime extends EventEmitter {
   options: ClientOptions;
