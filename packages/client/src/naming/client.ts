@@ -58,7 +58,11 @@ import {
 import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
-import { NacosUnsupportedError } from '../common/errors';
+import {
+  NacosConnectionError,
+  NacosUnsupportedError,
+  NacosValidationError,
+} from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import { createShutdownSignal, ShutdownSignal } from '../common/shutdown';
 
@@ -81,8 +85,9 @@ export class NacosNamingClient extends Base {
 
   constructor(options: NacosNamingClientOptions);
   constructor(options: NacosNamingClientOptions = {} as NacosNamingClientOptions) {
-    assert(options.logger, '');
-    super(Object.assign({}, defaultOptions, options, { initMethod: '_init' }));
+    const logger = options.logger === undefined ? console : options.logger;
+    assert(logger, '');
+    super(Object.assign({}, defaultOptions, options, { logger, initMethod: '_init' }));
 
     // Default transport is 'grpc'
     this._transport = options.transport || 'grpc';
@@ -151,7 +156,7 @@ export class NacosNamingClient extends Base {
       const grpcProxy = new GrpcNamingProxy({
         transportClient: this._transportClient,
         namespace: options.namespace || 'public',
-        logger: options.logger,
+        logger: this.logger,
       });
       this._serverProxy = grpcProxy;
 
@@ -212,7 +217,7 @@ export class NacosNamingClient extends Base {
   }
 
   get logger(): NamingLogger {
-    return this.options.logger;
+    return this.options.logger || console;
   }
 
   async registerInstance(
@@ -303,6 +308,9 @@ export class NacosNamingClient extends Base {
     subscribe: boolean = true,
   ): Promise<Host[]> {
     let serviceInfo: ServiceInfo | null | undefined;
+    if (this._transport === 'grpc') {
+      this.assertService(serviceName, groupName);
+    }
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -324,6 +332,9 @@ export class NacosNamingClient extends Base {
     subscribe: boolean = true,
   ): Promise<Host[]> {
     let serviceInfo: ServiceInfo | null | undefined;
+    if (this._transport === 'grpc') {
+      this.assertService(serviceName, groupName);
+    }
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -339,6 +350,15 @@ export class NacosNamingClient extends Base {
     return this.filterClusters(serviceInfo.hosts, clusters).filter((host: Host) => {
       return host.healthy === healthy && host.enabled && host.weight > 0;
     });
+  }
+
+  private assertService(serviceName: string, groupName: string): void {
+    if (typeof serviceName !== 'string' || serviceName.trim().length === 0) {
+      throw new NacosValidationError('[NacosNamingClient] serviceName is required');
+    }
+    if (typeof groupName !== 'string' || groupName.trim().length === 0) {
+      throw new NacosValidationError('[NacosNamingClient] groupName must be a non-empty string');
+    }
   }
 
   /** gRPC caches one all-cluster view, so cluster filters apply locally. */
@@ -364,6 +384,9 @@ export class NacosNamingClient extends Base {
   }
 
   async getServerStatus(): Promise<'UP' | 'DOWN'> {
+    if (this._shutdown.stopped) {
+      throw new NacosConnectionError('[NacosNamingClient] client is closed');
+    }
     const isHealthy = await this._serverProxy.serverHealthy();
     return isHealthy ? 'UP' : 'DOWN';
   }
@@ -373,6 +396,12 @@ export class NacosNamingClient extends Base {
       info = {
         serviceName: info,
       };
+    }
+    if (this._transport === 'grpc') {
+      this.assertService(
+        info.serviceName,
+        info.groupName === undefined ? DEFAULT_GROUP : info.groupName,
+      );
     }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
@@ -390,6 +419,12 @@ export class NacosNamingClient extends Base {
       info = {
         serviceName: info,
       };
+    }
+    if (this._transport === 'grpc') {
+      this.assertService(
+        info.serviceName,
+        info.groupName === undefined ? DEFAULT_GROUP : info.groupName,
+      );
     }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
@@ -418,6 +453,7 @@ export class NacosNamingClient extends Base {
       await this._delegate.close();
     } else {
       await this._hostReactor.close();
+      await this._serverProxy.close();
     }
     if (this._connection) {
       this._connection.close();

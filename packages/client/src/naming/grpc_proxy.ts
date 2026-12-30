@@ -304,12 +304,7 @@ export class GrpcNamingProxy extends Base implements NamingTransport {
   }
 
   async serverHealthy(): Promise<boolean> {
-    try {
-      const response = await this._transportClient.request({}, 'ServerCheckRequest');
-      return !!(response && response.connectionId);
-    } catch (_err) {
-      return false;
-    }
+    return this._transportClient.isConnected();
   }
 
   async getServiceList(
