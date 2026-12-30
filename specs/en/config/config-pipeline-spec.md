@@ -287,6 +287,11 @@ Rules:
 
 Delivery runs for an entry whenever a listener is due.
 
+`subscribe` requires a function `listener`. A missing or non-function listener throws
+`NacosValidationError` before any entry, request, or listener state changes. Java
+`CacheData.addListener` rejects a null listener with `IllegalArgumentException`; Node.js reports
+the invalid argument through the SDK validation error instead. This applies to both transports.
+
 1. Take the effective record and its `version`. Abort any attempt for an older
    `version`.
 2. Run `onResponse` once for this attempt.
@@ -505,6 +510,7 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Callback never settles | Not called again while pending. One `error` after 60 seconds. Others are unaffected. | 9.4 |
 | Callback settles after unsubscribe and subscribe again | Its outcome does not advance the new subscription. | 9.4, 10 |
 | Disconnect, config changes, reconnect | The listener receives the change. | 6 |
+| `subscribe` with a missing or non-function listener | `NacosValidationError`; no entry, request, listener state, or timer is created. | 9 |
 | Snapshot write fails, then the server is down | The previous complete record is used. | 5 |
 | Server returns empty content, then is down after a restart | The empty string is served from the snapshot. | 4, 5 |
 | Config changes between `''` and missing | Each change is delivered, as `''` and `null`. | 3, 9.6 |

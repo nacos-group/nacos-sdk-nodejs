@@ -17,6 +17,7 @@
 
 import { DataClient } from './client';
 import { checkParameters } from './utils';
+import { NacosValidationError } from '../common/errors';
 import type {
   BaseClient,
   ClientOptions,
@@ -135,6 +136,9 @@ export class NacosConfigClient extends Base implements BaseClient {
   subscribe(reg: CommonInputOptions, listener: ConfigListener): this {
     const { dataId, group } = reg;
     checkParameters(dataId, group);
+    if (typeof listener !== 'function') {
+      throw new NacosValidationError('[NacosConfigClient] listener must be a function');
+    }
     this._client.subscribe(reg, listener);
     return this;
   }

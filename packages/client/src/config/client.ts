@@ -43,7 +43,12 @@ import { GrpcClient } from '../remote/grpc_client';
 import { RpcClient } from '../remote/rpc_client';
 import { RpcTransportClient } from '../remote/rpc_transport_client';
 import { ServerListProvider } from '../remote/server_list';
-import { NacosAuthError, NacosLoginResponseError, NacosUnsupportedError } from '../common/errors';
+import {
+  NacosAuthError,
+  NacosLoginResponseError,
+  NacosUnsupportedError,
+  NacosValidationError,
+} from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import * as path from 'path';
 
@@ -252,6 +257,9 @@ export class DataClient extends Base implements BaseClient {
   subscribe(info: CommonInputOptions, listener: ConfigListener): this {
     const { dataId, group } = info;
     checkParameters(dataId, group);
+    if (typeof listener !== 'function') {
+      throw new NacosValidationError('[NacosConfigClient] listener must be a function');
+    }
     // 已关闭：subscribe 直接 no-op，不新增订阅、不发起查询或 listen 请求、不注册定时器
     if (this._closed) {
       return this;
