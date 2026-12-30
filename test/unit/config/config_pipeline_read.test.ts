@@ -16,17 +16,24 @@
  */
 
 import * as assert from 'assert';
+import * as path from 'path';
 import { ConfigFilter } from '../../../packages/client/src/config/config_filter';
 import {
   ConfigPipeline,
   LocalReadInfo,
   rawContentMd5,
 } from '../../../packages/client/src/config/config_pipeline';
+import { Snapshot } from '../../../packages/client/src/config/snapshot';
 import { GrpcConfigProxy } from '../../../packages/client/src/config/grpc_config_proxy';
 import { NacosAuthError, NacosConnectionError } from '../../../packages/client/src/common/errors';
 import { ControlledConfigTransport } from '../../support/config_controlled_transport';
+import { createDefaultConfiguration } from '../../support/config';
 import { FakeClock, flush } from '../../support/fake_clock';
 import { MemorySnapshot } from '../../support/memory_snapshot';
+const mm = require('mm');
+const nodeFs = require('fs');
+const diskFs = require('mz/fs');
+const { rimraf } = require('mz-modules');
 
 const noop = { info() {}, warn() {}, error() {} };
 
@@ -53,6 +60,7 @@ interface FixtureOptions {
   namespace?: string;
   snapshotKey?: (dataId: string, group: string) => string;
   clock?: FakeClock;
+  onLocalRead?: (info: LocalReadInfo) => void;
 }
 
 function makePipeline(options: FixtureOptions = {}) {
@@ -71,7 +79,7 @@ function makePipeline(options: FixtureOptions = {}) {
     namespace,
     snapshotKey: options.snapshotKey ?? ((dataId, group) => `${group}/${dataId}`),
     onError: (error) => errors.push(error),
-    onLocalRead: (info) => localReads.push(info),
+    onLocalRead: options.onLocalRead ?? ((info) => localReads.push(info)),
     logger: noop,
     timers: clock,
   });
@@ -137,6 +145,68 @@ describe('ConfigPipeline read path', () => {
     assert.strictEqual(result, null);
     assert.strictEqual(snapshot.snapshots.has('g/d'), false);
     assert.strictEqual(filterCalls, 0);
+  });
+
+  it('CFG-76: a confirmed deletion resolves null while a rolled-back snapshot remains for a later offline client', async () => {
+    const cacheDir = path.join(__dirname, '.cache-delete-rollback');
+    await rimraf(cacheDir);
+    const configuration = createDefaultConfiguration({ cacheDir });
+    const diskSnapshot = new Snapshot({ configuration });
+    await diskSnapshot.ready();
+    try {
+      await diskSnapshot.saveSnapshotRecord('g/d', {
+        content: 'A',
+        encryptedDataKey: 'KA',
+      });
+      const rawPath = (
+        diskSnapshot as unknown as { getSnapshotFile(key: string): string }
+      ).getSnapshotFile('g/d');
+      const sidecarPath = (
+        diskSnapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+      ).getEncryptedDataKeySnapshotFile('g/d');
+      const { transport, pipeline } = makePipeline({
+        snapshot: diskSnapshot as unknown as MemorySnapshot,
+      });
+      transport.autoRespond = () => ({ resultCode: 500, errorCode: 300, message: 'not exist' });
+      let snapshotError: unknown;
+      const onError = (err: unknown) => {
+        snapshotError = err;
+      };
+      diskSnapshot.on('error', onError);
+      const originalUnlink = nodeFs.unlink;
+      mm(nodeFs, 'unlink', (filepath: string, callback: (err?: Error | null) => void) => {
+        if (String(filepath) === sidecarPath) {
+          const err = new Error('sidecar delete failed') as NodeJS.ErrnoException;
+          err.code = 'EACCES';
+          callback(err);
+          return;
+        }
+        originalUnlink.call(nodeFs, filepath, callback);
+      });
+      let result: string | null;
+      try {
+        result = await pipeline.getConfig('d', 'g');
+      } finally {
+        mm.restore();
+        diskSnapshot.off('error', onError);
+      }
+
+      assert.strictEqual(result, null, 'the server-confirmed deletion resolves null');
+      assert(snapshotError instanceof Error);
+      assert.strictEqual(snapshotError.name, 'SnapshotDeleteError');
+      assert.strictEqual((snapshotError as NodeJS.ErrnoException).code, 'EACCES');
+      assert.strictEqual(await diskFs.readFile(rawPath, 'utf8'), 'A');
+
+      const fresh = new Snapshot({
+        configuration: createDefaultConfiguration({ cacheDir }),
+      });
+      assert.deepStrictEqual(await fresh.getSnapshotRecord('g/d'), {
+        content: 'A',
+        encryptedDataKey: 'KA',
+      });
+    } finally {
+      await rimraf(cacheDir);
+    }
   });
 
   it('CFG-07: falls back to the snapshot on query failure and reports the error', async () => {
@@ -363,6 +433,36 @@ describe('ConfigPipeline read path', () => {
     server = new NacosConnectionError('down');
     assert.strictEqual(await pipeline.getConfig('d', 'g'), 'v1');
     assert.strictEqual(localReads[localReads.length - 1].source, 'snapshot');
+  });
+
+  it('CFG-78: stops a throwing localRead observer from failing snapshot fallback', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { transport, snapshot, errors, pipeline } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    await snapshot.save('g/d', 'cached');
+    const connectionError = new NacosConnectionError('down');
+    transport.autoRespond = () => {
+      throw connectionError;
+    };
+
+    assert.strictEqual(await pipeline.getConfig('d', 'g'), 'cached');
+    assert.deepStrictEqual(errors, [connectionError, observerFailure]);
+  });
+
+  it('CFG-78: stops a throwing localRead observer from rejecting failover reads', async () => {
+    const observerFailure = new Error('localRead observer failed');
+    const { snapshot, errors, pipeline } = makePipeline({
+      onLocalRead: () => {
+        throw observerFailure;
+      },
+    });
+    snapshot.setFailover('g/d', 'F');
+
+    assert.strictEqual(await pipeline.getConfig('d', 'g'), 'F');
+    assert.deepStrictEqual(errors, [observerFailure]);
   });
 
   it('LC-06: getConfig and remove reject after close without snapshot, proxy, filter or local-read work', async () => {

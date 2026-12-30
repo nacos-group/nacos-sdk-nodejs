@@ -242,6 +242,127 @@ describe('test/snapshot.test.ts', () => {
       });
     });
 
+    it('CFG-76: restores the paired raw and sidecar files when deleting either one fails', async () => {
+      const nodeFs = require('fs');
+      for (const target of ['raw', 'sidecar'] as const) {
+        const key = `delete-rollback-${target}`;
+        await snapshot.saveSnapshotRecord(key, {
+          content: 'ciphertext-v1',
+          encryptedDataKey: 'edk-v1',
+        });
+        const rawPath = (
+          snapshot as unknown as { getSnapshotFile(key: string): string }
+        ).getSnapshotFile(key);
+        const sidecarPath = (
+          snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+        ).getEncryptedDataKeySnapshotFile(key);
+        const failingPath = target === 'raw' ? rawPath : sidecarPath;
+        const originalUnlink = nodeFs.unlink;
+        mm(nodeFs, 'unlink', (filepath: string, callback: (err?: Error | null) => void) => {
+          if (String(filepath) === failingPath) {
+            const err = new Error(`${target} delete failed`) as NodeJS.ErrnoException;
+            err.code = 'EACCES';
+            callback(err);
+            return;
+          }
+          originalUnlink.call(nodeFs, filepath, callback);
+        });
+        const errors: unknown[] = [];
+        const onError = (err: unknown) => errors.push(err);
+        snapshot.on('error', onError);
+        try {
+          await snapshot.delete(key);
+        } finally {
+          snapshot.off('error', onError);
+          mm.restore();
+        }
+
+        assert.strictEqual(errors.length, 1);
+        const error = errors[0] as Error & { key?: string };
+        assert.strictEqual(error.name, 'SnapshotDeleteError');
+        assert.strictEqual(error.key, key);
+        assert.strictEqual(await fs.exists(rawPath), true);
+        assert.strictEqual(await fs.exists(sidecarPath), true);
+        assert.strictEqual(await fs.readFile(rawPath, 'utf8'), 'ciphertext-v1');
+        assert.deepStrictEqual(await snapshot.getSnapshotRecord(key), {
+          content: 'ciphertext-v1',
+          encryptedDataKey: 'edk-v1',
+        });
+      }
+    });
+
+    it('CFG-77: reports sidecar filesystem errors instead of treating them as missing', async () => {
+      const key = 'sidecar-read-eloop';
+      await snapshot.saveSnapshotRecord(key, {
+        content: 'ciphertext-v1',
+        encryptedDataKey: 'edk-v1',
+      });
+      const sidecarPath = (
+        snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+      ).getEncryptedDataKeySnapshotFile(key);
+      await fs.unlink(sidecarPath);
+      await fs.symlink(sidecarPath, sidecarPath);
+      const errors: unknown[] = [];
+      const onError = (err: unknown) => errors.push(err);
+      snapshot.on('error', onError);
+      let record;
+      try {
+        record = await snapshot.getSnapshotRecord(key);
+      } finally {
+        snapshot.off('error', onError);
+        await fs.unlink(sidecarPath);
+      }
+
+      assert.deepStrictEqual(record, { content: 'ciphertext-v1' });
+      assert.strictEqual(errors.length, 1);
+      const error = errors[0] as NodeJS.ErrnoException;
+      assert.strictEqual(error.name, 'SnapshotReadError');
+      assert.strictEqual(error.code, 'ELOOP');
+    });
+
+    it('CFG-77: reports raw filesystem errors instead of treating them as missing', async () => {
+      const key = 'raw-read-eloop';
+      await snapshot.save(key, 'raw-value');
+      const rawPath = (
+        snapshot as unknown as { getSnapshotFile(key: string): string }
+      ).getSnapshotFile(key);
+      await fs.unlink(rawPath);
+      await fs.symlink(rawPath, rawPath);
+      const errors: unknown[] = [];
+      const onError = (err: unknown) => errors.push(err);
+      snapshot.on('error', onError);
+      let value;
+      try {
+        value = await snapshot.get(key);
+      } finally {
+        snapshot.off('error', onError);
+        await fs.unlink(rawPath);
+      }
+
+      assert.strictEqual(value, null);
+      assert.strictEqual(errors.length, 1);
+      const error = errors[0] as NodeJS.ErrnoException;
+      assert.strictEqual(error.name, 'SnapshotReadError');
+      assert.strictEqual(error.code, 'ELOOP');
+    });
+
+    it('CFG-77: keeps a missing sidecar silent and falls back to the raw snapshot', async () => {
+      const key = 'sidecar-missing';
+      await snapshot.save(key, 'raw-value');
+      const errors: unknown[] = [];
+      const onError = (err: unknown) => errors.push(err);
+      snapshot.on('error', onError);
+      let record;
+      try {
+        record = await snapshot.getSnapshotRecord(key);
+      } finally {
+        snapshot.off('error', onError);
+      }
+
+      assert.deepStrictEqual(record, { content: 'raw-value' });
+      assert.deepStrictEqual(errors, []);
+    });
+
     it('CFG-34: rolls raw content back when the sidecar write fails partway', async () => {
       const key = 'rollback';
       await snapshot.saveSnapshotRecord(key, { content: 'v1', encryptedDataKey: 'edk-v1' });
@@ -267,6 +388,204 @@ describe('test/snapshot.test.ts', () => {
         content: 'v1',
         encryptedDataKey: 'edk-v1',
       });
+    });
+
+    it('CFG-79: aborts deletion before changing either file when a backup cannot be read', async () => {
+      for (const target of ['raw', 'sidecar'] as const) {
+        const key = `delete-backup-unreadable-${target}`;
+        await snapshot.saveSnapshotRecord(key, {
+          content: 'ciphertext-v1',
+          encryptedDataKey: 'edk-v1',
+        });
+        const rawPath = (
+          snapshot as unknown as { getSnapshotFile(key: string): string }
+        ).getSnapshotFile(key);
+        const sidecarPath = (
+          snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+        ).getEncryptedDataKeySnapshotFile(key);
+        const failingPath = target === 'raw' ? rawPath : sidecarPath;
+        const originalReadFile = fs.readFile.bind(fs);
+        mm(fs, 'readFile', async (filepath: string, encoding?: string) => {
+          if (String(filepath) === failingPath) {
+            const err = new Error(`${target} backup read failed`) as NodeJS.ErrnoException;
+            err.code = 'EIO';
+            throw err;
+          }
+          return originalReadFile(filepath, encoding);
+        });
+        const errors: unknown[] = [];
+        const onError = (err: unknown) => errors.push(err);
+        snapshot.on('error', onError);
+        try {
+          await snapshot.delete(key);
+        } finally {
+          snapshot.off('error', onError);
+          mm.restore();
+        }
+
+        assert.strictEqual(errors.length, 1);
+        const error = errors[0] as NodeJS.ErrnoException & { key?: string };
+        assert.strictEqual(error.name, 'SnapshotDeleteError');
+        assert.strictEqual(error.key, key);
+        assert.strictEqual(error.code, 'EIO');
+        assert.strictEqual(await fs.readFile(rawPath, 'utf8'), 'ciphertext-v1');
+        assert.strictEqual(await fs.exists(sidecarPath), true);
+
+        const fresh = new Snapshot({
+          configuration: createDefaultConfiguration({ cacheDir }),
+        });
+        assert.deepStrictEqual(await fresh.getSnapshotRecord(key), {
+          content: 'ciphertext-v1',
+          encryptedDataKey: 'edk-v1',
+        });
+      }
+    });
+
+    it('CFG-80: marks a snapshot pair unusable when deletion rollback fails', async () => {
+      const key = 'delete-rollback-unrecoverable';
+      await snapshot.saveSnapshotRecord(key, {
+        content: 'ciphertext-v1',
+        encryptedDataKey: 'edk-v1',
+      });
+      const rawPath = (
+        snapshot as unknown as { getSnapshotFile(key: string): string }
+      ).getSnapshotFile(key);
+      const sidecarPath = (
+        snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+      ).getEncryptedDataKeySnapshotFile(key);
+      const nodeFs = require('fs');
+      const originalUnlink = nodeFs.unlink;
+      mm(nodeFs, 'unlink', (filepath: string, callback: (err?: Error | null) => void) => {
+        if (String(filepath) === sidecarPath) {
+          const err = new Error('sidecar delete failed') as NodeJS.ErrnoException;
+          err.code = 'EACCES';
+          callback(err);
+          return;
+        }
+        originalUnlink.call(nodeFs, filepath, callback);
+      });
+      const originalRename = fs.rename.bind(fs);
+      mm(fs, 'rename', async (from: string, to: string) => {
+        if (String(to) === rawPath) {
+          const err = new Error('raw restore failed') as NodeJS.ErrnoException;
+          err.code = 'EIO';
+          throw err;
+        }
+        return originalRename(from, to);
+      });
+      const errors: unknown[] = [];
+      const onError = (err: unknown) => errors.push(err);
+      snapshot.on('error', onError);
+      try {
+        await snapshot.delete(key);
+      } finally {
+        snapshot.off('error', onError);
+        mm.restore();
+      }
+
+      const deleteErrors = errors as Array<NodeJS.ErrnoException & { key?: string }>;
+      assert.strictEqual(deleteErrors.length, 2);
+      assert(deleteErrors.every((err) => err.name === 'SnapshotDeleteError' && err.key === key));
+      assert.deepStrictEqual(
+        deleteErrors.map((err) => err.code),
+        ['EIO', 'EACCES'],
+      );
+      assert.strictEqual(await fs.exists(rawPath), false);
+      assert.strictEqual(await fs.exists(sidecarPath), true);
+
+      const fresh = new Snapshot({
+        configuration: createDefaultConfiguration({ cacheDir }),
+      });
+      const freshErrors: unknown[] = [];
+      fresh.on('error', (err: unknown) => freshErrors.push(err));
+      const record = await fresh.getSnapshotRecord(key);
+      assert.strictEqual(record, null);
+      assert.strictEqual(freshErrors.length, 1);
+      const readError = freshErrors[0] as Error;
+      assert.strictEqual(readError.name, 'SnapshotReadError');
+      assert.match(readError.message, /Incomplete snapshot pair/);
+    });
+
+    it('CFG-80: never falls back to raw data when a failed save rollback leaves a broken pair', async () => {
+      const key = 'save-rollback-unrecoverable';
+      await snapshot.saveSnapshotRecord(key, {
+        content: 'ciphertext-v1',
+        encryptedDataKey: 'edk-v1',
+      });
+      const rawPath = (
+        snapshot as unknown as { getSnapshotFile(key: string): string }
+      ).getSnapshotFile(key);
+      const sidecarPath = (
+        snapshot as unknown as { getEncryptedDataKeySnapshotFile(key: string): string }
+      ).getEncryptedDataKeySnapshotFile(key);
+      const originalWriteFile = fs.writeFile.bind(fs);
+      let sidecarWrites = 0;
+      mm(fs, 'writeFile', async (filepath: string, value: unknown) => {
+        if (String(filepath).startsWith(sidecarPath)) {
+          sidecarWrites += 1;
+          if (sidecarWrites === 1) {
+            const err = new Error('sidecar write failed') as NodeJS.ErrnoException;
+            err.code = 'ENOSPC';
+            throw err;
+          }
+        }
+        return originalWriteFile(filepath, value);
+      });
+      const originalRename = fs.rename.bind(fs);
+      let rawRenames = 0;
+      mm(fs, 'rename', async (from: string, to: string) => {
+        if (String(to) === rawPath) {
+          rawRenames += 1;
+          if (rawRenames === 2) {
+            const err = new Error('raw restore failed') as NodeJS.ErrnoException;
+            err.code = 'EIO';
+            throw err;
+          }
+        }
+        return originalRename(from, to);
+      });
+      const errors: unknown[] = [];
+      const onError = (err: unknown) => errors.push(err);
+      snapshot.on('error', onError);
+      try {
+        await snapshot.saveSnapshotRecord(key, {
+          content: 'ciphertext-v2',
+          encryptedDataKey: 'edk-v2',
+        });
+      } finally {
+        snapshot.off('error', onError);
+        mm.restore();
+      }
+
+      const writeErrors = errors as Array<NodeJS.ErrnoException & { key?: string }>;
+      assert.strictEqual(writeErrors.length, 2);
+      assert(writeErrors.every((err) => err.name === 'SnapshotWriteError' && err.key === key));
+      assert.deepStrictEqual(
+        writeErrors.map((err) => err.code),
+        ['ENOSPC', 'EIO'],
+      );
+      assert.strictEqual(await fs.readFile(rawPath, 'utf8'), 'ciphertext-v2');
+      assert.strictEqual(await fs.exists(sidecarPath), true);
+
+      const fresh = new Snapshot({
+        configuration: createDefaultConfiguration({ cacheDir }),
+      });
+      const freshErrors: unknown[] = [];
+      fresh.on('error', (err: unknown) => freshErrors.push(err));
+      const record = await fresh.getSnapshotRecord(key);
+      assert.strictEqual(record, null, 'raw ciphertext must not be exposed as a legacy snapshot');
+      assert.strictEqual(freshErrors.length, 1);
+      const readError = freshErrors[0] as Error;
+      assert.strictEqual(readError.name, 'SnapshotReadError');
+      assert.match(readError.message, /Incomplete snapshot pair/);
+
+      assert.strictEqual(
+        await fresh.get(key),
+        null,
+        'legacy Snapshot.get must not expose the surviving raw file',
+      );
+      assert.strictEqual(freshErrors.length, 2);
+      assert.match((freshErrors[1] as Error).message, /Incomplete snapshot pair/);
     });
   });
 });

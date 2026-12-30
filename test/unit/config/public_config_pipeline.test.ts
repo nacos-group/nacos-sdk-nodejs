@@ -55,6 +55,15 @@ async function makeTempCacheDir(): Promise<string> {
   return await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-public-pipeline-'));
 }
 
+async function waitUntil(check: () => boolean, timeout = 1000): Promise<void> {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`condition not met within ${timeout}ms`);
+}
+
 async function createGrpcClient(cacheDir: string): Promise<NacosConfigClient> {
   mm(RpcClient.prototype, 'connect', async () => {});
   const client = new NacosConfigClient({
@@ -97,6 +106,62 @@ describe('public config client pipeline wiring', () => {
           source: 'failover',
         },
       ]);
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('CFG-78: a throwing localRead observer does not reject a failover getConfig', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const dataClient = dataClientOf(client);
+      const key = dataClient._getSnapshotKey('local-read-error', 'DEFAULT_GROUP');
+      const failoverFile = path.join(cacheDir, 'failover', key);
+      await fs.mkdir(path.dirname(failoverFile), { recursive: true });
+      await fs.writeFile(failoverFile, 'emergency=value');
+      const observerFailure = new Error('localRead observer failed');
+      const errors: unknown[] = [];
+      client.on('error', (err) => errors.push(err));
+      client.on('localRead', () => {
+        throw observerFailure;
+      });
+
+      const content = await client.getConfig('local-read-error', 'DEFAULT_GROUP');
+
+      assert.strictEqual(content, 'emergency=value');
+      await waitUntil(() => errors.includes(observerFailure));
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it('CFG-78: a throwing localRead observer does not block failover-seeded first delivery', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const dataClient = dataClientOf(client);
+      const key = dataClient._getSnapshotKey('local-read-subscribe', 'DEFAULT_GROUP');
+      const failoverFile = path.join(cacheDir, 'failover', key);
+      await fs.mkdir(path.dirname(failoverFile), { recursive: true });
+      await fs.writeFile(failoverFile, 'emergency=value');
+      const observerFailure = new Error('localRead observer failed');
+      const errors: unknown[] = [];
+      client.on('error', (err) => errors.push(err));
+      client.on('localRead', () => {
+        throw observerFailure;
+      });
+      const deliveries: Array<string | null> = [];
+      client.subscribe({ dataId: 'local-read-subscribe', group: 'DEFAULT_GROUP' }, (content) => {
+        deliveries.push(content);
+      });
+
+      await waitUntil(() => deliveries.length === 1);
+
+      assert.deepStrictEqual(deliveries, ['emergency=value']);
+      await waitUntil(() => errors.includes(observerFailure));
     } finally {
       client.close();
       await fs.rm(cacheDir, { recursive: true, force: true });

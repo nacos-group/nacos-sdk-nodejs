@@ -1335,7 +1335,12 @@ export class ConfigPipeline {
   }
 
   private _emitLocalRead(dataId: string, group: string, source: 'failover' | 'snapshot'): void {
-    this._onLocalRead({ dataId, group, namespace: this._namespace, source });
+    try {
+      this._onLocalRead({ dataId, group, namespace: this._namespace, source });
+    } catch (error) {
+      // Observer failures are reported through error instead of failing reads or seeding.
+      this._reportError(error);
+    }
   }
 
   private async _transformResponse(input: {

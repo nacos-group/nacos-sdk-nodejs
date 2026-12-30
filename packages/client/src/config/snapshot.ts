@@ -21,7 +21,12 @@ import {
   SnapShotData,
   SnapshotRecord,
 } from './interface';
-import { encodeSnapshotRecord, decodeSnapshotRecord } from './snapshot_record';
+import {
+  encodeSnapshotRecord,
+  decodeSnapshotRecord,
+  encodeBrokenSnapshotPairMarker,
+  isBrokenSnapshotPairMarker,
+} from './snapshot_record';
 import * as path from 'path';
 import * as assert from 'assert';
 
@@ -46,10 +51,11 @@ const { mkdirp, rimraf } = require('mz-modules');
 const debug = require('debug')('diamond-client:snapshot');
 const fs = require('mz/fs');
 
-interface RawBackup {
+interface FileBackup {
   known: boolean;
   exists: boolean;
   content?: string;
+  error?: unknown;
 }
 
 export class Snapshot extends Base implements ISnapshot {
@@ -72,26 +78,33 @@ export class Snapshot extends Base implements ISnapshot {
   }
 
   async get(key: string): Promise<string | null> {
-    const filepath = this.getSnapshotFile(key);
-    try {
-      const exists = await fs.exists(filepath);
-      if (exists) {
-        return await fs.readFile(filepath, 'utf8');
-      }
-    } catch (err) {
-      (err as Error).name = 'SnapshotReadError';
-      this.emit('error', err);
-    }
-    return null;
+    const record = await this.getSnapshotRecord(key);
+    return record === null ? null : record.content;
   }
 
   async getSnapshotRecord(key: string): Promise<SnapshotRecord | null> {
     const sidecar = await this.readSidecar(key);
-    if (sidecar !== null) {
-      return sidecar;
+    if (sidecar.broken) {
+      return null;
     }
-    const raw = await this.get(key);
+    if (sidecar.record !== null) {
+      return sidecar.record;
+    }
+    const raw = await this.readRawSnapshot(key);
     return raw === null ? null : { content: raw };
+  }
+
+  private async readRawSnapshot(key: string): Promise<string | null> {
+    const filepath = this.getSnapshotFile(key);
+    try {
+      return await fs.readFile(filepath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        (err as Error).name = 'SnapshotReadError';
+        this.emit('error', err);
+      }
+    }
+    return null;
   }
 
   async save(key: string, value: string | null | undefined): Promise<void> {
@@ -101,7 +114,7 @@ export class Snapshot extends Base implements ISnapshot {
       await this.delete(key);
       return;
     }
-    const previousRaw = await this.backupRaw(filepath);
+    const previousRaw = await this.backupFile(filepath);
     const written = await this.writeAtomic(filepath, value, key, value);
     if (!written) {
       return;
@@ -109,7 +122,10 @@ export class Snapshot extends Base implements ISnapshot {
     // Direct raw writes carry no encryptedDataKey, so discard any stale sidecar.
     const sidecarError = await this.removePath(this.getEncryptedDataKeySnapshotFile(key));
     if (sidecarError) {
-      await this.restoreRaw(filepath, previousRaw);
+      const restoreError = await this.restoreFile(filepath, previousRaw);
+      if (restoreError !== null) {
+        await this.reportRollbackFailure(key, restoreError, 'write');
+      }
       this.emitDeleteError(sidecarError, key);
     }
   }
@@ -117,7 +133,7 @@ export class Snapshot extends Base implements ISnapshot {
   async saveSnapshotRecord(key: string, record: SnapshotRecord): Promise<void> {
     const filepath = this.getSnapshotFile(key);
     const sidecarPath = this.getEncryptedDataKeySnapshotFile(key);
-    const previousRaw = await this.backupRaw(filepath);
+    const previousRaw = await this.backupFile(filepath);
     const rawWritten = await this.writeAtomic(filepath, record.content, key, record.content);
     if (!rawWritten) {
       return;
@@ -129,7 +145,10 @@ export class Snapshot extends Base implements ISnapshot {
       record.content,
     );
     if (!sidecarWritten) {
-      await this.restoreRaw(filepath, previousRaw);
+      const restoreError = await this.restoreFile(filepath, previousRaw);
+      if (restoreError !== null) {
+        await this.reportRollbackFailure(key, restoreError, 'write');
+      }
     }
   }
 
@@ -164,17 +183,49 @@ export class Snapshot extends Base implements ISnapshot {
   }
 
   async delete(key: string): Promise<void> {
-    const paths = [this.getSnapshotFile(key), this.getEncryptedDataKeySnapshotFile(key)];
+    const rawPath = this.getSnapshotFile(key);
+    const sidecarPath = this.getEncryptedDataKeySnapshotFile(key);
+    const rawBackup = await this.backupFile(rawPath);
+    if (!rawBackup.known) {
+      this.emitDeleteError(rawBackup.error, key);
+      return;
+    }
+    const sidecarBackup = await this.backupFile(sidecarPath);
+    if (!sidecarBackup.known) {
+      this.emitDeleteError(sidecarBackup.error, key);
+      return;
+    }
+    const targets = [
+      { filepath: rawPath, backup: rawBackup },
+      { filepath: sidecarPath, backup: sidecarBackup },
+    ];
+    const removed: Array<{ filepath: string; backup: FileBackup }> = [];
     let firstError: unknown = null;
-    for (const filepath of paths) {
-      const err = await this.removePath(filepath);
-      if (err && firstError === null) {
+    for (const target of targets) {
+      if (!target.backup.exists) {
+        continue;
+      }
+      const err = await this.removePath(target.filepath);
+      if (err !== null) {
         firstError = err;
+        break;
+      }
+      removed.push(target);
+    }
+    if (firstError === null) {
+      return;
+    }
+    const rollbackErrors: unknown[] = [];
+    for (const target of removed) {
+      const restoreError = await this.restoreFile(target.filepath, target.backup);
+      if (restoreError !== null) {
+        rollbackErrors.push(restoreError);
       }
     }
-    if (firstError !== null) {
-      this.emitDeleteError(firstError, key);
+    if (rollbackErrors.length > 0) {
+      await this.reportRollbackFailure(key, rollbackErrors[0], 'delete');
     }
+    this.emitDeleteError(firstError, key);
   }
 
   async batchSave(arr: Array<SnapShotData>): Promise<void> {
@@ -182,26 +233,33 @@ export class Snapshot extends Base implements ISnapshot {
     await Promise.all(arr.map(({ key, value }) => this.save(key, value)));
   }
 
-  private async readSidecar(key: string): Promise<SnapshotRecord | null> {
+  private async readSidecar(
+    key: string,
+  ): Promise<{ record: SnapshotRecord | null; broken: boolean }> {
     const filepath = this.getEncryptedDataKeySnapshotFile(key);
+    let raw: string;
     try {
-      const exists = await fs.exists(filepath);
-      if (!exists) {
-        return null;
-      }
-      const raw = await fs.readFile(filepath, 'utf8');
-      const record = decodeSnapshotRecord(raw);
-      if (record === null) {
-        const err = new Error(`Invalid snapshot sidecar for key=${key}`);
-        err.name = 'SnapshotReadError';
+      raw = await fs.readFile(filepath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        (err as Error).name = 'SnapshotReadError';
         this.emit('error', err);
       }
-      return record;
-    } catch (err) {
-      (err as Error).name = 'SnapshotReadError';
-      this.emit('error', err);
-      return null;
+      return { record: null, broken: false };
     }
+    if (isBrokenSnapshotPairMarker(raw)) {
+      const err = new Error(`Incomplete snapshot pair for key=${key}`);
+      err.name = 'SnapshotReadError';
+      this.emit('error', err);
+      return { record: null, broken: true };
+    }
+    const record = decodeSnapshotRecord(raw);
+    if (record === null) {
+      const err = new Error(`Invalid snapshot sidecar for key=${key}`);
+      err.name = 'SnapshotReadError';
+      this.emit('error', err);
+    }
+    return { record, broken: false };
   }
 
   private async writeAtomic(
@@ -234,33 +292,82 @@ export class Snapshot extends Base implements ISnapshot {
     }
   }
 
-  private async backupRaw(filepath: string): Promise<RawBackup> {
+  private async backupFile(filepath: string): Promise<FileBackup> {
     try {
-      const exists = await fs.exists(filepath);
-      if (!exists) {
+      return { known: true, exists: true, content: await fs.readFile(filepath, 'utf8') };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return { known: true, exists: false };
       }
-      return { known: true, exists: true, content: await fs.readFile(filepath, 'utf8') };
-    } catch (_) {
-      return { known: false, exists: false };
+      return { known: false, exists: false, error: err };
     }
   }
 
-  private async restoreRaw(filepath: string, backup: RawBackup): Promise<void> {
+  /** Restores one changed file; returns null on success or the failure otherwise. */
+  private async restoreFile(filepath: string, backup: FileBackup): Promise<unknown> {
     if (!backup.known) {
-      return;
+      return (
+        backup.error ??
+        new Error(`[Snapshot] previous content is unavailable for ${path.basename(filepath)}`)
+      );
     }
+    let tmpPath: string | null = null;
     try {
       if (!backup.exists) {
         await rimraf(filepath);
-        return;
+        return null;
       }
-      const tmpPath = `${filepath}.${process.pid}.${++this.writeSeq}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      tmpPath = `${filepath}.${process.pid}.${++this.writeSeq}.${Math.random().toString(36).slice(2, 8)}.tmp`;
       await mkdirp(path.dirname(filepath));
       await fs.writeFile(tmpPath, backup.content ?? '');
       await fs.rename(tmpPath, filepath);
-    } catch (_) {
-      // Best effort rollback; the sidecar remains the authoritative paired record.
+      tmpPath = null;
+      return null;
+    } catch (err) {
+      if (tmpPath !== null) {
+        try {
+          await fs.unlink(tmpPath);
+        } catch (_cleanupError) {
+          // Ignore cleanup failures; rollback is best effort.
+        }
+      }
+      return err;
+    }
+  }
+
+  private async markPairBroken(key: string): Promise<unknown> {
+    const filepath = this.getEncryptedDataKeySnapshotFile(key);
+    const tmpPath = `${filepath}.${process.pid}.${++this.writeSeq}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+      await mkdirp(path.dirname(filepath));
+      await fs.writeFile(tmpPath, encodeBrokenSnapshotPairMarker());
+      await fs.rename(tmpPath, filepath);
+      return null;
+    } catch (err) {
+      try {
+        await fs.unlink(tmpPath);
+      } catch (_cleanupError) {
+        // Ignore cleanup failures; the rollback error is already reported.
+      }
+      return err;
+    }
+  }
+
+  private async reportRollbackFailure(
+    key: string,
+    err: unknown,
+    operation: 'write' | 'delete',
+  ): Promise<void> {
+    const markError = await this.markPairBroken(key);
+    const error = err instanceof Error ? err : new Error(String(err));
+    error.name = operation === 'delete' ? 'SnapshotDeleteError' : 'SnapshotWriteError';
+    (error as Error & { key?: string }).key = key;
+    this.emit('error', error);
+    if (markError !== null) {
+      const markFailure = markError instanceof Error ? markError : new Error(String(markError));
+      markFailure.name = operation === 'delete' ? 'SnapshotDeleteError' : 'SnapshotWriteError';
+      (markFailure as Error & { key?: string }).key = key;
+      this.emit('error', markFailure);
     }
   }
 
@@ -274,6 +381,9 @@ export class Snapshot extends Base implements ISnapshot {
   }
 
   private emitDeleteError(err: unknown, key: string): void {
+    if (!(err instanceof Error)) {
+      err = new Error(String(err));
+    }
     (err as Error).name = 'SnapshotDeleteError';
     (err as Error & { key?: string }).key = key;
     this.emit('error', err);

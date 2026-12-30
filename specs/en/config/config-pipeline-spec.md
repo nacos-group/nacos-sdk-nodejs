@@ -148,7 +148,22 @@ Differences from Java:
   The sidecar is written atomically and is authoritative for the pair. If an update fails
   partway, the previous raw and sidecar files are restored and stay usable; if a direct raw
   save cannot clear the old sidecar, the previous raw content is restored as well.
-- A failed snapshot write or sidecar read goes to the `error` event. It does not fail the read.
+- A deletion backs up both files before changing either one. If either backup cannot be
+  read, the deletion is aborted before any file is removed and reported as
+  `SnapshotDeleteError`. Otherwise the files are removed one at a time, stopping at the
+  first failure and restoring only the files already removed. A successful rollback leaves
+  the previous raw and sidecar pair readable, including to a later offline reader, even
+  though the server-confirmed deletion already resolved `null`.
+- If restoring a changed file fails during a failed save or deletion, the pair is left
+  unusable by writing an explicit broken-pair marker to the sidecar path and reporting the
+  rollback failure as `SnapshotWriteError` or `SnapshotDeleteError` with the `key`. A
+  reader of such a pair reports `SnapshotReadError` and returns `null`; a surviving raw file
+  is never treated as a legacy snapshot. If writing the marker also fails, that failure is
+  reported as well.
+- A missing snapshot or sidecar file is treated as absent without an error. A snapshot write
+  failure or a filesystem error other than absence while reading a snapshot or sidecar goes
+  to the `error` event as `SnapshotWriteError` or `SnapshotReadError`; it does not fail the
+  read, which still falls back or returns `null`.
 - A query result can lose ownership while its snapshot save or deletion is in flight, for
   example to a newer query, a disconnect, or `close()`. The previous raw and sidecar pair is
   captured before the mutation and restored before the result is dropped, so a stale query
@@ -391,7 +406,9 @@ record is then delivered by the Delivery Rule.
 | 401 or 403, failover file present | Failover content | Runs | Once, with the failover content | Emitted |
 
 `localRead` is emitted for the seeding read, not once per listener. A listener added later to
-an entry that already has a record receives that record without a new read.
+an entry that already has a record receives that record without a new read. A throwing
+`localRead` observer is reported through `error`; it does not fail the read or prevent the
+seeding delivery.
 
 A confirmed missing config and an unknown record are different. `null` means the server
 confirmed absence. Unknown means no source produced a value, so the listener waits.
@@ -492,6 +509,10 @@ content through, or fail asynchronously. They need no encryption plugin.
 | Direct `getConfig` response from an old connection epoch | Not saved or returned as server content; snapshot fallback or rejection applies. | 4 |
 | Push captured before `close()` runs afterward | Acknowledged with its `requestId` without emitting `configChanged`; no query, state change, listener call, or write to a closed stream. | 6, 10 |
 | Snapshot save or delete from a superseded query, disconnect, or close | Restores the previous raw and sidecar pair before dropping the result. | 5, 6 |
+| Snapshot sidecar or raw file read hits a filesystem error | A missing file falls back silently; any other error is reported as `SnapshotReadError`, and the read still falls back or returns `null`. | 5 |
+| Snapshot deletion fails for either file | Restores only the files already removed and reports `SnapshotDeleteError`. A failed backup read aborts before any change. | 5 |
+| Snapshot rollback cannot restore a removed or updated file | Writes a broken-pair marker, reports the rollback failure, and readers return `null` with `SnapshotReadError` instead of falling back to the raw file. | 5 |
+| Public `localRead` observer throws | Observer failure is reported through `error`; `getConfig` still returns the local value and a new subscription still receives its first delivery. | 4, 5, 9.5 |
 | Public `configChanged` observer throws | Observer failure is reported through `error`; the push is still acknowledged and delivered. | 6 |
 | Filter fails asynchronously, from each source | No listener progress advances. | 9.2, 11 |
 | Two listeners, one rejects once, no new publish | The failed one receives the value on a retry. The other is not called again. | 9.2, 9.3 |
