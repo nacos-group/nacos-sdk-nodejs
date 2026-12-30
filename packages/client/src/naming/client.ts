@@ -453,6 +453,7 @@ export class NacosNamingClient extends Base {
       await this._delegate.close();
     } else {
       await this._hostReactor.close();
+      await this._serverProxy.close();
     }
     if (this._connection) {
       this._connection.close();
