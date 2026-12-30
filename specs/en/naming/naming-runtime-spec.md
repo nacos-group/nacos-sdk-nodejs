@@ -319,8 +319,12 @@ Local redo cleanup cannot release the subscription record while its queue still 
 unfinished calls.
 
 `subscribe` and `unSubscribe` validate the service and group before changing local state,
-as defined in section 1.1. `subscribe` stays synchronous and returns nothing. If the server
-request fails, the failure goes to the `error` event, and redo keeps trying.
+as defined in section 1.1. `subscribe` also requires a function `listener`. A missing or
+non-function listener throws `NacosValidationError` before any subscription, cache, or
+listener state changes, on both transports. Java `NacosNamingService#doSubscribe` returns
+without change when the listener is null; Node.js reports the invalid argument instead.
+`subscribe` stays synchronous and returns nothing. If the server request fails, the failure
+goes to the `error` event, and redo keeps trying.
 
 **Push acknowledgement.** A `NotifySubscriberResponse` acknowledges SDK protocol handling,
 not completion of application work. The order is:
@@ -488,6 +492,7 @@ The Test Design Spec turns these into scenarios.
 | Persistent instance, ability absent | Goes over HTTP. | 2.1 |
 | Invalid arguments | No intent is recorded and no request is sent. | 1.1, 2 |
 | Blank or whitespace service/group on gRPC reads and subscriptions | `NacosValidationError`; no request, subscription, cache change, or listener registration. | 1.1, 3, 5 |
+| `subscribe` with a missing or non-function listener | `NacosValidationError`; no subscription, cache change, or listener registration. | 5 |
 | Nested instance `serviceName` with a matching group prefix | The prefix is stripped, and the plain instance name is stored and sent. | 2 |
 | Nested instance `serviceName` with a wrong group prefix | Rejects before any intent is recorded or request is sent. | 2 |
 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | 2.3, 6.2 |

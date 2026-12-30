@@ -392,6 +392,9 @@ export class NacosNamingClient extends Base {
   }
 
   subscribe(info: string | SubscribeInfo, listener: NamingListener): void {
+    if (typeof listener !== 'function') {
+      throw new NacosValidationError('[NacosNamingClient] listener must be a function');
+    }
     if (typeof info === 'string') {
       info = {
         serviceName: info,
