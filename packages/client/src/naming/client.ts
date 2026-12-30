@@ -58,7 +58,11 @@ import {
 import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
-import { NacosConnectionError, NacosUnsupportedError } from '../common/errors';
+import {
+  NacosConnectionError,
+  NacosUnsupportedError,
+  NacosValidationError,
+} from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import { createShutdownSignal, ShutdownSignal } from '../common/shutdown';
 
@@ -304,6 +308,9 @@ export class NacosNamingClient extends Base {
     subscribe: boolean = true,
   ): Promise<Host[]> {
     let serviceInfo: ServiceInfo | null | undefined;
+    if (this._transport === 'grpc') {
+      this.assertService(serviceName, groupName);
+    }
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -325,6 +332,9 @@ export class NacosNamingClient extends Base {
     subscribe: boolean = true,
   ): Promise<Host[]> {
     let serviceInfo: ServiceInfo | null | undefined;
+    if (this._transport === 'grpc') {
+      this.assertService(serviceName, groupName);
+    }
     const serviceNameWithGroup = getGroupedName(serviceName, groupName);
     if (subscribe) {
       serviceInfo = await this._hostReactor.getServiceInfo(serviceNameWithGroup, clusters);
@@ -340,6 +350,15 @@ export class NacosNamingClient extends Base {
     return this.filterClusters(serviceInfo.hosts, clusters).filter((host: Host) => {
       return host.healthy === healthy && host.enabled && host.weight > 0;
     });
+  }
+
+  private assertService(serviceName: string, groupName: string): void {
+    if (typeof serviceName !== 'string' || serviceName.trim().length === 0) {
+      throw new NacosValidationError('[NacosNamingClient] serviceName is required');
+    }
+    if (typeof groupName !== 'string' || groupName.trim().length === 0) {
+      throw new NacosValidationError('[NacosNamingClient] groupName must be a non-empty string');
+    }
   }
 
   /** gRPC caches one all-cluster view, so cluster filters apply locally. */
@@ -378,6 +397,12 @@ export class NacosNamingClient extends Base {
         serviceName: info,
       };
     }
+    if (this._transport === 'grpc') {
+      this.assertService(
+        info.serviceName,
+        info.groupName === undefined ? DEFAULT_GROUP : info.groupName,
+      );
+    }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
     this._hostReactor.subscribe(
@@ -394,6 +419,12 @@ export class NacosNamingClient extends Base {
       info = {
         serviceName: info,
       };
+    }
+    if (this._transport === 'grpc') {
+      this.assertService(
+        info.serviceName,
+        info.groupName === undefined ? DEFAULT_GROUP : info.groupName,
+      );
     }
     const groupName = info.groupName || DEFAULT_GROUP;
     const serviceNameWithGroup = getGroupedName(info.serviceName, groupName);
@@ -422,6 +453,7 @@ export class NacosNamingClient extends Base {
       await this._delegate.close();
     } else {
       await this._hostReactor.close();
+      await this._serverProxy.close();
     }
     if (this._connection) {
       this._connection.close();
