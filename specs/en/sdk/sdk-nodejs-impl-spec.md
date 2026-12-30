@@ -288,7 +288,9 @@ and is not brought to feature parity. New APIs reject with
 `NacosUnsupportedError` on HTTP.
 
 Failure semantics in section 6 apply to gRPC. HTTP keeps its 2.6.x behavior, and the
-migration guide lists the differences.
+migration guide lists the differences. The legacy HTTP naming heartbeat sleep timer
+still follows the Node.js process lifecycle rule: it is unrefed and cancelled by
+`close()`.
 
 ## 9. 3.0 Migration
 
