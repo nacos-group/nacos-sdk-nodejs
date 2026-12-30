@@ -28,7 +28,12 @@ function createSnapshot(files: Record<string, string | null>) {
     async get(key: string) {
       return files[key] ?? null;
     },
+    async getSnapshotRecord(key: string) {
+      const content = files[key] ?? null;
+      return content === null ? null : { content };
+    },
     async save() {},
+    async saveSnapshotRecord() {},
     async delete() {},
   };
 }

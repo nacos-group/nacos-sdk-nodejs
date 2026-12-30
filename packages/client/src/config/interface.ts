@@ -374,6 +374,11 @@ export interface ConfigHttpAgentOptions {
   configuration: {
     get(key?: string): unknown;
   };
+  /**
+   * Becomes stopped when the owning client closes. Custom agents can check it
+   * to stop retrying or reject new work.
+   */
+  shutdownSignal?: { readonly stopped: boolean };
 }
 
 /** Domain-level HTTP requests return configuration text, or null for a missing config. */
