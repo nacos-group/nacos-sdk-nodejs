@@ -98,7 +98,7 @@ export interface GrpcHandshakeResult {
 
 let cachedDefinition: any = null;
 
-const defaultFactory: GrpcChannelFactory = {
+export const defaultFactory: GrpcChannelFactory = {
   create(target, credentials) {
     if (!cachedDefinition) {
       cachedDefinition = loadProto();
@@ -117,6 +117,7 @@ const defaultFactory: GrpcChannelFactory = {
           const timer = setTimeout(() => {
             reject(new NacosTimeoutError(`gRPC unary request timed out after ${timeoutMs}ms`));
           }, timeoutMs);
+          timer.unref?.();
           requestService.request(payload, (err: unknown, response: Payload) => {
             clearTimeout(timer);
             if (err) {

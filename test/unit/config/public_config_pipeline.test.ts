@@ -364,6 +364,50 @@ describe('public config client pipeline wiring', () => {
     }
   });
 
+  it('ERR-04: rejects legacy config APIs on the gRPC transport', async () => {
+    const cacheDir = await makeTempCacheDir();
+    const client = await createGrpcClient(cacheDir);
+    try {
+      const calls: Array<[string, (target: any) => Promise<unknown>]> = [
+        ['getCurrentUnit', (target) => target.getCurrentUnit()],
+        ['getAllUnits', (target) => target.getAllUnits()],
+        ['getConfigs', (target) => target.getConfigs()],
+        [
+          'publishToAllUnit',
+          (target) => target.publishToAllUnit('data-id', 'DEFAULT_GROUP', 'value'),
+        ],
+        ['removeToAllUnit', (target) => target.removeToAllUnit('data-id', 'DEFAULT_GROUP')],
+        ['batchGetConfig', (target) => target.batchGetConfig(['data-id'], 'DEFAULT_GROUP')],
+        ['batchQuery', (target) => target.batchQuery(['data-id'], 'DEFAULT_GROUP')],
+        [
+          'publishAggr',
+          (target) => target.publishAggr('data-id', 'DEFAULT_GROUP', 'datum', 'value'),
+        ],
+        ['removeAggr', (target) => target.removeAggr('data-id', 'DEFAULT_GROUP', 'datum')],
+      ];
+      const dataClient = dataClientOf(client);
+      const targets: Array<{ name: string; target: any }> = [
+        { name: 'public', target: client },
+        { name: 'DataClient', target: dataClient },
+      ];
+      for (const { name, target } of targets) {
+        for (const [method, invoke] of calls) {
+          await assert.rejects(
+            () => invoke(target),
+            (error: unknown) =>
+              error instanceof NacosUnsupportedError &&
+              error.code === NacosErrorCode.UNSUPPORTED &&
+              error.message.includes(method),
+            `${name}.${method} must reject with NacosUnsupportedError`,
+          );
+        }
+      }
+    } finally {
+      client.close();
+      await fs.rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
   it('closes filters once and aborts a running filter signal on close', async () => {
     const cacheDir = await makeTempCacheDir();
     const client = await createGrpcClient(cacheDir);

@@ -15,7 +15,10 @@ export interface ServerListProviderOptions {
 }
 
 async function defaultFetcher(url: string): Promise<string[]> {
-  const { data } = await urllib.request(url, { timeout: 3000, dataType: 'text' });
+  const { status, data } = await urllib.request(url, { timeout: 3000, dataType: 'text' });
+  if (status !== 200) {
+    throw new Error(`address server ${url} returned HTTP ${status}`);
+  }
   return String(data || '')
     .split('\n')
     .map((line) => line.trim())
@@ -69,7 +72,14 @@ export class ServerListProvider extends EventEmitter {
 
   /** Prefers a server that is still in the list. */
   prefer(server: string): boolean {
-    const index = this.servers.indexOf(server);
+    let index = this.servers.indexOf(server);
+    if (index < 0) {
+      const target = parseServerAddress(server);
+      index = this.servers.findIndex((item) => {
+        const candidate = parseServerAddress(item);
+        return candidate.host === target.host && candidate.port === target.port;
+      });
+    }
     if (index < 0) return false;
     this.index = index;
     return true;

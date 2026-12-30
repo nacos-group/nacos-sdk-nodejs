@@ -37,13 +37,55 @@ Inside the SDK, a service is always identified by its grouped name,
 The server returns `name` and `groupName` separately. Every response and push is
 normalized to the grouped name before it reaches the cache.
 
+`ServiceInfo#getKey()` and `toString()` follow Java `ServiceInfo#getKey()`: when
+`groupName` is non-empty and `name` does not already contain `@@`, the key starts
+with the grouped name and appends the clusters when present. `ServiceInfo.fromKey()`
+therefore round-trips such keys. Static `ServiceInfo.getKey(name, clusters)` only
+joins the given name and clusters; it does not add a group.
+
 `master` caches a gRPC response under `svc` and reads it under `DEFAULT_GROUP@@svc`.
 That is why discovery with default parameters returns nothing.
 
+### 1.1 Argument Validation
+
+On the gRPC transport, every public Naming operation that accepts `serviceName` or
+`groupName` validates them locally before any request, redo intent, subscription, or cache
+change. `serviceName` and an explicitly supplied `groupName` must be non-empty strings;
+blank and whitespace-only values reject with `NacosValidationError`. An omitted
+`groupName` defaults to `DEFAULT_GROUP`; an explicit empty or whitespace `groupName` is
+rejected instead of being replaced by the default.
+
+This covers registration, deregistration, batch registration and deregistration,
+`getAllInstances`, `selectInstances`, `selectOneHealthyInstance`, `subscribe`, and
+`unSubscribe`, including direct queries with `subscribe: false`.
+
+Java rejects blank service and group names through `NamingUtils.getGroupedName` on the
+subscription and discovery paths that call it, such as `NamingClientProxyDelegate#subscribe`
+and `ServiceInfoHolder#getServiceInfo`. Java's `NacosNamingService` subscribe=false query
+path does not call `getGroupedName` directly; Node.js applies the same validation uniformly
+to every gRPC discovery and selection call. HTTP keeps its frozen 2.6.x behavior and is not
+changed by this rule.
+
 ## 2. Registration
 
-Local validation runs before any intent is recorded. A rejected argument creates no redo
-record and sends no request.
+Local validation runs before any intent is recorded, as defined in section 1.1. A rejected
+argument creates no redo record and sends no request.
+
+An instance `weight` defaults to `1` when omitted; an explicit value, including `0`, is
+preserved through the model, the wire request, and stored redo state, matching Java
+`Instance`.
+
+An instance may carry its own `serviceName` in the grouped compatibility form used by Java
+callers. When it is a non-empty string containing `@@`, the group before the first separator
+must equal the `groupName` argument. A match strips that prefix, so the plain name is stored,
+sent, and replayed; a mismatch rejects with `NacosValidationError` before any intent is
+recorded or request is sent. This follows `NamingUtils.isServiceNameCompatibilityMode` and
+`NacosNamingService.checkAndStripGroupNamePrefix` and applies to `registerInstance`,
+`deregisterInstance`, `batchRegisterInstance`, and `batchDeregisterInstance`, including
+persistent instances and the HTTP fallback. The SDK takes its own copy of the instance,
+including metadata, before recording intent or sending, so caller mutations after the call
+cannot change stored, replayed, or removed values. Instance validation of `ip`, `port`, and
+batch `ephemeral` runs first.
 
 ### 2.1 Routing
 
@@ -196,7 +238,8 @@ A cached view and an active subscription are separate facts.
 | `subscribe` is `true` (default) | Returns the cached view when one exists. If the service is not subscribed, it subscribes first, even when a cached view exists, then returns the result. If the subscription fails and a cached view exists, it returns that view; with no cached view, it rejects. |
 | `subscribe` is `false` | Queries the server. The result does not change the cache, and no lasting subscription is created. An existing subscription is not disturbed. |
 
-These follow `NacosNamingService#getServiceInfo` and `tryToSubscribe`.
+These follow `NacosNamingService#getServiceInfo` and `tryToSubscribe`. Service and group
+validation runs before either path, as defined in section 1.1.
 
 A cached view is served while the connection is down. If there is no cached view and the
 query or subscription fails, the call rejects. It does not resolve to an empty list. An
@@ -275,8 +318,9 @@ current listener generation is separate: only that confirmation enables push acc
 Local redo cleanup cannot release the subscription record while its queue still has
 unfinished calls.
 
-`subscribe` stays synchronous and returns nothing. If the server request fails, the
-failure goes to the `error` event, and redo keeps trying.
+`subscribe` and `unSubscribe` validate the service and group before changing local state,
+as defined in section 1.1. `subscribe` stays synchronous and returns nothing. If the server
+request fails, the failure goes to the `error` event, and redo keeps trying.
 
 **Push acknowledgement.** A `NotifySubscriberResponse` acknowledges SDK protocol handling,
 not completion of application work. The order is:
@@ -440,7 +484,10 @@ The Test Design Spec turns these into scenarios.
 | Reconnect with two instances | Both are visible again. | 6 |
 | Persistent instance | The server shows `ephemeral=false`. It survives `close()`. | 2.1 |
 | Persistent instance, ability absent | Goes over HTTP. | 2.1 |
-| Invalid arguments | No intent is recorded and no request is sent. | 2 |
+| Invalid arguments | No intent is recorded and no request is sent. | 1.1, 2 |
+| Blank or whitespace service/group on gRPC reads and subscriptions | `NacosValidationError`; no request, subscription, cache change, or listener registration. | 1.1, 3, 5 |
+| Nested instance `serviceName` with a matching group prefix | The prefix is stripped, and the plain instance name is stored and sent. | 2 |
+| Nested instance `serviceName` with a wrong group prefix | Rejects before any intent is recorded or request is sent. | 2 |
 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | 2.3, 6.2 |
 | Register fails, connection down | The call rejects, and redo registers it after reconnect. | 2.3 |
 | Foreground retry after `301` | The call retries within the request budget. If it still fails, the intent stays. | Runtime 3.2, 3.5; 2.3 |

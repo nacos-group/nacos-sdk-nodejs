@@ -48,6 +48,27 @@ const DEFAULT_HEALTH_CHECK_TIMEOUT = 3000;
 const DEFAULT_HEALTH_CHECK_RETRIES = 3;
 const MAX_ATTEMPTS = 4;
 
+interface ConnectResetPayload {
+  serverIp?: string;
+  serverPort?: string;
+}
+
+function hasExplicitPort(serverIp: string): boolean {
+  const address = serverIp.replace(/^https?:\/\//, '').split('/')[0];
+  if (address.startsWith('[')) {
+    return /^\[[^\]]+\]:\d+$/.test(address);
+  }
+  return /^[^:]+:\d+$/.test(address);
+}
+
+function connectResetTarget(body: ConnectResetPayload): string | undefined {
+  const serverIp = typeof body.serverIp === 'string' ? body.serverIp.trim() : '';
+  if (!serverIp) return undefined;
+  const serverPort = typeof body.serverPort === 'string' ? body.serverPort.trim() : '';
+  if (!serverPort || hasExplicitPort(serverIp)) return serverIp;
+  return `${serverIp}:${serverPort}`;
+}
+
 /**
  * Owns the connection state machine, reconnect loop, epoch and health check.
  * Request retries are added on top of this in the request layer.
@@ -207,7 +228,7 @@ export class RpcClient extends EventEmitter {
     timeoutMs: number = this.options.common.requestTimeout,
   ): Promise<{ response: Payload; epoch: number }> {
     const start = Date.now();
-    const budget = this.options.common.requestTimeout;
+    const budget = timeoutMs;
     let sentAny = false;
     let lastKind: 'none' | 'server' | 'transport' = 'none';
     let lastServerBody: any;
@@ -261,7 +282,7 @@ export class RpcClient extends EventEmitter {
         if (isCurrent && decoded.body.errorCode === 301) {
           // Recover in the background; the foreground loop only waits within
           // its remaining budget. Concurrent 301s share one recovery.
-          void this.startRecovery(lastError);
+          void this.startRecovery(lastError, timeoutMs);
         }
       } catch (error) {
         this.throwIfShutdown();
@@ -418,7 +439,10 @@ export class RpcClient extends EventEmitter {
    * Starts one guarded background recovery (for 301 or a failed health check).
    * Concurrent callers share the same in-flight recovery.
    */
-  private startRecovery(reason: unknown): Promise<void> {
+  private startRecovery(
+    reason: unknown,
+    timeoutMs: number = this.options.common.requestTimeout,
+  ): Promise<void> {
     if (this.isShutdownRequested()) return Promise.resolve();
     if (this.recoveryPromise) return this.recoveryPromise;
 
@@ -434,7 +458,7 @@ export class RpcClient extends EventEmitter {
     this.closeTransport();
     this.emit('disconnected', reason);
     const server = this.options.serverList.next();
-    const delay = Math.min(100, Math.max(1, this.options.common.requestTimeout / 3));
+    const delay = timeoutMs > 0 ? Math.min(100, Math.max(1, timeoutMs / 3)) : 0;
 
     const recovery = (async () => {
       await new Promise<void>((resolve) => {
@@ -561,7 +585,7 @@ export class RpcClient extends EventEmitter {
     transport.on('disconnected', (error?: Error) => {
       if (this.transport === transport) this.handleTransportDisconnect(error);
     });
-    transport.on('connectReset', (body: { serverIp?: string }) => {
+    transport.on('connectReset', (body: ConnectResetPayload) => {
       if (this.transport === transport) this.handleConnectReset(body);
     });
     transport.on('payload', (decoded: unknown) => this.emit('payload', decoded));
@@ -610,9 +634,10 @@ export class RpcClient extends EventEmitter {
     this.scheduleReconnect();
   }
 
-  private handleConnectReset(body: { serverIp?: string }): void {
-    if (body.serverIp && this.options.serverList.prefer(body.serverIp)) {
-      this.preferredServer = body.serverIp;
+  private handleConnectReset(body: ConnectResetPayload): void {
+    const target = connectResetTarget(body);
+    if (target && this.options.serverList.prefer(target)) {
+      this.preferredServer = this.options.serverList.getCurrent();
     }
     this.handleTransportDisconnect();
   }
