@@ -237,8 +237,8 @@ export class DataClient extends Base implements BaseClient {
    * @return {String} currentUnit
    */
   async getCurrentUnit(): Promise<string> {
-    if (!this.serverMgr) {
-      return 'gRPC';
+    if (this._transport === 'grpc' || !this.serverMgr) {
+      throw this.legacyUnsupported('getCurrentUnit');
     }
     this._assertOpen();
     return await this.serverMgr.getCurrentUnit();
@@ -249,8 +249,8 @@ export class DataClient extends Base implements BaseClient {
    * @return {Array} units
    */
   async getAllUnits(): Promise<string[]> {
-    if (!this.serverMgr) {
-      return [];
+    if (this._transport === 'grpc' || !this.serverMgr) {
+      throw this.legacyUnsupported('getAllUnits');
     }
     this._assertOpen();
     return await this.serverMgr.fetchUnitLists();
@@ -322,6 +322,9 @@ export class DataClient extends Base implements BaseClient {
    * @return {Array} config
    */
   async getConfigs(): Promise<null> {
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('getConfigs');
+    }
     const client = this.getClient();
     return await client.getConfigs();
   }
@@ -423,6 +426,9 @@ export class DataClient extends Base implements BaseClient {
    */
   async batchGetConfig(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('batchGetConfig');
+    }
     const client = this.getClient(options);
     return await client.batchGetConfig(dataIds, group);
   }
@@ -440,6 +446,9 @@ export class DataClient extends Base implements BaseClient {
    */
   async batchQuery(dataIds: string[], group: string, options?: UnitOptions): Promise<null> {
     checkParameters(dataIds, group);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('batchQuery');
+    }
     const client = this.getClient(options);
     return await client.batchQuery(dataIds, group);
   }
@@ -453,6 +462,9 @@ export class DataClient extends Base implements BaseClient {
    */
   async publishToAllUnit(dataId: string, group: string, content: string): Promise<boolean> {
     checkParameters(dataId, group);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('publishToAllUnit');
+    }
     const units = await this.getAllUnits();
     await units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content));
     return true;
@@ -466,6 +478,9 @@ export class DataClient extends Base implements BaseClient {
    */
   async removeToAllUnit(dataId: string, group: string): Promise<boolean> {
     checkParameters(dataId, group);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('removeToAllUnit');
+    }
     const units = await this.getAllUnits();
     await units.map((unit) => this.getClient({ unit }).remove(dataId, group));
     return true;
@@ -482,6 +497,9 @@ export class DataClient extends Base implements BaseClient {
     options?: UnitOptions,
   ): Promise<boolean> {
     checkParameters(dataId, group, datumId);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('publishAggr');
+    }
     const client = this.getClient(options);
     return await client.publishAggr(dataId, group, datumId, content);
   }
@@ -496,6 +514,9 @@ export class DataClient extends Base implements BaseClient {
     options?: UnitOptions,
   ): Promise<null> {
     checkParameters(dataId, group, datumId);
+    if (this._transport === 'grpc') {
+      throw this.legacyUnsupported('removeAggr');
+    }
     const client = this.getClient(options);
     return await client.removeAggr(dataId, group, datumId);
   }
@@ -539,6 +560,12 @@ export class DataClient extends Base implements BaseClient {
       client.close();
     }
     this.clients.clear();
+  }
+
+  private legacyUnsupported(method: string): NacosUnsupportedError {
+    return new NacosUnsupportedError(
+      `[DataClient] ${method} is not supported on the gRPC transport`,
+    );
   }
 
   protected getClient(
