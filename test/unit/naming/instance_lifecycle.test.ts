@@ -596,4 +596,266 @@ describe('test/unit/naming/instance_lifecycle.test.ts', () => {
 
     assert.strictEqual(delegate['registry'].get(grouped), undefined);
   });
+
+  it('[NAM-76] strips a matching group prefix from the nested instance service name', async () => {
+    const nested = new Instance({
+      ip: '10.0.0.1',
+      port: 8848,
+      serviceName: grouped,
+    });
+    const registration = delegate.registerInstance(plain, nested);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'InstanceRequest');
+    assert.strictEqual(transport.requests[0].message.instance.serviceName, plain);
+    transport.respond(0, ok());
+    await registration;
+    assert.strictEqual(nested.serviceName, grouped, 'the caller instance is not mutated');
+  });
+
+  it('[NAM-76] rejects a nested instance service name whose group prefix does not match', async () => {
+    transport.autoRespond = () => ok();
+    const mismatched = (ip: string, groupName = 'OTHER_GROUP') =>
+      new Instance({
+        ip,
+        port: 8848,
+        serviceName: `${groupName}@@${plain}`,
+      });
+    const invalid = [
+      () => delegate.registerInstance(plain, mismatched('10.0.0.1')),
+      () => delegate.deregisterInstance(plain, mismatched('10.0.0.1')),
+      () => delegate.batchRegisterInstance(plain, [mismatched('10.0.0.1')]),
+      () => delegate.batchDeregisterInstance(plain, [mismatched('10.0.0.1')]),
+      () => delegate.registerInstance(plain, mismatched('10.0.0.1', 'unit.life')),
+    ];
+    for (const run of invalid) {
+      await assert.rejects(
+        () => run(),
+        (error: Error) => {
+          assert(error instanceof NacosValidationError);
+          assert.match(error.message, /wrong group name prefix of instance service name/);
+          assert.match(error.message, /it should be: DEFAULT_GROUP/);
+          return true;
+        },
+      );
+    }
+    assert.strictEqual(transport.requests.length, 0);
+    assert.deepStrictEqual(delegate['registry'].all(), []);
+    assert.strictEqual(httpCalls.length, 0);
+  });
+
+  it('[NAM-76] sends the plain service name when the last instance is deregistered', async () => {
+    const first = delegate.registerInstance(plain, instance('10.0.0.1'));
+    await waitUntil(() => transport.requests.length === 1);
+    transport.respond(0, ok());
+    await first;
+
+    const removal = delegate.deregisterInstance(
+      plain,
+      new Instance({ ip: '10.0.0.1', port: 8848, serviceName: grouped }),
+    );
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].type, 'InstanceRequest');
+    assert.strictEqual(transport.requests[1].message.type, 'deregisterInstance');
+    assert.strictEqual(transport.requests[1].message.instance.serviceName, plain);
+    transport.respond(1, ok());
+    await removal;
+  });
+
+  it('[NAM-76] strips matching prefixes from batch register and deregister instances', async () => {
+    const nested = (ip: string) => new Instance({ ip, port: 8848, serviceName: grouped });
+    const registration = delegate.batchRegisterInstance(plain, [
+      nested('10.0.0.1'),
+      nested('10.0.0.2'),
+    ]);
+    await waitUntil(() => transport.requests.length === 1);
+    assert.strictEqual(transport.requests[0].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[0].message.instances.map((item: any) => item.serviceName),
+      [plain, plain],
+    );
+    transport.respond(0, ok());
+    await registration;
+
+    const deregistration = delegate.batchDeregisterInstance(plain, [nested('10.0.0.1')]);
+    await waitUntil(() => transport.requests.length === 2);
+    assert.strictEqual(transport.requests[1].type, 'BatchInstanceRequest');
+    assert.deepStrictEqual(
+      transport.requests[1].message.instances.map((item: any) => item.ip),
+      ['10.0.0.2'],
+    );
+    assert.deepStrictEqual(
+      transport.requests[1].message.instances.map((item: any) => item.serviceName),
+      [plain],
+    );
+    transport.respond(1, ok());
+    await deregistration;
+  });
+
+  const inputForms = [
+    {
+      label: 'plain',
+      serviceName: (svc: string) => svc,
+      wireServiceName: (svc: string) => svc,
+    },
+    {
+      label: 'absent',
+      serviceName: (_svc: string) => undefined,
+      wireServiceName: (_svc: string) => '',
+    },
+    {
+      label: 'prefixed',
+      serviceName: (svc: string) => `DEFAULT_GROUP@@${svc}`,
+      wireServiceName: (svc: string) => svc,
+    },
+  ];
+
+  it('[NAM-76] keeps an SDK-owned copy for reconnect redo and removal', async () => {
+    for (const form of inputForms) {
+      const svc = `unit.copy.single.${form.label}`;
+      const key = `DEFAULT_GROUP@@${svc}`;
+      const caller = new Instance({
+        ip: '10.0.0.1',
+        port: 8080,
+        serviceName: form.serviceName(svc),
+        metadata: { version: '1' },
+      });
+      const before = transport.requests.length;
+      const registration = delegate.registerInstance(svc, caller);
+      await waitUntil(() => transport.requests.length === before + 1);
+      assert.strictEqual(
+        transport.requests[before].message.instance.serviceName,
+        form.wireServiceName(svc),
+      );
+      transport.respond(before, ok());
+      await registration;
+
+      caller.ip = '10.0.0.99';
+      caller.port = 9090;
+      caller.serviceName = `OTHER@@${svc}`;
+      caller.metadata.version = '2';
+
+      transport.disconnect();
+      transport.connect();
+      delegate.redoService.tick();
+      await waitUntil(() => transport.requests.length === before + 2);
+      const replay = transport.requests[before + 1].message.instance;
+      assert.strictEqual(replay.ip, '10.0.0.1', `${form.label}: replay keeps the original ip`);
+      assert.strictEqual(replay.port, 8080, `${form.label}: replay keeps the original port`);
+      assert.strictEqual(
+        replay.serviceName,
+        form.wireServiceName(svc),
+        `${form.label}: replay keeps the validated service name`,
+      );
+      assert.deepStrictEqual(
+        replay.metadata,
+        { version: '1' },
+        `${form.label}: replay keeps the copied metadata`,
+      );
+      transport.respond(before + 1, ok());
+      await waitUntil(() => delegate['registry'].get(key)?.registered === true);
+
+      const removal = delegate.deregisterInstance(
+        svc,
+        new Instance({
+          ip: '10.0.0.1',
+          port: 8080,
+          serviceName: form.serviceName(svc),
+        }),
+      );
+      await waitUntil(() => transport.requests.length === before + 3);
+      const removed = transport.requests[before + 2].message.instance;
+      assert.strictEqual(transport.requests[before + 2].message.type, 'deregisterInstance');
+      assert.strictEqual(removed.ip, '10.0.0.1', `${form.label}: removal uses the original ip`);
+      assert.strictEqual(removed.port, 8080, `${form.label}: removal uses the original port`);
+      assert.strictEqual(
+        removed.serviceName,
+        form.wireServiceName(svc),
+        `${form.label}: removal uses the validated service name`,
+      );
+      transport.respond(before + 2, ok());
+      await removal;
+      assert.strictEqual(delegate['registry'].get(key), undefined);
+    }
+  });
+
+  it('[NAM-76] keeps SDK-owned copies for batch register redo and removal', async () => {
+    for (const form of inputForms) {
+      const svc = `unit.copy.batch.${form.label}`;
+      const key = `DEFAULT_GROUP@@${svc}`;
+      const first = new Instance({
+        ip: '10.0.0.1',
+        port: 8080,
+        serviceName: form.serviceName(svc),
+        metadata: { version: '1' },
+      });
+      const second = new Instance({
+        ip: '10.0.0.2',
+        port: 8080,
+        serviceName: form.serviceName(svc),
+        metadata: { version: '1' },
+      });
+      const before = transport.requests.length;
+      const registration = delegate.batchRegisterInstance(svc, [first, second]);
+      await waitUntil(() => transport.requests.length === before + 1);
+      assert.deepStrictEqual(
+        transport.requests[before].message.instances.map((item: any) => item.serviceName),
+        [form.wireServiceName(svc), form.wireServiceName(svc)],
+      );
+      transport.respond(before, ok());
+      await registration;
+
+      for (const caller of [first, second]) {
+        caller.ip = `${caller.ip}.99`;
+        caller.port = 9090;
+        caller.serviceName = `OTHER@@${svc}`;
+        caller.metadata.version = '2';
+      }
+
+      transport.disconnect();
+      transport.connect();
+      delegate.redoService.tick();
+      await waitUntil(() => transport.requests.length === before + 2);
+      const replay = transport.requests[before + 1].message.instances;
+      assert.deepStrictEqual(
+        replay.map((item: any) => [item.ip, item.port, item.serviceName, item.metadata.version]),
+        [
+          ['10.0.0.1', 8080, form.wireServiceName(svc), '1'],
+          ['10.0.0.2', 8080, form.wireServiceName(svc), '1'],
+        ],
+        `${form.label}: batch replay keeps the original copies`,
+      );
+      transport.respond(before + 1, ok());
+      await waitUntil(() => delegate['registry'].get(key)?.registered === true);
+
+      const removal = delegate.batchDeregisterInstance(svc, [
+        new Instance({
+          ip: '10.0.0.1',
+          port: 8080,
+          serviceName: form.serviceName(svc),
+        }),
+      ]);
+      await waitUntil(() => transport.requests.length === before + 3);
+      const remaining = transport.requests[before + 2].message.instances;
+      assert.deepStrictEqual(
+        remaining.map((item: any) => [item.ip, item.port, item.serviceName, item.metadata.version]),
+        [['10.0.0.2', 8080, form.wireServiceName(svc), '1']],
+        `${form.label}: removal publishes the stored copy`,
+      );
+      transport.respond(before + 2, ok());
+      await removal;
+
+      const clear = delegate.batchDeregisterInstance(svc, [
+        new Instance({
+          ip: '10.0.0.2',
+          port: 8080,
+          serviceName: form.serviceName(svc),
+        }),
+      ]);
+      await waitUntil(() => transport.requests.length === before + 4);
+      assert.deepStrictEqual(transport.requests[before + 3].message.instances, []);
+      transport.respond(before + 3, ok());
+      await clear;
+      assert.strictEqual(delegate['registry'].get(key), undefined);
+    }
+  });
 });
