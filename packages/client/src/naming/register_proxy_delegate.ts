@@ -31,8 +31,8 @@ import {
   SubscriptionRedoAction,
 } from './redo_service';
 import { SubscriptionState } from './subscription_manager';
-import { DEFAULT_GROUP, SERVER_PERSISTENT_INSTANCE_BY_GRPC } from './const';
-import { getGroupedName, splitGroupedName } from './utils';
+import { DEFAULT_GROUP, SERVER_PERSISTENT_INSTANCE_BY_GRPC, SERVICE_INFO_SPLITER } from './const';
+import { getGroupedName, getGroupName, getServiceName } from './utils';
 
 export interface NamingClientProxyDelegateOptions {
   namespace: string;
@@ -148,13 +148,13 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   ): Promise<void> {
     this.assertOpen();
     this.assertService(serviceName, groupName);
-    const normalized = this.toInstance(instance);
+    const normalized = this.normalizeInstance(this.toInstance(instance), groupName);
     const grouped = getGroupedName(serviceName, groupName);
     if (!normalized.ephemeral) {
       await this.sendPersistent('register', grouped, groupName, normalized);
       return;
     }
-    const state = this.registry.register(grouped, groupName, this.withPlainName(normalized));
+    const state = this.registry.register(grouped, groupName, normalized);
     try {
       await state.queue.run(() => this.sendState(state, 'register', normalized));
     } catch (error) {
@@ -170,13 +170,13 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   ): Promise<void> {
     this.assertOpen();
     this.assertService(serviceName, groupName);
-    const normalized = this.toInstance(instance);
+    const normalized = this.normalizeInstance(this.toInstance(instance), groupName);
     const grouped = getGroupedName(serviceName, groupName);
     if (!normalized.ephemeral) {
       await this.sendPersistent('deregister', grouped, groupName, normalized);
       return;
     }
-    const state = this.registry.deregister(grouped, groupName, this.withPlainName(normalized));
+    const state = this.registry.deregister(grouped, groupName, normalized);
     try {
       await state.queue.run(() => this.sendState(state, 'deregister', normalized));
     } catch (error) {
@@ -193,11 +193,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     this.assertOpen();
     const normalized = this.validateBatch(serviceName, instances, groupName);
     const grouped = getGroupedName(serviceName, groupName);
-    const state = this.registry.batchRegister(
-      grouped,
-      groupName,
-      normalized.map((instance) => this.withPlainName(instance)),
-    );
+    const state = this.registry.batchRegister(grouped, groupName, normalized);
     try {
       await state.queue.run(() => this.sendState(state, 'register'));
     } catch (error) {
@@ -219,11 +215,7 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
       );
     }
     const grouped = getGroupedName(serviceName, groupName);
-    const state = this.registry.batchDeregister(
-      grouped,
-      groupName,
-      normalized.map((instance) => this.withPlainName(instance)),
-    );
+    const state = this.registry.batchDeregister(grouped, groupName, normalized);
     try {
       await state.queue.run(() => this.sendState(state, 'deregister'));
     } catch (error) {
@@ -344,11 +336,10 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   ): Promise<void> {
     this.assertOpen();
     if (this.transport.supports(SERVER_PERSISTENT_INSTANCE_BY_GRPC)) {
-      const prepared = this.withPlainName(instance);
       if (type === 'register') {
-        await this.proxy.persistentRegister(grouped, groupName, prepared);
+        await this.proxy.persistentRegister(grouped, groupName, instance);
       } else {
-        await this.proxy.persistentDeregister(grouped, groupName, prepared);
+        await this.proxy.persistentDeregister(grouped, groupName, instance);
       }
       return;
     }
@@ -408,10 +399,10 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
   }
 
   private assertService(serviceName: string, groupName: string): void {
-    if (typeof serviceName !== 'string' || serviceName.length === 0) {
+    if (typeof serviceName !== 'string' || serviceName.trim().length === 0) {
       throw new NacosValidationError('[NamingClientProxyDelegate] serviceName is required');
     }
-    if (typeof groupName !== 'string' || groupName.length === 0) {
+    if (typeof groupName !== 'string' || groupName.trim().length === 0) {
       throw new NacosValidationError(
         '[NamingClientProxyDelegate] groupName must be a non-empty string',
       );
@@ -435,14 +426,20 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
         );
       }
     }
-    return normalized;
+    return normalized.map((instance) => this.normalizeInstance(instance, groupName));
   }
 
   private toInstance(value: Instance | InstanceOptions): Instance {
     if (!value || typeof value !== 'object') {
       throw new NacosValidationError('[NamingClientProxyDelegate] instance is required');
     }
-    const instance = value instanceof Instance ? value : new Instance(value);
+    // The caller may mutate its object after this call; intent and redo must keep
+    // an SDK-owned copy, including mutable metadata (NAM-76).
+    const instance = new Instance(value);
+    const metadata = (value as InstanceOptions).metadata;
+    if (metadata && typeof metadata === 'object') {
+      instance.metadata = { ...metadata };
+    }
     if (typeof instance.ip !== 'string' || instance.ip.length === 0) {
       throw new NacosValidationError('[NamingClientProxyDelegate] instance ip is required');
     }
@@ -459,10 +456,18 @@ export class NamingClientProxyDelegate implements NamingRedoTarget {
     return instance;
   }
 
-  private withPlainName(instance: Instance): Instance {
-    const copy = new Instance(instance);
-    copy.serviceName = splitGroupedName(instance.serviceName || '').serviceName;
-    return copy;
+  private normalizeInstance(instance: Instance, groupName: string): Instance {
+    const serviceName = instance.serviceName;
+    if (typeof serviceName !== 'string' || !serviceName.includes(SERVICE_INFO_SPLITER)) {
+      return instance;
+    }
+    if (getGroupName(serviceName) !== groupName) {
+      throw new NacosValidationError(
+        `[NamingClientProxyDelegate] wrong group name prefix of instance service name! it should be: ${groupName}, Instance: ${instance}`,
+      );
+    }
+    instance.serviceName = getServiceName(serviceName);
+    return instance;
   }
 }
 

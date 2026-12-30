@@ -192,8 +192,10 @@ conflict still rejects.
 | `getServerStatus()` | `getServerStatus` | `UP` or `DOWN`. |
 | `close()` | `shutDown` | See section 3. |
 
-`getServerStatus()` checks the current connection and does not create one. After `close()`
-it rejects with `NacosConnectionError`, like any other call after close.
+`getServerStatus()` checks the current connection and does not create one. On gRPC it
+reports `UP` only while the connection is `RUNNING` and sends no request. On HTTP it queries
+the metrics endpoint. After `close()` it rejects with `NacosConnectionError`, like any
+other call after close.
 
 ### 5.3 Legacy Config APIs
 

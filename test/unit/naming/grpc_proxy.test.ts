@@ -28,8 +28,13 @@ const logger = {
 
 class FakeTransport {
   response: any = { resultCode: 200 };
+  connected = true;
   requests: Array<{ message: any; type: string }> = [];
   reconnectHandler?: () => Promise<void> | void;
+
+  isConnected(): boolean {
+    return this.connected;
+  }
 
   async request(message: any, type: string): Promise<any> {
     this.requests.push({ message, type });
@@ -160,6 +165,16 @@ describe('test/unit/naming/grpc_proxy.test.ts', () => {
       );
     });
   }
+
+  it('reports health from the current connection without sending a request', async () => {
+    const transport = new FakeTransport();
+    const proxy = createProxy(transport);
+
+    assert.strictEqual(await proxy.serverHealthy(), true);
+    transport.connected = false;
+    assert.strictEqual(await proxy.serverHealthy(), false);
+    assert.strictEqual(transport.requests.length, 0, 'serverHealthy must not send a request');
+  });
 
   it('keeps the existing return values for resultCode 200', async () => {
     const transport = new FakeTransport();
