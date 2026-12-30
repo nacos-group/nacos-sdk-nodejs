@@ -441,7 +441,9 @@ export class DataClient extends Base implements BaseClient {
       throw this.legacyUnsupported('publishToAllUnit');
     }
     const units = await this.getAllUnits();
-    await units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content));
+    await this.settleUnitOperations(
+      units.map((unit) => this.getClient({ unit }).publishSingle(dataId, group, content)),
+    );
     return true;
   }
 
@@ -457,8 +459,19 @@ export class DataClient extends Base implements BaseClient {
       throw this.legacyUnsupported('removeToAllUnit');
     }
     const units = await this.getAllUnits();
-    await units.map((unit) => this.getClient({ unit }).remove(dataId, group));
+    await this.settleUnitOperations(
+      units.map((unit) => this.getClient({ unit }).remove(dataId, group)),
+    );
     return true;
+  }
+
+  private async settleUnitOperations(operations: Array<Promise<unknown>>): Promise<void> {
+    const results = await Promise.allSettled(operations);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        throw result.reason;
+      }
+    }
   }
 
   /**

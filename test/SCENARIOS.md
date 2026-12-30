@@ -402,7 +402,7 @@ ISO-06 depends on the pending decision in the Architecture Spec.
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | HTTP-01 | Existing HTTP suite on 2.5.5 | Passes, with 2.x behavior. | U, I | beta | Impl 8 | Partial |
-| HTTP-02 | Legacy config APIs on HTTP | Legacy APIs keep HTTP-only behavior; an AK/SK listener request signs an empty resource with the timestamp only. | I | beta | Impl 5.3 | Partial |
+| HTTP-02 | Legacy config APIs on HTTP | Legacy APIs keep HTTP-only behavior; all-unit publish and remove wait for every unit write and reject on failure; an AK/SK listener request signs an empty resource with the timestamp only. | I | beta | Impl 5.3 | Partial |
 | HTTP-03 | New API on HTTP | Rejects with `NacosUnsupportedError`. | U | rc | Impl 8 | Covered |
 
 ## Migration

@@ -55,6 +55,20 @@ async function makeTempCacheDir(): Promise<string> {
   return await fs.mkdtemp(path.join(os.tmpdir(), 'nacos-public-pipeline-'));
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushAsync(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
 async function createGrpcClient(cacheDir: string): Promise<NacosConfigClient> {
   mm(RpcClient.prototype, 'connect', async () => {});
   const client = new NacosConfigClient({
@@ -441,6 +455,108 @@ describe('public config client pipeline wiring', () => {
       await fs.rm(cacheDir, { recursive: true, force: true });
     }
   });
+
+  const allUnitCases = [
+    {
+      name: 'publishToAllUnit',
+      workerMethod: 'publishSingle',
+      args: ['data-id', 'DEFAULT_GROUP', 'value'],
+    },
+    {
+      name: 'removeToAllUnit',
+      workerMethod: 'remove',
+      args: ['data-id', 'DEFAULT_GROUP'],
+    },
+  ] as const;
+
+  for (const testCase of allUnitCases) {
+    it(`HTTP-02: ${testCase.name} waits for every unit write before resolving`, async () => {
+      const cacheDir = await makeTempCacheDir();
+      const dataClient = new DataClient({
+        serverAddr: '127.0.0.1:8848',
+        transport: 'http',
+        cacheDir,
+      });
+      try {
+        const gates = new Map<string, ReturnType<typeof deferred<boolean>>>();
+        const started: string[] = [];
+        mm(dataClient as any, 'getAllUnits', async () => ['unit-a', 'unit-b']);
+        mm(dataClient as any, 'getClient', (options: { unit?: string }) => ({
+          [testCase.workerMethod]: () => {
+            const unit = options.unit as string;
+            started.push(unit);
+            const gate = deferred<boolean>();
+            gates.set(unit, gate);
+            return gate.promise;
+          },
+        }));
+
+        let settled = false;
+        const run = (dataClient as any)[testCase.name].bind(dataClient);
+        const result = run(...testCase.args).then((value: boolean) => {
+          settled = true;
+          return value;
+        });
+        await flushAsync();
+        assert.deepStrictEqual(started.sort(), ['unit-a', 'unit-b']);
+        assert.strictEqual(settled, false, `${testCase.name} must wait for unit writes`);
+
+        gates.get('unit-a')!.resolve(true);
+        await flushAsync();
+        assert.strictEqual(settled, false, `${testCase.name} must wait for the remaining unit`);
+
+        gates.get('unit-b')!.resolve(true);
+        assert.strictEqual(await result, true);
+      } finally {
+        dataClient.close();
+        await fs.rm(cacheDir, { recursive: true, force: true });
+      }
+    });
+
+    it(`HTTP-02: ${testCase.name} waits for all units to settle before rejecting`, async () => {
+      const cacheDir = await makeTempCacheDir();
+      const dataClient = new DataClient({
+        serverAddr: '127.0.0.1:8848',
+        transport: 'http',
+        cacheDir,
+      });
+      try {
+        const failure = new Error('unit write failed');
+        const gates = new Map<string, ReturnType<typeof deferred<boolean>>>();
+        mm(dataClient as any, 'getAllUnits', async () => ['unit-a', 'unit-b']);
+        mm(dataClient as any, 'getClient', (options: { unit?: string }) => ({
+          [testCase.workerMethod]: () => {
+            const unit = options.unit as string;
+            const gate = deferred<boolean>();
+            gates.set(unit, gate);
+            return gate.promise;
+          },
+        }));
+
+        let outcome: boolean | Error | undefined;
+        const run = (dataClient as any)[testCase.name].bind(dataClient);
+        const result = run(...testCase.args).then(
+          (value: boolean) => {
+            outcome = value;
+          },
+          (error: Error) => {
+            outcome = error;
+          },
+        );
+        await flushAsync();
+        gates.get('unit-a')!.reject(failure);
+        await flushAsync();
+        assert.strictEqual(outcome, undefined, `${testCase.name} must wait for the remaining unit`);
+
+        gates.get('unit-b')!.resolve(true);
+        await result;
+        assert.strictEqual(outcome, failure);
+      } finally {
+        dataClient.close();
+        await fs.rm(cacheDir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('exports ConfigFilter types and the LISTENER_BLOCKED error code', () => {
     assert.strictEqual(NacosErrorCode.LISTENER_BLOCKED, 'NACOS_LISTENER_BLOCKED');

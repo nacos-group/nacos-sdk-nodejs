@@ -206,6 +206,9 @@ transport with unchanged behavior. On gRPC they reject with
 `getCurrentUnit`, `getAllUnits`, `publishToAllUnit`, `removeToAllUnit`,
 `getConfigs`, `batchGetConfig`, `batchQuery`, `publishAggr`, `removeAggr`.
 
+On HTTP, `publishToAllUnit` and `removeToAllUnit` wait for every unit operation
+to settle and reject if any unit operation fails.
+
 ## 6. Error Model
 
 This section implements the five failure classes in
