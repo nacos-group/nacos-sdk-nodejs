@@ -290,6 +290,42 @@ describe('test/unit/remote/rpc_client_retry.test.ts', () => {
     rpc.close();
   });
 
+  it('CON-26: stops retrying after the caller timeout budget is exhausted', async () => {
+    const transport = new ScriptedTransport([
+      { kind: 'throw', error: new Error('socket timed out') },
+    ]);
+    const request = transport.request.bind(transport);
+    transport.request = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return request();
+    };
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 500);
+    await rpc.connect();
+
+    const start = Date.now();
+    await assert.rejects(() => rpc.request(payload, 20), NacosTimeoutError);
+    assert.strictEqual(transport.requests, 1);
+    assert(Date.now() - start < 200, 'the caller deadline must bound retries');
+    rpc.close();
+  });
+
+  it('CON-26: retries within a caller timeout longer than the configured default', async () => {
+    const transport = new ScriptedTransport([
+      { kind: 'throw', error: new Error('socket timed out') },
+    ]);
+    const request = transport.request.bind(transport);
+    transport.request = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return request();
+    };
+    const { rpc } = createRpc(['a:8848'], { 'a:8848': transport }, 20);
+    await rpc.connect();
+
+    await assert.rejects(() => rpc.request(payload, 500), NacosTimeoutError);
+    assert.strictEqual(transport.requests, 4);
+    rpc.close();
+  });
+
   it('rejects with a connection error when no attempt can be sent', async () => {
     const transport = new ScriptedTransport([{ kind: 'ok' }]);
     const { rpc } = createRpc(['a:8848'], { 'a:8848': transport });
