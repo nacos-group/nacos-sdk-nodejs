@@ -58,7 +58,11 @@ import {
 import { ServiceInfo } from './service_info';
 import { getGroupedName, chooseHostByWeight } from './utils';
 import { DEFAULT_GROUP } from './const';
-import { NacosUnsupportedError, NacosValidationError } from '../common/errors';
+import {
+  NacosConnectionError,
+  NacosUnsupportedError,
+  NacosValidationError,
+} from '../common/errors';
 import { normalizeCommonOptions, NormalizedCommonOptions } from '../common/options';
 import { createShutdownSignal, ShutdownSignal } from '../common/shutdown';
 
@@ -365,6 +369,9 @@ export class NacosNamingClient extends Base {
   }
 
   async getServerStatus(): Promise<'UP' | 'DOWN'> {
+    if (this._shutdown.stopped) {
+      throw new NacosConnectionError('[NacosNamingClient] client is closed');
+    }
     const isHealthy = await this._serverProxy.serverHealthy();
     return isHealthy ? 'UP' : 'DOWN';
   }
