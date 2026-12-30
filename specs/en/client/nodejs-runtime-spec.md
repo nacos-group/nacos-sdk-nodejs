@@ -300,6 +300,9 @@ leaves it out, so that it cannot reach production.
   `NacosConnectionError`; a late response cannot complete these unary calls successfully.
 - An open gRPC stream can keep the process alive. Applications call `close()` on
   shutdown. Java threads are daemons, so this is a difference from Java.
+- The legacy HTTP naming push receiver closes its UDP socket idempotently. Repeated
+  `close()` calls return the same shutdown, a close during socket error recovery
+  settles, and packets received after close are ignored without processing or error.
 - The SDK installs no handler on `process`.
 
 ## 8. Differences From Java
