@@ -59,4 +59,23 @@ describe('test/naming/instance.test.js', () => {
     assert(!instance1.equal(instance3));
     assert(!instance3.equal(instance2));
   });
+
+  it('should preserve explicit zero weight and default a missing weight to one', () => {
+    const zeroWeight = new Instance({
+      ip: '1.1.1.1',
+      port: 8888,
+      weight: 0,
+    });
+    assert.strictEqual(zeroWeight.weight, 0);
+    assert(
+      zeroWeight.toString() ===
+        '{"ip":"1.1.1.1","port":8888,"weight":0,"healthy":true,"enabled":true,"ephemeral":true,"clusterName":"DEFAULT","metadata":{}}',
+    );
+
+    const defaultWeight = new Instance({
+      ip: '1.1.1.1',
+      port: 8888,
+    });
+    assert.strictEqual(defaultWeight.weight, 1);
+  });
 });
