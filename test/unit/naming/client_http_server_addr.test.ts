@@ -79,10 +79,6 @@ async function startEndpointServer(
 
 async function closeClient(client: NacosNamingClient): Promise<void> {
   await client.close();
-  const proxy = (client as any)._serverProxy;
-  if (proxy && typeof proxy.close === 'function') {
-    proxy.close();
-  }
 }
 
 async function discover(client: NacosNamingClient): Promise<void> {
