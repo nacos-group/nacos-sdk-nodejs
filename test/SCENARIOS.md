@@ -65,7 +65,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | ERR-01 | `publishSingle`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Covered |
 | ERR-02 | `remove`, non-200 response | Rejects with `NacosServerError`. | U | beta | Impl 5.1 | Covered |
 | ERR-03 | `publishConfigCas` | Correct MD5 resolves `true` and the server content changes. Stale MD5 resolves `false` and the server content is unchanged. Any other failure rejects. | U, I | beta | Impl 5.1 | Covered |
-| ERR-04 | Legacy config APIs on gRPC | Each rejects with `NacosUnsupportedError`. | U | beta | Impl 5.3 | Pending |
+| ERR-04 | Legacy config APIs on gRPC | Each rejects with `NacosUnsupportedError`. | U | beta | Impl 5.3 | Covered |
 | ERR-05 | Failed attempt versus failed call | A failed attempt may be followed by a successful attempt. A finally failed call never becomes success, empty data, or a different error class. A typed business failure is not a protocol `ErrorResponse`. | U | beta | Impl 6 | Covered |
 | ERR-06 | Background failure, no `error` listener | The process does not crash. | U | beta | Impl 6 | Pending |
 | ERR-07 | Any error | Has a stable `code`, and keeps the cause. | U | beta | Impl 6 | Pending |
