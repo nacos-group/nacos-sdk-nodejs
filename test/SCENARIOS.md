@@ -52,7 +52,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 
 | ID | Scenario | Expected | Layer | Gate | Rule | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| BND-01 | Missing `dataId` or `group` | `NacosValidationError` before any request. | U | beta | Impl 6 | Pending |
+| BND-01 | Missing `dataId` or `group` | `NacosValidationError` before any request. | U | beta | Impl 6 | Covered |
 | BND-02 | Neither `serverAddr` nor `endpoint` | The constructor throws. | U | beta | Impl 4 | Pending |
 | BND-03 | Missing service name or instance address | `NacosValidationError` before any request. | U | beta | Impl 6 | Covered |
 | BND-04 | Persistent instance in a batch call | `NacosValidationError`. | U | rc | Naming 2.2 | Covered |

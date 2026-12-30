@@ -29,14 +29,14 @@ Update this file in the same PR as any change to the public surface.
 | `new NacosConfigClient()` | LC-01, LC-08, LC-09, BND-02, BND-05 |
 | `ready()` | LC-02, LC-04, AUTH-04 |
 | `getConfig` | CFG-01, CFG-02, CFG-04, CFG-05, CFG-06, CFG-07, CFG-08, CFG-09, CFG-10, CFG-73, CFG-74, BND-01, AUTH-05, AUTH-06 |
-| `subscribe` | CFG-11, CFG-12, CFG-20, CFG-25, CFG-33, CFG-35, CFG-36, CFG-37, CFG-38, CFG-39, CFG-49, CFG-50, CFG-51, CFG-52, CFG-56, CFG-57, CFG-62, CFG-63, CFG-64, CFG-65, CFG-66, CFG-67, CFG-70, CFG-71, CFG-72, CFG-73 |
-| `unSubscribe` | CFG-29, CFG-30, CFG-31, CFG-53, CFG-54, CFG-58 |
+| `subscribe` | CFG-11, CFG-12, CFG-20, CFG-25, CFG-33, CFG-35, CFG-36, CFG-37, CFG-38, CFG-39, CFG-49, CFG-50, CFG-51, CFG-52, CFG-56, CFG-57, CFG-62, CFG-63, CFG-64, CFG-65, CFG-66, CFG-67, CFG-70, CFG-71, CFG-72, CFG-73, BND-01 |
+| `unSubscribe` | CFG-29, CFG-30, CFG-31, CFG-53, CFG-54, CFG-58, BND-01 |
 | `publishSingle` | CFG-01, CFG-42, CFG-68, ERR-01, CON-19, CON-20, BND-01, AUTH-07 |
-| `publishConfigCas` | CFG-42, CFG-68, ERR-03, ERR-08, CON-19, CON-20 |
-| `remove` | CFG-02, CFG-03, ERR-02, CON-19, AUTH-07 |
+| `publishConfigCas` | CFG-42, CFG-68, ERR-03, ERR-08, CON-19, CON-20, BND-01 |
+| `remove` | CFG-02, CFG-03, ERR-02, CON-19, AUTH-07, BND-01 |
 | `addConfigFilter` | CFG-40, CFG-41, CFG-42, CFG-43, CFG-44, CFG-45, CFG-46, CFG-47, CFG-59, CFG-60, CFG-61, CFG-68 |
 | `close()` | LC-05, LC-06, LC-07, CFG-30, CFG-46, CFG-55, CFG-75 |
-| `getCurrentUnit`, `getAllUnits`, `publishToAllUnit`, `removeToAllUnit`, `getConfigs`, `batchGetConfig`, `batchQuery`, `publishAggr`, `removeAggr` | ERR-04, HTTP-02 |
+| `getCurrentUnit`, `getAllUnits`, `publishToAllUnit`, `removeToAllUnit`, `getConfigs`, `batchGetConfig`, `batchQuery`, `publishAggr`, `removeAggr` | ERR-04, HTTP-02, BND-01 |
 
 ## Naming Client
 
@@ -146,6 +146,7 @@ compatibility is verified against the released `v2.6.3` baseline.
 | `test/unit/remote/payload_codec.test.ts` | `test:unit` | WIRE-02, WIRE-03 | Strict unknown-type rejection, full runtime registry round-trip, and false/true codec defaults. |
 | `test/unit/config/local_cache.test.ts` | `test:unit` | CFG-04, CFG-06, CFG-15, CFG-20, CFG-21, CFG-23 | Legacy `ClientWorker` behavior: failover content served without calling the server (CFG-04), a non-file failover path ignored, server fallback without asserting a snapshot update, the snapshot deleted on a 404 response (CFG-06) and on `remove()`, partial `checkLocalFailover` hot-switch transitions on create/change/delete without asserting the full listener delivery sequences or server recovery expected by CFG-20/CFG-21/CFG-23, failover-mode keys excluded from server probing (CFG-15), all-failover/mixed/no-failover empty-probe delay behavior, a shared get/remove snapshot lock, and `KeyedAsyncQueue` FIFO same-key ordering, parallel different-key tasks, failed-task continuation, multi-key `runMany` atomic ordering without blocking unrelated keys, failure isolation, and map cleanup across all occupied keys. Those queue utility tests do not cover remote add/remove ordering (CFG-53 is covered by `config_pipeline_subscribe.test.ts`). Legacy gRPC deletion push and initial-view cases moved to the pipeline tests. |
 | `test/unit/config/public_client.test.ts` | `test:unit` | PKG-01, PKG-02, HTTP-02, AUTH-04, AUTH-06, LC-04, ISO-01, ISO-02, ISO-04, ISO-05, ISO-06 | Public Config wrapper: direct `DataClient` by default, cluster only on explicit `options.cluster` with an address/namespace/username-scoped name, request delegation including `addConfigFilter`, parameter checks, subscriptions, ready failure semantics, a startup auth rejection not masked by a snapshot, offline `ready()` plus `error`, snapshot reads and `localRead` for a new listener, and construction-level client isolation. Does not establish cross-process data separation. |
+| `test/unit/config/validation_errors.test.ts` | `test:unit` | BND-01 | Config argument validation throws `NacosValidationError` with the stable validation code before any worker or request is used, including missing/invalid `dataId`, `group`, `datumId`, empty `dataIds`, and a missing `publishConfigCas` `casMd5`. |
 | `test/unit/config/client_worker_http_errors.test.ts` | `test:unit` | HTTP-02 | Restores legacy HTTP remove/query errors, empty server list, polling error events, timestamp-only listener signatures for an empty AK/SK resource, sync timeout diagnostics, and synchronous/asynchronous custom decoding without an external ACM endpoint. |
 | `test/unit/config/publish_config_cas.test.ts` | `test:unit` | ERR-01, ERR-02, ERR-03, ERR-08, AUTH-05, CON-19 | Server-free; runs on every PR. Covers CAS in both transports, gRPC publish/remove/getConfig error classes with preserved fields, conflict-only `false`, a typed batch-listen rejection, and a CAS retry after an applied write resolving `false`. |
 | `test/unit/config/disaster_recovery.test.ts` | `test:unit` | AUTH-06 | Rejected credentials reject instead of serving a snapshot; an unreachable server still falls back to the snapshot. |
