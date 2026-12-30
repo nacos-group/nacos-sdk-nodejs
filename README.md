@@ -246,7 +246,7 @@ gRPC advantages over HTTP:
   - instance {Instance}
     - ip {String} IP of instance
     - port {Number} Port of instance
-    - [weight] {Number} weight of the instance, default is 1.0
+    - [weight] {Number} weight of the instance, default is 1.0; an explicit 0 is preserved
     - [ephemeral] {Boolean} active until the client is alive, default is true
     - [clusterName] {String} Virtual cluster name
     - [metadata] {Object} Metadata of instance
@@ -308,7 +308,7 @@ gRPC advantages over HTTP:
 
 | Option     | Type            | Default    | Description                                     |
 | ---------- | --------------- | ---------- | ----------------------------------------------- |
-| logger     | Object          | _required_ | Logger instance                                 |
+| logger     | Object          | `console`  | Logger instance                                 |
 | serverList | String/String[] | _required_ | Nacos server addresses, e.g. `'127.0.0.1:8848'` |
 | namespace  | String          | `'public'` | Namespace ID                                    |
 | transport  | String          | `'grpc'`   | Transport protocol: `'grpc'` or `'http'`        |

@@ -1,6 +1,9 @@
 import * as assert from 'assert';
 import { EventEmitter } from 'events';
+import * as grpc from '@grpc/grpc-js';
+import * as mm from 'mm';
 import {
+  defaultFactory,
   GrpcClient,
   GrpcChannel,
   GrpcChannelFactory,
@@ -270,5 +273,38 @@ describe('test/unit/remote/grpc_client.test.ts', () => {
     assert(written.includes('ClientDetectionResponse'));
     assert.deepStrictEqual(resets, [['10.0.0.2', '8848']]);
     client.close();
+  });
+
+  it('LC-07: unrefs the default gRPC unary request timeout timer', async () => {
+    const timers: Array<{ ms: number; unrefed: boolean; unref(): void }> = [];
+    mm(global, 'setTimeout', (callback: () => void, ms: number) => {
+      const timer = {
+        ms,
+        unrefed: false,
+        unref() {
+          this.unrefed = true;
+        },
+      };
+      timers.push(timer);
+      return timer;
+    });
+    mm(global, 'clearTimeout', () => {});
+    const codec = new PayloadCodec();
+    let channel: GrpcChannel | undefined;
+    try {
+      channel = defaultFactory.create('127.0.0.1:1', grpc.credentials.createInsecure());
+      const pending = channel
+        .request(codec.encode({ requestId: 'timer-check' }, 'ServerCheckRequest'), 4321)
+        .catch((error) => error);
+      const timer = timers.find((entry) => entry.ms === 4321);
+      assert.ok(timer);
+      assert.strictEqual(timer.unrefed, true);
+      channel.close();
+      channel = undefined;
+      await pending;
+    } finally {
+      channel?.close();
+      mm.restore();
+    }
   });
 });

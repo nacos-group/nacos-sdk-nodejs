@@ -35,7 +35,7 @@ export class Instance {
     this.instanceId = data.instanceId;
     this.ip = data.ip;
     this.port = data.port;
-    this.weight = data.weight || 1;
+    this.weight = data.weight ?? 1;
     if (typeof data.valid === 'boolean') {
       this.healthy = data.valid;
     } else if (typeof data.healthy === 'boolean') {
