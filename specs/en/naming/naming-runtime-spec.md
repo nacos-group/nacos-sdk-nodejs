@@ -46,10 +46,30 @@ joins the given name and clusters; it does not add a group.
 `master` caches a gRPC response under `svc` and reads it under `DEFAULT_GROUP@@svc`.
 That is why discovery with default parameters returns nothing.
 
+### 1.1 Argument Validation
+
+On the gRPC transport, every public Naming operation that accepts `serviceName` or
+`groupName` validates them locally before any request, redo intent, subscription, or cache
+change. `serviceName` and an explicitly supplied `groupName` must be non-empty strings;
+blank and whitespace-only values reject with `NacosValidationError`. An omitted
+`groupName` defaults to `DEFAULT_GROUP`; an explicit empty or whitespace `groupName` is
+rejected instead of being replaced by the default.
+
+This covers registration, deregistration, batch registration and deregistration,
+`getAllInstances`, `selectInstances`, `selectOneHealthyInstance`, `subscribe`, and
+`unSubscribe`, including direct queries with `subscribe: false`.
+
+Java rejects blank service and group names through `NamingUtils.getGroupedName` on the
+subscription and discovery paths that call it, such as `NamingClientProxyDelegate#subscribe`
+and `ServiceInfoHolder#getServiceInfo`. Java's `NacosNamingService` subscribe=false query
+path does not call `getGroupedName` directly; Node.js applies the same validation uniformly
+to every gRPC discovery and selection call. HTTP keeps its frozen 2.6.x behavior and is not
+changed by this rule.
+
 ## 2. Registration
 
-Local validation runs before any intent is recorded. A rejected argument creates no redo
-record and sends no request.
+Local validation runs before any intent is recorded, as defined in section 1.1. A rejected
+argument creates no redo record and sends no request.
 
 An instance `weight` defaults to `1` when omitted; an explicit value, including `0`, is
 preserved through the model, the wire request, and stored redo state, matching Java
@@ -218,7 +238,8 @@ A cached view and an active subscription are separate facts.
 | `subscribe` is `true` (default) | Returns the cached view when one exists. If the service is not subscribed, it subscribes first, even when a cached view exists, then returns the result. If the subscription fails and a cached view exists, it returns that view; with no cached view, it rejects. |
 | `subscribe` is `false` | Queries the server. The result does not change the cache, and no lasting subscription is created. An existing subscription is not disturbed. |
 
-These follow `NacosNamingService#getServiceInfo` and `tryToSubscribe`.
+These follow `NacosNamingService#getServiceInfo` and `tryToSubscribe`. Service and group
+validation runs before either path, as defined in section 1.1.
 
 A cached view is served while the connection is down. If there is no cached view and the
 query or subscription fails, the call rejects. It does not resolve to an empty list. An
@@ -297,8 +318,9 @@ current listener generation is separate: only that confirmation enables push acc
 Local redo cleanup cannot release the subscription record while its queue still has
 unfinished calls.
 
-`subscribe` stays synchronous and returns nothing. If the server request fails, the
-failure goes to the `error` event, and redo keeps trying.
+`subscribe` and `unSubscribe` validate the service and group before changing local state,
+as defined in section 1.1. `subscribe` stays synchronous and returns nothing. If the server
+request fails, the failure goes to the `error` event, and redo keeps trying.
 
 **Push acknowledgement.** A `NotifySubscriberResponse` acknowledges SDK protocol handling,
 not completion of application work. The order is:
@@ -446,7 +468,9 @@ client.on('redoRestored', () => {});
 `close()` stops the redo timer, removes all listeners, and closes the connection. It sends
 no deregister requests: the server removes ephemeral instances when the connection closes.
 This also ends any pending removal. The HTTP fallback checks shutdown after credential
-resolution and before every send or retry, and cancels its endpoint refresh timer. Work that
+resolution and before every send or retry, and cancels its endpoint refresh timer. The direct
+HTTP transport closes its `NamingProxy` on `close()` as well, cancelling the same endpoint
+refresh timer, as Java `NacosNamingService#shutDown` shuts down its client proxies. Work that
 has not been sent must reject rather than send after close. The legacy HTTP discovery reactor
 unrefs its polling and cold-read wait timers; on close it cancels them, rejects pending cold
 or direct reads with `NacosConnectionError`, suppresses late listener delivery, and starts no
@@ -465,7 +489,8 @@ The Test Design Spec turns these into scenarios.
 | Reconnect with two instances | Both are visible again. | 6 |
 | Persistent instance | The server shows `ephemeral=false`. It survives `close()`. | 2.1 |
 | Persistent instance, ability absent | Goes over HTTP. | 2.1 |
-| Invalid arguments | No intent is recorded and no request is sent. | 2 |
+| Invalid arguments | No intent is recorded and no request is sent. | 1.1, 2 |
+| Blank or whitespace service/group on gRPC reads and subscriptions | `NacosValidationError`; no request, subscription, cache change, or listener registration. | 1.1, 3, 5 |
 | Nested instance `serviceName` with a matching group prefix | The prefix is stripped, and the plain instance name is stored and sent. | 2 |
 | Nested instance `serviceName` with a wrong group prefix | Rejects before any intent is recorded or request is sent. | 2 |
 | Register rejected by the server | The call rejects, the latest intent stays, and redo retries later. | 2.3, 6.2 |
