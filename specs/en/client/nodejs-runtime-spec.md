@@ -51,6 +51,8 @@ the Java server list providers.
 
 Normalization:
 
+- A fixed `serverAddr` list splits on commas and semicolons and trims each entry,
+  matching Java `PropertiesListProvider`; empty entries are ignored.
 - An address without a port uses `8848`.
 - The gRPC port is the server port plus `grpcPortOffset`, which defaults to `1000`.
 - `contextPath` applies to HTTP calls, including login. It is not part of the gRPC

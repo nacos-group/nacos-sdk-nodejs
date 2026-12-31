@@ -98,6 +98,7 @@ elapses after close; fixing those lifecycle semantics is outside this migration.
 | CON-21 | Read retry with mixed attempts | A Config query and a Naming query retry on a connection-class failure or a protocol `ErrorResponse` within the budget. A later success completes the call; an exhausted sequence rejects with the documented final error. Assert attempt count and final outcome. | U | beta | Runtime 3.5 | Covered |
 | CON-22 | `getServerStatus()` | Reports UP and DOWN during normal operation, an outage, and recovery, and follows the public contract after `close()`. On gRPC it reads the current connection state without a request; querying status does not create a connection. | U, R | rc | Impl 5.2 | Partial |
 | CON-26 | Caller-provided request timeout | A call whose `timeoutMs` is shorter than the configured `requestTimeout` stops retrying at the caller deadline, and a call whose `timeoutMs` is longer may use the retries up to that deadline, following Java `RpcClient#request`. | U | beta | Runtime 3.5 | Covered |
+| CON-27 | Fixed `serverAddr` separators | Comma- and semicolon-separated addresses, including mixed separators and surrounding whitespace, each become a separate server for Config HTTP, Naming HTTP, and gRPC; a single address with surrounding whitespace stays intact. | U | beta | Runtime 2 | Covered |
 
 ## Authentication
 
