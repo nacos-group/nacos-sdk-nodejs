@@ -90,20 +90,12 @@ export class ServerListManager extends Base implements IServerListManager {
       this.isDirectMode = true;
       let serverAddrs = this.configuration.get(ClientOptionKeys.SERVERADDR);
 
-      // Support multiple formats: string | string[] | comma-separated string
-      if (typeof serverAddrs === 'string') {
-        if (serverAddrs.includes(',')) {
-          // Comma-separated string: "addr1:port,addr2:port"
-          serverAddrs = serverAddrs
-            .split(',')
-            .map((s) => s.trim())
-            .filter((s) => s);
-        } else {
-          // Single string: "addr:port"
-          serverAddrs = [serverAddrs];
-        }
-      }
-      // If already an array, use as-is
+      // Support multiple formats: string | string[] | comma/semicolon-separated string
+      const serverAddrList: string[] = Array.isArray(serverAddrs) ? serverAddrs : [serverAddrs];
+      serverAddrs = serverAddrList
+        .flatMap((addr) => addr.split(/[,;]/))
+        .map((addr) => addr.trim())
+        .filter((addr) => addr);
 
       this.serverListCache.set(CURRENT_UNIT, {
         hosts: serverAddrs,

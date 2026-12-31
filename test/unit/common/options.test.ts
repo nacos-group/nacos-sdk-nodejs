@@ -23,6 +23,16 @@ describe('test/unit/common/options.test.ts', () => {
     assert.deepStrictEqual(options.servers, ['a:8848', 'b:8848']);
   });
 
+  it('splits a fixed server list on commas and semicolons and trims entries', () => {
+    const options = normalizeCommonOptions({ serverAddr: ' a:8848 ; b:8848 ,, c:8848; ' });
+    assert.deepStrictEqual(options.servers, ['a:8848', 'b:8848', 'c:8848']);
+
+    const arrayOptions = normalizeCommonOptions({
+      serverAddr: ['d:8848;e:8848', ' f:8848 '],
+    });
+    assert.deepStrictEqual(arrayOptions.servers, ['d:8848', 'e:8848', 'f:8848']);
+  });
+
   it('maps deprecated aliases and reports one warning per alias', () => {
     const options = normalizeCommonOptions({ serverList: ['a:8848'], ak: 'ak', sk: 'sk' });
     assert.deepStrictEqual(options.servers, ['a:8848']);

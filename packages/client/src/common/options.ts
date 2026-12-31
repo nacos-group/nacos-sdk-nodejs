@@ -105,8 +105,11 @@ export interface NormalizedCommonOptions {
 
 function normalizeServerList(value: string | string[] | undefined): string[] {
   if (value === undefined) return [];
-  const list = Array.isArray(value) ? value : value.split(',');
-  return list.map((item) => item.trim()).filter(Boolean);
+  const list = Array.isArray(value) ? value : [value];
+  return list
+    .flatMap((item) => item.split(/[,;]/))
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 function normalizeContextPath(value: string | undefined): string {
